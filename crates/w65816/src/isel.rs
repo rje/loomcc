@@ -174,7 +174,28 @@ impl<'a> Gen<'a> {
     }
 
     fn i(&mut self, mnem: &'static str, mode: Mode) {
-        let index_only = matches!(mnem, "ldx" | "ldy" | "stx" | "sty" | "inx" | "iny" | "dex" | "dey" | "cpx" | "cpy" | "txy" | "tyx" | "clc" | "sec" | "nop" | "phx" | "phy" | "plx" | "ply");
+        let index_only = matches!(
+            mnem,
+            "ldx"
+                | "ldy"
+                | "stx"
+                | "sty"
+                | "inx"
+                | "iny"
+                | "dex"
+                | "dey"
+                | "cpx"
+                | "cpy"
+                | "txy"
+                | "tyx"
+                | "clc"
+                | "sec"
+                | "nop"
+                | "phx"
+                | "phy"
+                | "plx"
+                | "ply"
+        );
         if self.m8 && !self.in8 && !index_only {
             self.ensure16();
         }
@@ -193,8 +214,33 @@ impl<'a> Gen<'a> {
         }
         // N and Z stop reflecting A after an instruction that sets them from
         // something else.
-        if matches!(mnem, "ldx" | "ldy" | "inx" | "iny" | "dex" | "dey" | "cpx" | "cpy" | "tax" | "tay" | "txy" | "tyx" | "plx" | "ply" | "cmp" | "bit" | "inc" | "dec" | "asl" | "lsr" | "rol" | "ror" | "tsb" | "trb")
-            && !matches!(mode, Mode::Acc)
+        if matches!(
+            mnem,
+            "ldx"
+                | "ldy"
+                | "inx"
+                | "iny"
+                | "dex"
+                | "dey"
+                | "cpx"
+                | "cpy"
+                | "tax"
+                | "tay"
+                | "txy"
+                | "tyx"
+                | "plx"
+                | "ply"
+                | "cmp"
+                | "bit"
+                | "inc"
+                | "dec"
+                | "asl"
+                | "lsr"
+                | "rol"
+                | "ror"
+                | "tsb"
+                | "trb"
+        ) && !matches!(mode, Mode::Acc)
         {
             self.flags_a = false;
         }
@@ -855,7 +901,10 @@ impl<'a> Gen<'a> {
                     return;
                 }
                 if let Operand::Reg(s) = src {
-                    let same = self.home(*s) == self.home(*dst) && self.home(*dst) != Home::None && !self.al.forwarded[s.0 as usize] && !self.al.forwarded[dst.0 as usize];
+                    let same = self.home(*s) == self.home(*dst)
+                        && self.home(*dst) != Home::None
+                        && !self.al.forwarded[s.0 as usize]
+                        && !self.al.forwarded[dst.0 as usize];
                     if same {
                         // Same home: only the caches change.
                         self.invalidate_reg(*dst);
@@ -1094,7 +1143,17 @@ impl<'a> Gen<'a> {
         if let (Home::X | Home::Y, Operand::Reg(x), Some(k)) = (self.home(dst), a, b.imm()) {
             if *x == dst && matches!(op, BinOp::Add | BinOp::Sub) {
                 let k = k & 0xffff;
-                let delta: i64 = if op == BinOp::Add { if k >= 0x8000 { k - 0x10000 } else { k } } else if k >= 0x8000 { 0x10000 - k } else { -k };
+                let delta: i64 = if op == BinOp::Add {
+                    if k >= 0x8000 {
+                        k - 0x10000
+                    } else {
+                        k
+                    }
+                } else if k >= 0x8000 {
+                    0x10000 - k
+                } else {
+                    -k
+                };
                 if delta.abs() <= 3 {
                     let xr = self.home(dst) == Home::X;
                     let m = match (xr, delta > 0) {
@@ -1669,7 +1728,10 @@ impl<'a> Gen<'a> {
         };
         let idx_needs = match addr.index {
             Some((r, s)) => {
-                s != 1 || matches!(addr.base, Base::Reg(_)) && addr.offset != 0 || self.al.forwarded[r.0 as usize] || matches!(self.src(&Operand::Reg(r), 0), Src::Long(_))
+                s != 1
+                    || matches!(addr.base, Base::Reg(_)) && addr.offset != 0
+                    || self.al.forwarded[r.0 as usize]
+                    || matches!(self.src(&Operand::Reg(r), 0), Src::Long(_))
             }
             None => false,
         };
@@ -2266,10 +2328,12 @@ impl<'a> Gen<'a> {
         // first and pulled into its register at the end.
         let mut xy_parked: Vec<Home> = Vec::new();
         for (h, src) in &xy_moves {
-            let rd: Vec<u8> = (0..1).filter_map(|k| match self.src(src, k) {
-                Src::Dp(d) => Some(d),
-                _ => None,
-            }).collect();
+            let rd: Vec<u8> = (0..1)
+                .filter_map(|k| match self.src(src, k) {
+                    Src::Dp(d) => Some(d),
+                    _ => None,
+                })
+                .collect();
             if rd.iter().any(|d| dp_targets.contains(d)) {
                 self.lda(src, 0);
                 self.i("pha", Mode::Implied);
@@ -2300,8 +2364,7 @@ impl<'a> Gen<'a> {
                 let targets: Vec<u8> = (0..*words).map(|k| d + 2 * k as u8).collect();
                 pending.iter().all(|(d2, src, _)| {
                     let _ = d2;
-                    reads(src, self).iter().all(|r| !targets.contains(r))
-                        || reads(src, self) == targets && *d2 == *d
+                    reads(src, self).iter().all(|r| !targets.contains(r)) || reads(src, self) == targets && *d2 == *d
                 })
             });
             match pos {
@@ -3077,11 +3140,7 @@ impl<'a> Gen<'a> {
             }
             // General: a - b with the overflow fix; Gt/Le swap operands when
             // `a` is not already in A.
-            let (x, y, c2) = if matches!(cc, Cond::GtS | Cond::LeS) && !self.fwd(&a) {
-                (b.clone(), a.clone(), cc.swap())
-            } else {
-                (a.clone(), b.clone(), cc)
-            };
+            let (x, y, c2) = if matches!(cc, Cond::GtS | Cond::LeS) && !self.fwd(&a) { (b.clone(), a.clone(), cc.swap()) } else { (a.clone(), b.clone(), cc) };
             if matches!(c2, Cond::GtS | Cond::LeS) {
                 // a in A, compare against memory: stash and swap.
                 self.lda(&x, 0);
@@ -3375,11 +3434,7 @@ pub fn layout(f: &Func, reach: &[bool]) -> Vec<usize> {
                     // Prefer the successor with no other unplaced
                     // predecessor, then the true side.
                     let cands = [*t, *fb];
-                    cands
-                        .iter()
-                        .copied()
-                        .filter(|c| !placed[c.0 as usize])
-                        .min_by_key(|c| preds[c.0 as usize].iter().filter(|p| !placed[p.0 as usize]).count())
+                    cands.iter().copied().filter(|c| !placed[c.0 as usize]).min_by_key(|c| preds[c.0 as usize].iter().filter(|p| !placed[p.0 as usize]).count())
                 }
                 _ => None,
             };

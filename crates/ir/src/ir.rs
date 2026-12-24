@@ -281,22 +281,72 @@ pub enum Callee {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inst {
-    Mov { dst: VReg, src: Operand },
-    Bin { op: BinOp, dst: VReg, a: Operand, b: Operand },
-    Un { op: UnOp, dst: VReg, a: Operand },
+    Mov {
+        dst: VReg,
+        src: Operand,
+    },
+    Bin {
+        op: BinOp,
+        dst: VReg,
+        a: Operand,
+        b: Operand,
+    },
+    Un {
+        op: UnOp,
+        dst: VReg,
+        a: Operand,
+    },
     /// dst (i16) = a cc b ? 1 : 0; operands compared at width `ty`.
-    Cmp { cc: Cond, ty: IrTy, dst: VReg, a: Operand, b: Operand },
+    Cmp {
+        cc: Cond,
+        ty: IrTy,
+        dst: VReg,
+        a: Operand,
+        b: Operand,
+    },
     /// Width conversion from `from` to dst's type.
-    Conv { kind: ConvKind, dst: VReg, src: Operand, from: IrTy },
-    Load { dst: VReg, addr: Addr, volatile: bool },
-    Store { addr: Addr, src: Operand, ty: IrTy, volatile: bool },
+    Conv {
+        kind: ConvKind,
+        dst: VReg,
+        src: Operand,
+        from: IrTy,
+    },
+    Load {
+        dst: VReg,
+        addr: Addr,
+        volatile: bool,
+    },
+    Store {
+        addr: Addr,
+        src: Operand,
+        ty: IrTy,
+        volatile: bool,
+    },
     /// dst (ptr) = the address.
-    Lea { dst: VReg, addr: Addr },
+    Lea {
+        dst: VReg,
+        addr: Addr,
+    },
     /// Call; aggregate results are written through a hidden pointer passed as
     /// `sret`.
-    Call { dst: Option<VReg>, callee: Callee, args: Vec<Operand>, arg_tys: Vec<IrTy>, arg_kinds: Vec<ParamKind>, sret: Option<Addr> },
-    Memcpy { dst: Addr, src: Addr, size: u32 },
-    Memset { dst: Addr, val: u8, size: u32 },
+    Call {
+        dst: Option<VReg>,
+        callee: Callee,
+        args: Vec<Operand>,
+        arg_tys: Vec<IrTy>,
+        arg_kinds: Vec<ParamKind>,
+        sret: Option<Addr>,
+    },
+    Memcpy {
+        dst: Addr,
+        src: Addr,
+        size: u32,
+    },
+    Memset {
+        dst: Addr,
+        val: u8,
+        size: u32,
+    },
 }
 
 impl Inst {
@@ -438,10 +488,26 @@ impl Inst {
 pub enum Term {
     Jmp(BlockId),
     /// Branch on a nonzero operand.
-    Br { cond: Operand, t: BlockId, f: BlockId },
+    Br {
+        cond: Operand,
+        t: BlockId,
+        f: BlockId,
+    },
     /// Fused compare and branch.
-    BrCmp { cc: Cond, ty: IrTy, a: Operand, b: Operand, t: BlockId, f: BlockId },
-    Switch { val: Operand, ty: IrTy, cases: Vec<(i64, BlockId)>, default: BlockId },
+    BrCmp {
+        cc: Cond,
+        ty: IrTy,
+        a: Operand,
+        b: Operand,
+        t: BlockId,
+        f: BlockId,
+    },
+    Switch {
+        val: Operand,
+        ty: IrTy,
+        cases: Vec<(i64, BlockId)>,
+        default: BlockId,
+    },
     Ret(Option<Operand>),
     Unreachable,
 }

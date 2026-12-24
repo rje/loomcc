@@ -396,25 +396,44 @@ fn split_function(lines: Vec<Line>, fresh: &mut u32) -> Result<Vec<Vec<Line>>, S
         *fresh = f2;
         let b = code_bytes(&o);
         if b > BANK_BYTES {
-            return Err(format!(
-                "a single stretch of this function compiles to {} bytes, more than a {}-byte ROM bank: split the function",
-                b, BANK_BYTES
-            ));
+            return Err(format!("a single stretch of this function compiles to {} bytes, more than a {}-byte ROM bank: split the function", b, BANK_BYTES));
         }
         out.push(o);
     }
     Ok(out)
 }
 
-
 /// Library functions that never call back into the program: calls to them
 /// need no protection against re-entry.
 pub fn may_call_back(name: &str) -> bool {
     !matches!(
         name,
-        "printf" | "sprintf" | "snprintf" | "fprintf" | "puts" | "putchar" | "memcpy" | "memmove" | "memset" | "memcmp"
-            | "strlen" | "strcpy" | "strncpy" | "strcat" | "strcmp" | "strncmp" | "strchr" | "abs" | "atoi" | "malloc"
-            | "free" | "calloc" | "exit" | "abort" | "rand" | "srand"
+        "printf"
+            | "sprintf"
+            | "snprintf"
+            | "fprintf"
+            | "puts"
+            | "putchar"
+            | "memcpy"
+            | "memmove"
+            | "memset"
+            | "memcmp"
+            | "strlen"
+            | "strcpy"
+            | "strncpy"
+            | "strcat"
+            | "strcmp"
+            | "strncmp"
+            | "strchr"
+            | "abs"
+            | "atoi"
+            | "malloc"
+            | "free"
+            | "calloc"
+            | "exit"
+            | "abort"
+            | "rand"
+            | "srand"
     )
 }
 
@@ -588,12 +607,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
     // callbacks from external code keeps static frames, saved around the
     // external calls.
     let real: HashSet<usize> = recursive_components(&owned, &HashSet::new()).into_iter().flatten().collect();
-    let dyn_cand: Vec<bool> = owned
-        .funcs
-        .iter()
-        .enumerate()
-        .map(|(v, f)| real.contains(&v) && !interrupt_funcs.contains(&f.name) && !f.variadic)
-        .collect();
+    let dyn_cand: Vec<bool> = owned.funcs.iter().enumerate().map(|(v, f)| real.contains(&v) && !interrupt_funcs.contains(&f.name) && !f.variadic).collect();
     for (v, f) in owned.funcs.iter_mut().enumerate() {
         if dyn_cand[v] {
             dynframe::materialize_slot_addresses(f);

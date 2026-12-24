@@ -119,7 +119,8 @@ pub fn refold_signed_indexes(f: &mut Func) {
             };
             // A scaled index recomputed at every access costs more than one
             // shared pointer; refold those only when used once.
-            let uses = f.blocks.iter().flat_map(|b| b.insts.iter().map(|i| i.uses()).chain(std::iter::once(b.term.uses()))).flatten().filter(|u| *u == q).count();
+            let uses =
+                f.blocks.iter().flat_map(|b| b.insts.iter().map(|i| i.uses()).chain(std::iter::once(b.term.uses()))).flatten().filter(|u| *u == q).count();
             if a.index.map_or(false, |(_, s)| s != 1) && uses > 1 {
                 continue;
             }

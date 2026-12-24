@@ -421,15 +421,31 @@ fn binop(op: BinOp, t: IrTy, x: i64, y: i64) -> Result<i64, Trap> {
         BinOp::Xor => x ^ y,
         BinOp::Shl => {
             let s = t.zext(y);
-            if s >= bits { 0 } else { x << s }
+            if s >= bits {
+                0
+            } else {
+                x << s
+            }
         }
         BinOp::ShrS => {
             let s = t.zext(y);
-            if s >= bits { if sx < 0 { -1 } else { 0 } } else { sx >> s }
+            if s >= bits {
+                if sx < 0 {
+                    -1
+                } else {
+                    0
+                }
+            } else {
+                sx >> s
+            }
         }
         BinOp::ShrU => {
             let s = t.zext(y);
-            if s >= bits { 0 } else { (ux >> s) as i64 }
+            if s >= bits {
+                0
+            } else {
+                (ux >> s) as i64
+            }
         }
     })
 }
@@ -577,7 +593,11 @@ impl<'m> Machine<'m> {
                 None => (false, t.strip_prefix('+').unwrap_or(t)),
             };
             let n: i64 = digits.chars().take_while(|c| c.is_ascii_digit()).fold(0, |acc, c| acc * 10 + c.to_digit(10).unwrap() as i64);
-            if neg { -n } else { n }
+            if neg {
+                -n
+            } else {
+                n
+            }
         });
         self.externs.insert("exit".into(), |m, a| {
             m.exit_requested = Some(IrTy::I16.sext(a.first().copied().unwrap_or(0)));

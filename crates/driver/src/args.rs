@@ -88,8 +88,23 @@ pub enum Command {
 }
 
 const STANDARDS: [&str; 17] = [
-    "c89", "c90", "c99", "c11", "c17", "c18", "gnu89", "gnu90", "gnu99", "gnu11", "gnu17", "gnu18", "ansi", "iso9899:1990", "iso9899:1999",
-    "iso9899:2011", "iso9899:2017",
+    "c89",
+    "c90",
+    "c99",
+    "c11",
+    "c17",
+    "c18",
+    "gnu89",
+    "gnu90",
+    "gnu99",
+    "gnu11",
+    "gnu17",
+    "gnu18",
+    "ansi",
+    "iso9899:1990",
+    "iso9899:1999",
+    "iso9899:2011",
+    "iso9899:2017",
 ];
 
 pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> {

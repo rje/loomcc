@@ -219,7 +219,9 @@ pub fn inline_call(f: &mut Func, bi: usize, k: usize, g: &Func) {
             Term::Jmp(t) => Term::Jmp(bl(*t)),
             Term::Br { cond, t, f: fb } => Term::Br { cond: map_op(cond), t: bl(*t), f: bl(*fb) },
             Term::BrCmp { cc, ty, a, b: bo, t, f: fb } => Term::BrCmp { cc: *cc, ty: *ty, a: map_op(a), b: map_op(bo), t: bl(*t), f: bl(*fb) },
-            Term::Switch { val, ty, cases, default } => Term::Switch { val: map_op(val), ty: *ty, cases: cases.iter().map(|(v, t)| (*v, bl(*t))).collect(), default: bl(*default) },
+            Term::Switch { val, ty, cases, default } => {
+                Term::Switch { val: map_op(val), ty: *ty, cases: cases.iter().map(|(v, t)| (*v, bl(*t))).collect(), default: bl(*default) }
+            }
             Term::Ret(v) => {
                 if let (Some(d), Some(v)) = (dst, v) {
                     insts.push(Inst::Mov { dst: d, src: map_op(v) });

@@ -38,7 +38,6 @@ impl Job {
     }
 }
 
-
 pub fn default_refs(t: &Test) -> Vec<&'static str> {
     match t.action {
         Action::Preprocess => vec!["clang", "tcc"],
@@ -148,8 +147,7 @@ pub fn probe_loomcc(cfg: &Config, needed: &[&str]) -> Vec<(String, bool)> {
                 "syntax" => exec::run(lc, &["-fsyntax-only".into(), "probe.c".into()], &dir, t).ok(),
                 "S" => {
                     let _ = std::fs::remove_file(dir.join("probe.asm"));
-                    exec::run(lc, &["-S".into(), "probe.c".into(), "-o".into(), "probe.asm".into()], &dir, t).ok()
-                        && dir.join("probe.asm").exists()
+                    exec::run(lc, &["-S".into(), "probe.c".into(), "-o".into(), "probe.asm".into()], &dir, t).ok() && dir.join("probe.asm").exists()
                 }
                 "ir" => exec::run(lc, &["--run-ir".into(), "probe.c".into()], &dir, t).ok(),
                 _ => true,
@@ -629,7 +627,17 @@ fn run_ref(tool: &str, job: &Job, t: &Test, cfg: &Config, work: &Path, log: &mut
             let sources: Vec<String> = std::iter::once(file.clone()).chain(t.extra_sources.iter().cloned()).chain(t.tcc_sources.iter().cloned()).collect();
             for (n, s) in sources.iter().enumerate() {
                 let ll = work.join(format!("s{}.ll", n));
-                let mut args = vec!["--target=msp430-none-elf".to_string(), "-fsigned-char".into(), "-std=c17".into(), "-O0".into(), "-w".into(), "-S".into(), "-emit-llvm".into(), "-DLOOMCC_TEST_HOST=1".into(), harness_inc(cfg)];
+                let mut args = vec![
+                    "--target=msp430-none-elf".to_string(),
+                    "-fsigned-char".into(),
+                    "-std=c17".into(),
+                    "-O0".into(),
+                    "-w".into(),
+                    "-S".into(),
+                    "-emit-llvm".into(),
+                    "-DLOOMCC_TEST_HOST=1".into(),
+                    harness_inc(cfg),
+                ];
                 args.extend(t.options.clone());
                 args.extend([s.clone(), "-o".into(), ll.display().to_string()]);
                 let out = exec::run(&clang, &args, dir, timeout(t, 180));
@@ -677,7 +685,8 @@ fn run_ref(tool: &str, job: &Job, t: &Test, cfg: &Config, work: &Path, log: &mut
             if !out.ok() {
                 return Res::Unresolved(format!("opt failed: {}", rom::first_lines(&out.stderr, 3)));
             }
-            let out = exec::run(&py, &[fix.display().to_string(), "post".into(), opted.display().to_string(), patched.display().to_string()], work, timeout(t, 60));
+            let out =
+                exec::run(&py, &[fix.display().to_string(), "post".into(), opted.display().to_string(), patched.display().to_string()], work, timeout(t, 60));
             rom::log_cmd(log, &out);
             if !out.ok() {
                 return Res::Unresolved(format!("host16 fixup failed: {}", rom::first_lines(&out.stderr, 3)));

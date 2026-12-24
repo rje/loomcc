@@ -34,10 +34,8 @@ loomcc-emu: runs a SNES ROM without a window
       and {\"frames\": N, \"buttons\": [...]} steps.
 ";
 
-const BUTTONS: [(&str, u16); 12] = [
-    ("b", 15), ("y", 14), ("select", 13), ("start", 12), ("up", 11), ("down", 10),
-    ("left", 9), ("right", 8), ("a", 7), ("x", 6), ("l", 5), ("r", 4),
-];
+const BUTTONS: [(&str, u16); 12] =
+    [("b", 15), ("y", 14), ("select", 13), ("start", 12), ("up", 11), ("down", 10), ("left", 9), ("right", 8), ("a", 7), ("x", 6), ("l", 5), ("r", 4)];
 
 fn buttons<'a>(names: impl Iterator<Item = &'a str>) -> Result<u16, String> {
     let mut v = 0;

@@ -269,15 +269,7 @@ pub struct Token {
 
 impl Token {
     pub fn new(kind: TokenKind, text: impl Into<Rc<str>>, loc: Loc) -> Token {
-        Token {
-            kind,
-            text: text.into(),
-            loc,
-            bol: false,
-            space: false,
-            hide: HideSet::default(),
-            expanded: false,
-        }
+        Token { kind, text: text.into(), loc, bol: false, space: false, hide: HideSet::default(), expanded: false }
     }
 
     pub fn is_punct(&self, p: Punct) -> bool {

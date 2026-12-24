@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The macros every ROM build passes to the compiler.
-pub const ROM_DEFINES: &[&str] =
-    &["-Dmain=loomcc_test_main", "-Dabort=loomcc_test_abort", "-Dexit=loomcc_test_exit", "-DLOOMCC_TEST_ROM=1"];
+pub const ROM_DEFINES: &[&str] = &["-Dmain=loomcc_test_main", "-Dabort=loomcc_test_abort", "-Dexit=loomcc_test_exit", "-DLOOMCC_TEST_ROM=1"];
 
 const DONE_STATUS: i64 = 0x600d;
 const ABORT_STATUS: i64 = 0xdead;
@@ -54,7 +53,18 @@ fn expected_unit(dir: &Path, expected: Option<&[u8]>) -> Result<PathBuf, String>
 }
 
 fn show(bytes: &[u8]) -> String {
-    bytes.iter().map(|&b| if b == b'\n' { "\\n".to_string() } else if (32..127).contains(&b) { (b as char).to_string() } else { format!("\\x{:02x}", b) }).collect()
+    bytes
+        .iter()
+        .map(|&b| {
+            if b == b'\n' {
+                "\\n".to_string()
+            } else if (32..127).contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("\\x{:02x}", b)
+            }
+        })
+        .collect()
 }
 
 pub enum RomOutcome {
@@ -129,11 +139,7 @@ pub fn log_cmd(log: &mut String, o: &exec::Output) {
 
 /// The error lines of a tool's output (warnings skipped), else its first lines.
 pub fn error_lines(s: &str, n: usize) -> String {
-    let errs: Vec<&str> = s
-        .lines()
-        .filter(|l| l.contains("error") || l.contains("interpreter:") || l.contains("panicked"))
-        .take(n)
-        .collect();
+    let errs: Vec<&str> = s.lines().filter(|l| l.contains("error") || l.contains("interpreter:") || l.contains("panicked")).take(n).collect();
     if errs.is_empty() {
         first_lines(s, n)
     } else {
@@ -146,7 +152,11 @@ pub fn first_lines(s: &str, n: usize) -> String {
     // wlalink's bank count and PVSnesLib's duplicate section labels).
     let v: Vec<&str> = s
         .lines()
-        .filter(|l| !l.contains("816opt") && !l.contains("OBTAIN_ROMBANKS") && !(l.contains("_TRY_PUT_LABEL") && (l.contains("\"SECTIONSTART_") || l.contains("\"SECTIONEND_"))))
+        .filter(|l| {
+            !l.contains("816opt")
+                && !l.contains("OBTAIN_ROMBANKS")
+                && !(l.contains("_TRY_PUT_LABEL") && (l.contains("\"SECTIONSTART_") || l.contains("\"SECTIONEND_")))
+        })
         .take(n)
         .collect();
     v.join("\n")
@@ -214,7 +224,14 @@ fn run_external(emu: &Path, dir: &Path, sym: &str, symbols: [u32; 5], max_frames
         "--watches".into(),
         format!(
             "done:{:06x}:2,status:{:06x}:2,result:{:06x}:s2,outlen:{:06x}:2,d0:{:06x}:4,d1:{:06x}:4,d2:{:06x}:4,d3:{:06x}:4",
-            done, status, result, outlen, diff, diff + 4, diff + 8, diff + 12
+            done,
+            status,
+            result,
+            outlen,
+            diff,
+            diff + 4,
+            diff + 8,
+            diff + 12
         ),
     ];
     // Under background QoS a busy machine can starve MesenCore's own

@@ -95,11 +95,7 @@ pub fn tokenize(text: &str, file: u32, diags: &mut Vec<Diag>) -> Vec<Token> {
     let mut i = 0;
     let mut bol = true;
     let mut space = false;
-    let loc_at = |i: usize| Loc {
-        file,
-        line: s.lines[i.min(s.lines.len() - 1)],
-        col: s.cols[i.min(s.cols.len() - 1)],
-    };
+    let loc_at = |i: usize| Loc { file, line: s.lines[i.min(s.lines.len() - 1)], col: s.cols[i.min(s.cols.len() - 1)] };
     // Header names are lexed only right after `#include`/`#import`/etc.; track
     // the line's tokens so far.
     let mut line_tokens: Vec<(TokenKind, std::rc::Rc<str>)> = Vec::new();
@@ -150,10 +146,7 @@ pub fn tokenize(text: &str, file: u32, diags: &mut Vec<Diag>) -> Vec<Token> {
         let in_include = line_tokens.len() == 2
             && line_tokens[0].0 == TokenKind::Punct(Punct::Hash)
             && line_tokens[1].0 == TokenKind::Ident
-            && matches!(
-                &*line_tokens[1].1,
-                "include" | "include_next" | "import" | "embed"
-            );
+            && matches!(&*line_tokens[1].1, "include" | "include_next" | "import" | "embed");
         let kind;
         if in_include && c == b'<' {
             let mut j = i + 1;
@@ -268,15 +261,7 @@ pub fn tokenize(text: &str, file: u32, diags: &mut Vec<Diag>) -> Vec<Token> {
     out
 }
 
-fn push(
-    out: &mut Vec<Token>,
-    line_tokens: &mut Vec<(TokenKind, std::rc::Rc<str>)>,
-    kind: TokenKind,
-    text: String,
-    loc: Loc,
-    bol: &mut bool,
-    space: &mut bool,
-) {
+fn push(out: &mut Vec<Token>, line_tokens: &mut Vec<(TokenKind, std::rc::Rc<str>)>, kind: TokenKind, text: String, loc: Loc, bol: &mut bool, space: &mut bool) {
     let mut t = Token::new(kind, text, loc);
     t.bol = *bol;
     t.space = *space;
@@ -328,11 +313,7 @@ mod tests {
 
     fn spell(src: &str) -> Vec<String> {
         let mut d = Vec::new();
-        tokenize(src, 0, &mut d)
-            .into_iter()
-            .filter(|t| t.kind != TokenKind::Eof)
-            .map(|t| t.text.to_string())
-            .collect()
+        tokenize(src, 0, &mut d).into_iter().filter(|t| t.kind != TokenKind::Eof).map(|t| t.text.to_string()).collect()
     }
 
     #[test]

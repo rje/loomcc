@@ -19,15 +19,31 @@ fn bin(op: BinOp, t: IrTy, x: i64, y: i64) -> Option<i64> {
         BinOp::Xor => x ^ y,
         BinOp::Shl => {
             let s = t.zext(y);
-            if s >= bits { 0 } else { x << s }
+            if s >= bits {
+                0
+            } else {
+                x << s
+            }
         }
         BinOp::ShrS => {
             let s = t.zext(y);
-            if s >= bits { if sx < 0 { -1 } else { 0 } } else { sx >> s }
+            if s >= bits {
+                if sx < 0 {
+                    -1
+                } else {
+                    0
+                }
+            } else {
+                sx >> s
+            }
         }
         BinOp::ShrU => {
             let s = t.zext(y);
-            if s >= bits { 0 } else { (ux >> s) as i64 }
+            if s >= bits {
+                0
+            } else {
+                (ux >> s) as i64
+            }
         }
         _ => return None,
     }))

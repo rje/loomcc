@@ -171,4 +171,3 @@ fn pragma_token() {
     assert_eq!(toks[0].kind, TokenKind::Pragma);
     assert_eq!(&*toks[0].text, "loomcc interrupt(f)");
 }
-

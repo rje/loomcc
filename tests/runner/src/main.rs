@@ -221,9 +221,7 @@ fn real_main() -> Result<i32, String> {
     let mut unfetched_jobs = Vec::new();
     for (id, why) in not_fetched {
         let tier = tier_of(&id);
-        if tiers.as_ref().map_or(true, |ts| ts.iter().any(|t| tier.starts_with(t.as_str())))
-            && filter.as_ref().map_or(true, |f| id.contains(f.as_str()))
-        {
+        if tiers.as_ref().map_or(true, |ts| ts.iter().any(|t| tier.starts_with(t.as_str()))) && filter.as_ref().map_or(true, |f| id.contains(f.as_str())) {
             unfetched_jobs.push(modes::Job::not_fetched(id, why));
         }
     }
@@ -336,7 +334,11 @@ fn unfetched_suite(root: &Path, p: &Path) -> Option<Vec<(String, String)>> {
         d => {
             let suite = d.strip_prefix("wrapped-")?;
             let text = std::fs::read_to_string(root.join(format!("external/{}.list", suite))).ok()?;
-            return Some(listed(&dir, &text, &format!("not fetched: external/fetch.sh {}, then external/wrap-suite.py --from-list {}", fetch_name(suite), suite)));
+            return Some(listed(
+                &dir,
+                &text,
+                &format!("not fetched: external/fetch.sh {}, then external/wrap-suite.py --from-list {}", fetch_name(suite), suite),
+            ));
         }
     };
     let text = std::fs::read_to_string(root.join(format!("external/{}.list", list))).ok()?;
@@ -344,15 +346,15 @@ fn unfetched_suite(root: &Path, p: &Path) -> Option<Vec<(String, String)>> {
 }
 
 fn fetch_name(suite: &str) -> &str {
-    if suite.starts_with("llvm-") { "llvm-singlesource" } else { suite }
+    if suite.starts_with("llvm-") {
+        "llvm-singlesource"
+    } else {
+        suite
+    }
 }
 
 fn listed(dir: &str, text: &str, why: &str) -> Vec<(String, String)> {
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|n| (format!("ext-{}/{}", dir, n), why.to_string()))
-        .collect()
+    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(|n| (format!("ext-{}/{}", dir, n), why.to_string())).collect()
 }
 
 pub fn tier_of(id: &str) -> String {

@@ -219,17 +219,11 @@ pub fn scale_once(f: &mut Func) -> bool {
         }
     }
     let idom = crate::copy::dominators(f);
-    let mut places: Vec<((usize, Option<usize>), VReg, u32, VReg)> = scaled
-        .iter()
-        .map(|((r, s), t)| (placement(&idom, defs[r], use_at.get(t).map_or(&[][..], |v| &v[..])), *r, *s, *t))
-        .collect();
+    let mut places: Vec<((usize, Option<usize>), VReg, u32, VReg)> =
+        scaled.iter().map(|((r, s), t)| (placement(&idom, defs[r], use_at.get(t).map_or(&[][..], |v| &v[..])), *r, *s, *t)).collect();
     places.sort_by(|a, b| b.0.cmp(&a.0).then(b.3.cmp(&a.3)));
     for (at, r, s, t) in places {
-        insert_after(
-            f,
-            at,
-            vec![Inst::Bin { op: BinOp::Shl, dst: t, a: Operand::Reg(r), b: Operand::Imm(s.trailing_zeros() as i64) }],
-        );
+        insert_after(f, at, vec![Inst::Bin { op: BinOp::Shl, dst: t, a: Operand::Reg(r), b: Operand::Imm(s.trailing_zeros() as i64) }]);
     }
     true
 }

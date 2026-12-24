@@ -60,9 +60,7 @@ pub fn run(program: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Ou
     cmd.env("CARGO_BUILD_JOBS", "2");
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => {
-            return Output { code: Some(127), timed_out: false, stdout: String::new(), stderr: format!("cannot run: {}", e), cmdline }
-        }
+        Err(e) => return Output { code: Some(127), timed_out: false, stdout: String::new(), stderr: format!("cannot run: {}", e), cmdline },
     };
     let mut so = child.stdout.take().unwrap();
     let mut se = child.stderr.take().unwrap();

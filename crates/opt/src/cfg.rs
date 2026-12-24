@@ -22,9 +22,7 @@ fn fold_branches(f: &mut Func) -> bool {
         let new = match &b.term {
             Term::Br { cond: Operand::Imm(v), t, f: fb } => Some(Term::Jmp(if *v != 0 { *t } else { *fb })),
             Term::Br { cond: Operand::Global(..) | Operand::Slot(..), t, .. } => Some(Term::Jmp(*t)),
-            Term::BrCmp { cc, ty, a: Operand::Imm(x), b: Operand::Imm(y), t, f: fb } => {
-                Some(Term::Jmp(if cc.eval(*ty, *x, *y) { *t } else { *fb }))
-            }
+            Term::BrCmp { cc, ty, a: Operand::Imm(x), b: Operand::Imm(y), t, f: fb } => Some(Term::Jmp(if cc.eval(*ty, *x, *y) { *t } else { *fb })),
             Term::BrCmp { t, f: fb, .. } if t == fb => Some(Term::Jmp(*t)),
             Term::Br { t, f: fb, .. } if t == fb => Some(Term::Jmp(*t)),
             Term::Switch { val: Operand::Imm(v), ty, cases, default } => {

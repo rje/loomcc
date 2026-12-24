@@ -96,12 +96,7 @@ fn token_equal_to_clang_e() {
     let mut diffs = Vec::new();
     for u in units() {
         // loomcc predefines __65816__ (as 816-tcc does); clang does not.
-        let out = Command::new("clang")
-            .args(["-E", "-P", "-D__65816__=1"])
-            .args(flags(&u))
-            .arg(&u.path)
-            .output()
-            .unwrap();
+        let out = Command::new("clang").args(["-E", "-P", "-D__65816__=1"]).args(flags(&u)).arg(&u.path).output().unwrap();
         assert!(out.status.success(), "clang -E failed on {}", u.name());
         let theirs = spellings_of_text(&String::from_utf8_lossy(&out.stdout));
         if theirs != our_spellings(&u) {
@@ -147,11 +142,7 @@ fn token_equal_to_816_tcc_e() {
             Command::new(tcc)
         };
         let out = cmd.arg("-E").args(&f).arg(&u.path).output().unwrap();
-        let text: String = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter(|l| !l.starts_with("# "))
-            .map(|l| format!("{}\n", l))
-            .collect();
+        let text: String = String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.starts_with("# ")).map(|l| format!("{}\n", l)).collect();
         let theirs = spellings_of_text(&text);
         // 816-tcc defines __TINYC__; runtime-adapter.c has one block gated on
         // it (tcc__r5h). Compare everything else.
@@ -240,13 +231,7 @@ fn struct_layout_matches_816_tcc() {
         assert!(out.status.success(), "816-tcc failed on {}: {}", u.name(), String::from_utf8_lossy(&out.stderr));
         let asm = std::fs::read_to_string(dir.join("probe.ps")).unwrap();
         let line = asm.lines().find(|l| l.starts_with("loomcc_layout_probe:")).expect("probe data");
-        let bytes: Vec<u8> = line
-            .split_once(".db")
-            .unwrap()
-            .1
-            .split(',')
-            .map(|b| u8::from_str_radix(b.trim().trim_start_matches('$'), 16).unwrap())
-            .collect();
+        let bytes: Vec<u8> = line.split_once(".db").unwrap().1.split(',').map(|b| u8::from_str_radix(b.trim().trim_start_matches('$'), 16).unwrap()).collect();
         for (i, want) in expect.iter().enumerate() {
             let got = u16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]) as u64;
             fields_checked += 1;

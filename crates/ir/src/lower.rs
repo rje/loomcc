@@ -134,14 +134,7 @@ fn lower_unit(u: &hir::Unit, ui: usize, m: &mut Module, diags: &mut Vec<Diag>) {
         } else {
             None
         };
-        m.globals.push(Global {
-            name,
-            size,
-            align: types.align(g.ty) as u32,
-            section,
-            exported: g.linkage == Linkage::External,
-            init,
-        });
+        m.globals.push(Global { name, size, align: types.align(g.ty) as u32, section, exported: g.linkage == Linkage::External, init });
     }
     for (i, g) in u.globals.iter().enumerate() {
         let Some(func) = &g.func else { continue };
@@ -348,7 +341,11 @@ impl<'a> Lowerer<'a> {
         self.stmt(body);
         // Falling off the end: return (main returns 0).
         let ret = if self.f.ret.is_some() {
-            if self.f.name == "main" { Some(Operand::Imm(0)) } else { Some(Operand::Imm(0)) }
+            if self.f.name == "main" {
+                Some(Operand::Imm(0))
+            } else {
+                Some(Operand::Imm(0))
+            }
         } else {
             None
         };
@@ -540,24 +537,22 @@ impl<'a> Lowerer<'a> {
                 let b = *self.continues.last().unwrap();
                 self.seal(Term::Jmp(b));
             }
-            StmtKind::Return(e) => {
-                match e {
-                    None => self.seal(Term::Ret(None)),
-                    Some(e) => {
-                        if self.f.sret.is_some() {
-                            let src = self.agg_addr(e);
-                            let size = self.f.sret.unwrap();
-                            let dst = Addr { base: Base::Reg(self.f.sret_reg.unwrap()), offset: 0, index: None };
-                            self.emit(Inst::Memcpy { dst, src, size });
-                            self.seal(Term::Ret(None));
-                        } else {
-                            let v = self.value(e);
-                            let _ = self.ret_ty;
-                            self.seal(Term::Ret(Some(v)));
-                        }
+            StmtKind::Return(e) => match e {
+                None => self.seal(Term::Ret(None)),
+                Some(e) => {
+                    if self.f.sret.is_some() {
+                        let src = self.agg_addr(e);
+                        let size = self.f.sret.unwrap();
+                        let dst = Addr { base: Base::Reg(self.f.sret_reg.unwrap()), offset: 0, index: None };
+                        self.emit(Inst::Memcpy { dst, src, size });
+                        self.seal(Term::Ret(None));
+                    } else {
+                        let v = self.value(e);
+                        let _ = self.ret_ty;
+                        self.seal(Term::Ret(Some(v)));
                     }
                 }
-            }
+            },
             StmtKind::Empty => {}
         }
     }
@@ -719,13 +714,31 @@ impl<'a> Lowerer<'a> {
                     hir::BinOp::Add => BinOp::Add,
                     hir::BinOp::Sub => BinOp::Sub,
                     hir::BinOp::Mul => BinOp::Mul,
-                    hir::BinOp::Div => if signed { BinOp::DivS } else { BinOp::DivU },
-                    hir::BinOp::Rem => if signed { BinOp::RemS } else { BinOp::RemU },
+                    hir::BinOp::Div => {
+                        if signed {
+                            BinOp::DivS
+                        } else {
+                            BinOp::DivU
+                        }
+                    }
+                    hir::BinOp::Rem => {
+                        if signed {
+                            BinOp::RemS
+                        } else {
+                            BinOp::RemU
+                        }
+                    }
                     hir::BinOp::And => BinOp::And,
                     hir::BinOp::Or => BinOp::Or,
                     hir::BinOp::Xor => BinOp::Xor,
                     hir::BinOp::Shl => BinOp::Shl,
-                    hir::BinOp::Shr => if signed { BinOp::ShrS } else { BinOp::ShrU },
+                    hir::BinOp::Shr => {
+                        if signed {
+                            BinOp::ShrS
+                        } else {
+                            BinOp::ShrU
+                        }
+                    }
                 };
                 let x = self.value(a);
                 let mut y = self.value(b);
@@ -865,13 +878,31 @@ impl<'a> Lowerer<'a> {
                     hir::BinOp::Add => BinOp::Add,
                     hir::BinOp::Sub => BinOp::Sub,
                     hir::BinOp::Mul => BinOp::Mul,
-                    hir::BinOp::Div => if signed { BinOp::DivS } else { BinOp::DivU },
-                    hir::BinOp::Rem => if signed { BinOp::RemS } else { BinOp::RemU },
+                    hir::BinOp::Div => {
+                        if signed {
+                            BinOp::DivS
+                        } else {
+                            BinOp::DivU
+                        }
+                    }
+                    hir::BinOp::Rem => {
+                        if signed {
+                            BinOp::RemS
+                        } else {
+                            BinOp::RemU
+                        }
+                    }
                     hir::BinOp::And => BinOp::And,
                     hir::BinOp::Or => BinOp::Or,
                     hir::BinOp::Xor => BinOp::Xor,
                     hir::BinOp::Shl => BinOp::Shl,
-                    hir::BinOp::Shr => if signed { BinOp::ShrS } else { BinOp::ShrU },
+                    hir::BinOp::Shr => {
+                        if signed {
+                            BinOp::ShrS
+                        } else {
+                            BinOp::ShrU
+                        }
+                    }
                 };
                 let mut y = self.value(rhs);
                 if matches!(bop, BinOp::Shl | BinOp::ShrS | BinOp::ShrU) {
@@ -1156,10 +1187,7 @@ impl<'a> Lowerer<'a> {
                 // A non-lvalue aggregate (call result): into a temporary.
                 // Only the kinds agg_addr handles itself: its fallback comes
                 // back here.
-                let agg_kind = matches!(
-                    e.kind,
-                    ExprKind::Call(..) | ExprKind::Assign(..) | ExprKind::Cond(..) | ExprKind::Comma(..) | ExprKind::StmtExpr(..)
-                );
+                let agg_kind = matches!(e.kind, ExprKind::Call(..) | ExprKind::Assign(..) | ExprKind::Cond(..) | ExprKind::Comma(..) | ExprKind::StmtExpr(..));
                 if self.types().is_record(e.ty) && agg_kind {
                     let a = self.agg_addr(e);
                     let n = self.types().size(e.ty) as u32;
@@ -1404,7 +1432,12 @@ impl<'a> Lowerer<'a> {
                 let bits = ut.bits();
                 self.emit(Inst::Bin { op: BinOp::Shl, dst: tr, a: Operand::Reg(masked), b: Operand::Imm((bits - bit - width) as i64) });
                 let r = self.vreg(*ut);
-                self.emit(Inst::Bin { op: if *signed { BinOp::ShrS } else { BinOp::ShrU }, dst: r, a: Operand::Reg(tr), b: Operand::Imm((bits - width) as i64) });
+                self.emit(Inst::Bin {
+                    op: if *signed { BinOp::ShrS } else { BinOp::ShrU },
+                    dst: r,
+                    a: Operand::Reg(tr),
+                    b: Operand::Imm((bits - width) as i64),
+                });
                 self.conv(Operand::Reg(r), *ut, vw, *signed)
             }
         }
@@ -1495,7 +1528,9 @@ impl<'a> Lowerer<'a> {
                 let y = self.value(b);
                 self.terminate(Term::BrCmp { cc, ty: it, a: x, b: y, t, f });
             }
-            ExprKind::Cast(inner) if self.types().is_integer(e.ty) && self.types().is_integer(inner.ty) && self.types().size(e.ty) >= self.types().size(inner.ty) => {
+            ExprKind::Cast(inner)
+                if self.types().is_integer(e.ty) && self.types().is_integer(inner.ty) && self.types().size(e.ty) >= self.types().size(inner.ty) =>
+            {
                 // Widening does not change zero-ness.
                 self.cond_branch(inner, t, f);
             }

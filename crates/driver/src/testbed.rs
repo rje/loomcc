@@ -67,7 +67,11 @@ pub fn loom_units() -> Vec<Unit> {
         let devkit = expand(tc["DEVKITSNES_INCLUDE"].as_str().unwrap_or("${PVSNESLIB_HOME}/devkitsnes/include"));
         let s = expand(&s.replace("${PVSNESLIB_INCLUDE}", &pvs).replace("${DEVKITSNES_INCLUDE}", &devkit));
         let p = PathBuf::from(&s);
-        if p.is_absolute() { p } else { root.join(p) }
+        if p.is_absolute() {
+            p
+        } else {
+            root.join(p)
+        }
     };
     for (sample, s) in v["samples"].as_object().into_iter().flatten() {
         let mut includes: Vec<PathBuf> = Vec::new();

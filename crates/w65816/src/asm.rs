@@ -65,7 +65,11 @@ pub enum Mode {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Line {
     Label(String),
-    Inst { mnem: &'static str, mode: Mode, wide_imm: bool },
+    Inst {
+        mnem: &'static str,
+        mode: Mode,
+        wide_imm: bool,
+    },
     /// Assembler directive or data, printed verbatim.
     Raw(String),
     /// Data inside code (jump tables): text and byte size.

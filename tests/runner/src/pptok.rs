@@ -10,8 +10,8 @@ fn is_ident_cont(c: u8) -> bool {
 }
 
 const PUNCT: &[&str] = &[
-    "%:%:", "...", "<<=", ">>=", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "*=", "/=", "%=",
-    "+=", "-=", "&=", "^=", "|=", "##", "<:", ":>", "<%", "%>", "%:",
+    "%:%:", "...", "<<=", ">>=", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "*=", "/=", "%=", "+=", "-=", "&=", "^=", "|=", "##", "<:",
+    ":>", "<%", "%>", "%:",
 ];
 
 /// Splits `text` into preprocessing tokens. Comments are skipped (they
@@ -45,10 +45,8 @@ pub fn tokenize(text: &str) -> Vec<String> {
         }
         let start = i;
         // String and character literals, with encoding prefixes.
-        let prefix_len = ["u8", "u", "U", "L"]
-            .iter()
-            .find(|p| text[i..].starts_with(*p) && matches!(b.get(i + p.len()), Some(b'"') | Some(b'\'')))
-            .map(|p| p.len());
+        let prefix_len =
+            ["u8", "u", "U", "L"].iter().find(|p| text[i..].starts_with(*p) && matches!(b.get(i + p.len()), Some(b'"') | Some(b'\''))).map(|p| p.len());
         if let Some(pl) = prefix_len.or(if c == b'"' || c == b'\'' { Some(0) } else { None }) {
             let q = b[i + pl];
             i += pl + 1;

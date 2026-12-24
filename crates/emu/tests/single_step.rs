@@ -162,7 +162,11 @@ fn run(name: &str, check: fn(&Value) -> Result<(), String>) {
     };
     match std::env::var_os("SINGLE_STEP_TESTS") {
         Some(dir) => {
-            let mut files: Vec<PathBuf> = std::fs::read_dir(PathBuf::from(dir).join(name).join("v1")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+            let mut files: Vec<PathBuf> = std::fs::read_dir(PathBuf::from(dir).join(name).join("v1"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|x| x == "json"))
+                .collect();
             files.sort();
             let next = AtomicUsize::new(0);
             let kept = Mutex::new(Vec::new());

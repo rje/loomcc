@@ -153,7 +153,16 @@ impl Checker {
                 // flag values that change within the signedness.
                 let fits_unsigned = !self.types.is_signed(tu) && (*v as u64 & crate::expr::mask(self.types.bits(tu))) as i64 == w;
                 if w != *v && !(fits_unsigned && *v < 0 && *v >= -(1i64 << (self.types.bits(tu) - 1))) && self.types.is_signed(tu) {
-                    self.warn(loc, format!("implicit conversion from '{}' to '{}' changes value from {} to {} (overflow)", self.types.display(fu), self.types.display(tu), v, w));
+                    self.warn(
+                        loc,
+                        format!(
+                            "implicit conversion from '{}' to '{}' changes value from {} to {} (overflow)",
+                            self.types.display(fu),
+                            self.types.display(tu),
+                            v,
+                            w
+                        ),
+                    );
                 }
             }
             return self.convert(e, to);
@@ -163,20 +172,22 @@ impl Checker {
                 let (pt, pf) = (self.types.pointee(tu).unwrap(), self.types.pointee(fu).unwrap());
                 let void_either = self.types.is_void(pt) || self.types.is_void(pf);
                 let int_size = |t: &Types, p| t.is_integer(p).then(|| t.size(p));
-                if !void_either && !self.types.compatible_unqual(pt, pf) && int_size(&self.types, pt).is_some() && int_size(&self.types, pt) == int_size(&self.types, pf) {
-                    self.warn(loc, format!(
-                        "pointer types in {} differ in signedness ('{}' from '{}') [-Wpointer-sign]",
-                        what,
-                        self.types.display(tu),
-                        self.types.display(fu)
-                    ));
+                if !void_either
+                    && !self.types.compatible_unqual(pt, pf)
+                    && int_size(&self.types, pt).is_some()
+                    && int_size(&self.types, pt) == int_size(&self.types, pf)
+                {
+                    self.warn(
+                        loc,
+                        format!(
+                            "pointer types in {} differ in signedness ('{}' from '{}') [-Wpointer-sign]",
+                            what,
+                            self.types.display(tu),
+                            self.types.display(fu)
+                        ),
+                    );
                 } else if !void_either && !self.types.compatible_unqual(pt, pf) {
-                    self.warn(loc, format!(
-                        "incompatible pointer types in {} ('{}' from '{}')",
-                        what,
-                        self.types.display(tu),
-                        self.types.display(fu)
-                    ));
+                    self.warn(loc, format!("incompatible pointer types in {} ('{}' from '{}')", what, self.types.display(tu), self.types.display(fu)));
                 } else if self.types.quals(pf) & !self.types.quals(pt) & (Q_CONST | Q_VOLATILE) != 0 {
                     self.warn(loc, format!("{} discards qualifiers from pointer target type", what));
                 }
@@ -200,12 +211,7 @@ impl Checker {
         if self.types.is_record(tu) && self.types.compatible_unqual(tu, fu) {
             return e;
         }
-        self.error(loc, format!(
-            "incompatible types in {} ('{}' from '{}')",
-            what,
-            self.types.display(tu),
-            self.types.display(fu)
-        ));
+        self.error(loc, format!("incompatible types in {} ('{}' from '{}')", what, self.types.display(tu), self.types.display(fu)));
         e
     }
 
@@ -521,7 +527,13 @@ impl Checker {
             }
             for t in cands {
                 let bits = self.types.bits(t);
-                let max: u64 = if self.types.is_signed(t) { (1u64 << (bits - 1)) - 1 } else if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+                let max: u64 = if self.types.is_signed(t) {
+                    (1u64 << (bits - 1)) - 1
+                } else if bits == 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << bits) - 1
+                };
                 if v <= max {
                     return mk(ExprKind::IntConst(v as i64), t, loc);
                 }
@@ -538,11 +550,7 @@ impl Checker {
         } else {
             (s, Types::DOUBLE)
         };
-        let v = if body.to_ascii_lowercase().starts_with("0x") {
-            parse_hex_float(body)
-        } else {
-            body.parse::<f64>().ok()
-        };
+        let v = if body.to_ascii_lowercase().starts_with("0x") { parse_hex_float(body) } else { body.parse::<f64>().ok() };
         match v {
             Some(v) => mk(ExprKind::FloatConst(v), ty, loc),
             None => {
@@ -805,7 +813,11 @@ impl Checker {
                 }
                 self.check_modifiable(&x, loc);
                 let step = if let Some(p) = self.types.pointee(x.ty) {
-                    if self.types.is_void(p) { 1 } else { self.types.size(p) }
+                    if self.types.is_void(p) {
+                        1
+                    } else {
+                        self.types.size(p)
+                    }
                 } else if self.types.is_arith(x.ty) {
                     1
                 } else {
@@ -849,11 +861,7 @@ impl Checker {
                 let r = if op == BinaryOp::LogAnd { p != 0 && q != 0 } else { p != 0 || q != 0 };
                 return mk(ExprKind::IntConst(r as i64), Types::INT, loc);
             }
-            let k = if op == BinaryOp::LogAnd {
-                ExprKind::LogAnd(Box::new(x), Box::new(y))
-            } else {
-                ExprKind::LogOr(Box::new(x), Box::new(y))
-            };
+            let k = if op == BinaryOp::LogAnd { ExprKind::LogAnd(Box::new(x), Box::new(y)) } else { ExprKind::LogOr(Box::new(x), Box::new(y)) };
             return mk(k, Types::INT, loc);
         }
         let x = self.expr(a);
@@ -952,17 +960,9 @@ impl Checker {
             _ => unreachable!(),
         };
         let int_only = matches!(bop, BinOp::Rem | BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Shl | BinOp::Shr);
-        let ok = if int_only {
-            self.types.is_integer(x.ty) && self.types.is_integer(y.ty)
-        } else {
-            self.types.is_arith(x.ty) && self.types.is_arith(y.ty)
-        };
+        let ok = if int_only { self.types.is_integer(x.ty) && self.types.is_integer(y.ty) } else { self.types.is_arith(x.ty) && self.types.is_arith(y.ty) };
         if !ok {
-            self.error(loc, format!(
-                "invalid operands to binary expression ('{}' and '{}')",
-                self.types.display(x.ty),
-                self.types.display(y.ty)
-            ));
+            self.error(loc, format!("invalid operands to binary expression ('{}' and '{}')", self.types.display(x.ty), self.types.display(y.ty)));
             return mk(ExprKind::IntConst(0), Types::INT, loc);
         }
         if matches!(bop, BinOp::Shl | BinOp::Shr) {
@@ -1063,11 +1063,8 @@ impl Checker {
                     _ => unreachable!(),
                 };
                 let int_only = matches!(bop, BinOp::Rem | BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Shl | BinOp::Shr);
-                let ok = if int_only {
-                    self.types.is_integer(lt) && self.types.is_integer(rhs.ty)
-                } else {
-                    self.types.is_arith(lt) && self.types.is_arith(rhs.ty)
-                };
+                let ok =
+                    if int_only { self.types.is_integer(lt) && self.types.is_integer(rhs.ty) } else { self.types.is_arith(lt) && self.types.is_arith(rhs.ty) };
                 if !ok {
                     self.error(loc, "invalid operands to compound assignment");
                     return lhs;
@@ -1205,12 +1202,15 @@ impl Checker {
         let sig = self.types.sig(fty).unwrap().clone();
         let mut out = Vec::new();
         if sig.proto && (args.len() < sig.params.len() || (!sig.variadic && args.len() > sig.params.len())) {
-            self.error(loc, format!(
-                "too {} arguments to function call, expected {}, have {}",
-                if args.len() < sig.params.len() { "few" } else { "many" },
-                sig.params.len(),
-                args.len()
-            ));
+            self.error(
+                loc,
+                format!(
+                    "too {} arguments to function call, expected {}, have {}",
+                    if args.len() < sig.params.len() { "few" } else { "many" },
+                    sig.params.len(),
+                    args.len()
+                ),
+            );
         }
         for (i, a) in args.iter().enumerate() {
             let x = self.expr(a);

@@ -484,17 +484,13 @@ impl Types {
         }
         match (self.kind(a), self.kind(b)) {
             (TyKind::Ptr(x), TyKind::Ptr(y)) => self.compatible(*x, *y),
-            (TyKind::Array(x, n), TyKind::Array(y, m)) => {
-                self.compatible(*x, *y) && (n.is_none() || m.is_none() || n == m)
-            }
+            (TyKind::Array(x, n), TyKind::Array(y, m)) => self.compatible(*x, *y) && (n.is_none() || m.is_none() || n == m),
             (TyKind::Func(f), TyKind::Func(g)) => {
                 if !self.compatible(f.ret, g.ret) {
                     return false;
                 }
                 if f.proto && g.proto {
-                    f.variadic == g.variadic
-                        && f.params.len() == g.params.len()
-                        && f.params.iter().zip(&g.params).all(|(x, y)| self.compatible_unqual(*x, *y))
+                    f.variadic == g.variadic && f.params.len() == g.params.len() && f.params.iter().zip(&g.params).all(|(x, y)| self.compatible_unqual(*x, *y))
                 } else {
                     true
                 }

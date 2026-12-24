@@ -225,9 +225,7 @@ impl Declarator {
                     inner.is_function()
                 }
             }
-            DeclaratorKind::Function { inner, .. } => {
-                matches!(inner.kind, DeclaratorKind::Ident(_)) || inner.is_function()
-            }
+            DeclaratorKind::Function { inner, .. } => matches!(inner.kind, DeclaratorKind::Ident(_)) || inner.is_function(),
         }
     }
 }

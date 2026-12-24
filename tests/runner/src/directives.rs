@@ -177,17 +177,11 @@ pub fn parse(path: &Path, text: &str) -> Result<Option<Test>, String> {
                     Some(s) => parse_at(s, lineno).map_err(|e| err(&e))?,
                 };
                 let pat = value.trim();
-                let pattern = if pat.is_empty() {
-                    None
-                } else {
-                    Some(Regex::new(&format!("(?i){}", pat)).map_err(|e| err(&format!("bad regex: {}", e)))?)
-                };
+                let pattern = if pat.is_empty() { None } else { Some(Regex::new(&format!("(?i){}", pat)).map_err(|e| err(&format!("bad regex: {}", e)))?) };
                 t.diags.push(ExpectedDiag { kind, line, pattern, pattern_text: pat.to_string(), directive_line: lineno });
             }
             "no-warnings" => t.no_warnings = true,
-            "ref" => {
-                t.refs = Some(value.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).map(String::from).collect())
-            }
+            "ref" => t.refs = Some(value.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).map(String::from).collect()),
             "ref-diverges" => {
                 let v = value.trim();
                 let (tool, reason) = v.split_once(char::is_whitespace).unwrap_or((v, ""));

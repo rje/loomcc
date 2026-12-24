@@ -16,14 +16,79 @@ pub struct Parser<'a> {
 type PResult<T> = Result<T, ()>;
 
 const KEYWORDS: &[&str] = &[
-    "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float",
-    "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed", "sizeof",
-    "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "_Alignas",
-    "_Alignof", "_Atomic", "_Bool", "_Complex", "_Generic", "_Imaginary", "_Noreturn", "_Static_assert",
-    "_Thread_local", "__attribute__", "__attribute", "__asm__", "__asm", "asm", "__inline", "__inline__",
-    "__restrict", "__restrict__", "__volatile__", "__volatile", "__const", "__const__", "__signed__", "__signed",
-    "__extension__", "typeof", "__typeof__", "__typeof", "__alignof__", "__alignof", "alignof", "alignas",
-    "static_assert", "__builtin_offsetof", "__builtin_va_arg", "__int128", "__int128_t", "__uint128_t",
+    "auto",
+    "break",
+    "case",
+    "char",
+    "const",
+    "continue",
+    "default",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "extern",
+    "float",
+    "for",
+    "goto",
+    "if",
+    "inline",
+    "int",
+    "long",
+    "register",
+    "restrict",
+    "return",
+    "short",
+    "signed",
+    "sizeof",
+    "static",
+    "struct",
+    "switch",
+    "typedef",
+    "union",
+    "unsigned",
+    "void",
+    "volatile",
+    "while",
+    "_Alignas",
+    "_Alignof",
+    "_Atomic",
+    "_Bool",
+    "_Complex",
+    "_Generic",
+    "_Imaginary",
+    "_Noreturn",
+    "_Static_assert",
+    "_Thread_local",
+    "__attribute__",
+    "__attribute",
+    "__asm__",
+    "__asm",
+    "asm",
+    "__inline",
+    "__inline__",
+    "__restrict",
+    "__restrict__",
+    "__volatile__",
+    "__volatile",
+    "__const",
+    "__const__",
+    "__signed__",
+    "__signed",
+    "__extension__",
+    "typeof",
+    "__typeof__",
+    "__typeof",
+    "__alignof__",
+    "__alignof",
+    "alignof",
+    "alignas",
+    "static_assert",
+    "__builtin_offsetof",
+    "__builtin_va_arg",
+    "__int128",
+    "__int128_t",
+    "__uint128_t",
 ];
 
 pub fn is_keyword(s: &str) -> bool {
@@ -161,12 +226,10 @@ impl<'a> Parser<'a> {
             return false;
         }
         match &*t.text {
-            "void" | "char" | "short" | "int" | "long" | "float" | "double" | "signed" | "unsigned" | "_Bool"
-            | "_Complex" | "_Imaginary" | "struct" | "union" | "enum" | "const" | "volatile" | "restrict"
-            | "_Atomic" | "typeof" | "__typeof__" | "__typeof" | "_Alignas" | "alignas" | "__attribute__"
-            | "__attribute" | "__restrict" | "__restrict__" | "__volatile__" | "__volatile" | "__const"
-            | "__const__" | "__signed__" | "__signed" | "__extension__" | "__int128" | "__int128_t"
-            | "__uint128_t" => true,
+            "void" | "char" | "short" | "int" | "long" | "float" | "double" | "signed" | "unsigned" | "_Bool" | "_Complex" | "_Imaginary" | "struct"
+            | "union" | "enum" | "const" | "volatile" | "restrict" | "_Atomic" | "typeof" | "__typeof__" | "__typeof" | "_Alignas" | "alignas"
+            | "__attribute__" | "__attribute" | "__restrict" | "__restrict__" | "__volatile__" | "__volatile" | "__const" | "__const__" | "__signed__"
+            | "__signed" | "__extension__" | "__int128" | "__int128_t" | "__uint128_t" => true,
             name => !is_keyword(name) && self.is_typedef_name(name),
         }
     }
@@ -177,8 +240,18 @@ impl<'a> Parser<'a> {
         }
         matches!(
             &*t.text,
-            "typedef" | "extern" | "static" | "auto" | "register" | "inline" | "__inline" | "__inline__"
-                | "_Noreturn" | "_Thread_local" | "_Static_assert" | "static_assert"
+            "typedef"
+                | "extern"
+                | "static"
+                | "auto"
+                | "register"
+                | "inline"
+                | "__inline"
+                | "__inline__"
+                | "_Noreturn"
+                | "_Thread_local"
+                | "_Static_assert"
+                | "static_assert"
         ) && t.kind == TokenKind::Ident
     }
 
@@ -427,11 +500,7 @@ impl<'a> Parser<'a> {
                 // toks: ( a , b(args) ) — split top level names roughly.
                 let inner: Vec<String> = toks.into_iter().collect();
                 let mut i = 0;
-                let inner: Vec<String> = if inner.first().map_or(false, |s| s == "(") {
-                    inner[1..inner.len().saturating_sub(1)].to_vec()
-                } else {
-                    inner
-                };
+                let inner: Vec<String> = if inner.first().map_or(false, |s| s == "(") { inner[1..inner.len().saturating_sub(1)].to_vec() } else { inner };
                 while i < inner.len() {
                     let name = inner[i].clone();
                     i += 1;
@@ -714,11 +783,7 @@ impl<'a> Parser<'a> {
         let t = self.next();
         let kind = if &*t.text == "struct" { StructKind::Struct } else { StructKind::Union };
         let mut attrs = self.attributes()?;
-        let name = if self.peek().kind == TokenKind::Ident && !is_keyword(&self.peek().text) {
-            Some(self.next().text.to_string())
-        } else {
-            None
-        };
+        let name = if self.peek().kind == TokenKind::Ident && !is_keyword(&self.peek().text) { Some(self.next().text.to_string()) } else { None };
         let mut members = None;
         if self.eat(Punct::LBrace) {
             let mut ms = Vec::new();
@@ -766,11 +831,7 @@ impl<'a> Parser<'a> {
     fn enum_spec(&mut self) -> PResult<EnumSpec> {
         let t = self.next();
         self.skip_attributes()?;
-        let name = if self.peek().kind == TokenKind::Ident && !is_keyword(&self.peek().text) {
-            Some(self.next().text.to_string())
-        } else {
-            None
-        };
+        let name = if self.peek().kind == TokenKind::Ident && !is_keyword(&self.peek().text) { Some(self.next().text.to_string()) } else { None };
         let mut variants = None;
         if self.eat(Punct::LBrace) {
             let mut vs = Vec::new();
@@ -888,9 +949,7 @@ impl<'a> Parser<'a> {
                     || n.is_punct(Punct::Caret)
                     || n.is_punct(Punct::LBracket) && !self.peek_n(2).is_punct(Punct::LBracket)
                     || (n.is_punct(Punct::LParen))
-                    || (n.kind == TokenKind::Ident
-                        && !is_keyword(&n.text)
-                        && !self.is_typedef_name(&n.text))
+                    || (n.kind == TokenKind::Ident && !is_keyword(&n.text) && !self.is_typedef_name(&n.text))
                     || n.is_ident("__attribute__")
             } else {
                 true
@@ -920,10 +979,7 @@ impl<'a> Parser<'a> {
         } else if self.is_kw("void") && self.peek_n(1).is_punct(Punct::RParen) {
             self.next();
             self.next();
-        } else if self.peek().kind == TokenKind::Ident
-            && !is_keyword(&self.peek().text)
-            && !self.is_typedef_name(&self.peek().text.clone())
-        {
+        } else if self.peek().kind == TokenKind::Ident && !is_keyword(&self.peek().text) && !self.is_typedef_name(&self.peek().text.clone()) {
             // K&R identifier list.
             loop {
                 let (n, _) = self.ident()?;
@@ -1017,10 +1073,7 @@ impl<'a> Parser<'a> {
                     self.next();
                     let (n, l) = self.ident()?;
                     designators.push(Designator::Field(n, l));
-                } else if designators.is_empty()
-                    && self.peek().kind == TokenKind::Ident
-                    && self.peek_n(1).is_punct(Punct::Colon)
-                {
+                } else if designators.is_empty() && self.peek().kind == TokenKind::Ident && self.peek_n(1).is_punct(Punct::Colon) {
                     // GNU `field: value`.
                     let (n, l) = self.ident()?;
                     self.next();

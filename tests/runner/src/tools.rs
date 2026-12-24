@@ -46,14 +46,11 @@ fn which(name: &str) -> Option<PathBuf> {
 
 impl Tools {
     pub fn discover(root: &Path, loomcc: PathBuf, o: Overrides) -> Tools {
-        let pvs = o
-            .pvsneslib
-            .or_else(|| std::env::var_os("PVSNESLIB_HOME").map(PathBuf::from))
-            .unwrap_or_else(|| {
-                // Where Loom installs its toolchain.
-                let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-                home.join("Library/Loom/Toolchains/v0/artifacts/pvsneslib")
-            });
+        let pvs = o.pvsneslib.or_else(|| std::env::var_os("PVSNESLIB_HOME").map(PathBuf::from)).unwrap_or_else(|| {
+            // Where Loom installs its toolchain.
+            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+            home.join("Library/Loom/Toolchains/v0/artifacts/pvsneslib")
+        });
         let pvs = exists(pvs);
         let bin = pvs.as_ref().map(|p| p.join("devkitsnes/bin"));
         let llvm = o
@@ -62,14 +59,11 @@ impl Tools {
             // lli on PATH (a full LLVM, not Apple's clang), else Homebrew's keg.
             .or_else(|| which("lli").and_then(|p| p.parent().map(Path::to_path_buf)))
             .unwrap_or_else(|| PathBuf::from("/opt/homebrew/opt/llvm/bin"));
-        let emulator = o
-            .emulator
-            .or_else(|| std::env::var_os("LOOM_EMULATOR").map(PathBuf::from))
-            .unwrap_or_else(|| {
-                // A Loom checkout: $LOOM_REPO, else a sibling of the loomcc repository.
-                let loom = std::env::var_os("LOOM_REPO").map(PathBuf::from).unwrap_or_else(|| root.join("../../loom"));
-                loom.join("target/debug/loom-emulator")
-            });
+        let emulator = o.emulator.or_else(|| std::env::var_os("LOOM_EMULATOR").map(PathBuf::from)).unwrap_or_else(|| {
+            // A Loom checkout: $LOOM_REPO, else a sibling of the loomcc repository.
+            let loom = std::env::var_os("LOOM_REPO").map(PathBuf::from).unwrap_or_else(|| root.join("../../loom"));
+            loom.join("target/debug/loom-emulator")
+        });
         Tools {
             loomcc,
             clang: o.clang.or_else(|| which("clang")),
@@ -91,10 +85,7 @@ impl Tools {
     /// 816-tcc's own include directories.
     pub fn tcc_includes(&self) -> Vec<String> {
         match &self.pvsneslib {
-            Some(p) => vec![
-                format!("-I{}", p.join("pvsneslib/include").display()),
-                format!("-I{}", p.join("devkitsnes/include").display()),
-            ],
+            Some(p) => vec![format!("-I{}", p.join("pvsneslib/include").display()), format!("-I{}", p.join("devkitsnes/include").display())],
             None => Vec::new(),
         }
     }

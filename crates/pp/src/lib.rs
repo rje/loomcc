@@ -268,13 +268,7 @@ impl Preprocessor {
         }
         let file = self.sources.add(PathBuf::from("<built-in>"), "<built-in>".into(), text.clone());
         let toks = lex::tokenize(&text, file, &mut self.diags);
-        self.files.push(FileCtx {
-            file,
-            dir: PathBuf::from("."),
-            search_index: None,
-            cond_depth: 0,
-            guard_state: GuardState::NoGuard,
-        });
+        self.files.push(FileCtx { file, dir: PathBuf::from("."), search_index: None, cond_depth: 0, guard_state: GuardState::NoGuard });
         self.push_tokens(toks);
         // Run the definitions now.
         loop {
@@ -293,10 +287,7 @@ impl Preprocessor {
             ("__INCLUDE_LEVEL__", Builtin::IncludeLevel),
         ] {
             let name: Rc<str> = name.into();
-            self.macros.insert(
-                name.clone(),
-                Rc::new(Macro { name, params: None, variadic: false, body: Vec::new(), builtin: Some(b) }),
-            );
+            self.macros.insert(name.clone(), Rc::new(Macro { name, params: None, variadic: false, body: Vec::new(), builtin: Some(b) }));
         }
     }
 
@@ -595,24 +586,13 @@ impl Preprocessor {
                         let for_empty = m.body.iter().any(|t| t.is_ident("__VA_OPT__"))
                             || m.body.windows(2).any(|w| w[0].is_punct(Punct::HashHash) && w[1].is_ident("__VA_ARGS__"));
                         if params.len() > 1 && !for_empty {
-                            self.diags.push(Diag::warning(
-                                name.loc,
-                                format!("macro \"{}\" requires at least one argument for its '...' in C17", m.name),
-                            ));
+                            self.diags.push(Diag::warning(name.loc, format!("macro \"{}\" requires at least one argument for its '...' in C17", m.name)));
                         }
                         args.push(Vec::new());
                     }
                     if args.len() != params.len() {
                         let _ = variadic_slot;
-                        self.error(
-                            name.loc,
-                            format!(
-                                "macro \"{}\" requires {} arguments, but {} given",
-                                m.name,
-                                params.len(),
-                                args.len()
-                            ),
-                        );
+                        self.error(name.loc, format!("macro \"{}\" requires {} arguments, but {} given", m.name, params.len(), args.len()));
                         return None;
                     }
                     return Some((args, t));
@@ -666,9 +646,7 @@ impl Preprocessor {
             }
             params.iter().position(|p| **p == *t.text)
         };
-        let va_nonempty = |args: &[Vec<Token>]| -> bool {
-            m.variadic && args.last().map_or(false, |a| !a.is_empty())
-        };
+        let va_nonempty = |args: &[Vec<Token>]| -> bool { m.variadic && args.last().map_or(false, |a| !a.is_empty()) };
         // Items: Some(token) or None = placemarker.
         let mut items: Vec<Option<Token>> = Vec::new();
         let body = &m.body;
@@ -697,13 +675,7 @@ impl Preprocessor {
                     inner.push(body[j].clone());
                 }
                 if va_nonempty(args) {
-                    let sub = Macro {
-                        name: m.name.clone(),
-                        params: m.params.clone(),
-                        variadic: m.variadic,
-                        body: inner,
-                        builtin: None,
-                    };
+                    let sub = Macro { name: m.name.clone(), params: m.params.clone(), variadic: m.variadic, body: inner, builtin: None };
                     let mut s = self.subst(&sub, args, &HideSet::default(), origin);
                     if let Some(first) = s.first_mut() {
                         first.space = t.space;
@@ -769,13 +741,7 @@ impl Preprocessor {
                         let text = format!("{}{}", l.text, r.text);
                         let toks = lex::tokenize_fragment(&text, l.loc);
                         if toks.len() != 1 {
-                            self.error(
-                                origin.loc,
-                                format!(
-                                    "pasting \"{}\" and \"{}\" does not give a valid preprocessing token",
-                                    l.text, r.text
-                                ),
-                            );
+                            self.error(origin.loc, format!("pasting \"{}\" and \"{}\" does not give a valid preprocessing token", l.text, r.text));
                             // Keep both tokens (what clang does after the error).
                             out.push(Some(l));
                             Some(r)
@@ -869,7 +835,9 @@ impl Preprocessor {
                 let what = name.text.to_string();
                 self.no_extra(&line, 1, &what);
                 let (defined, guard) = match line.first() {
-                    Some(t) if t.kind == TokenKind::Ident => (self.macros.contains_key(&*t.text) || matches!(&*t.text, "__has_include" | "__has_include_next"), Some(t.text.clone())),
+                    Some(t) if t.kind == TokenKind::Ident => {
+                        (self.macros.contains_key(&*t.text) || matches!(&*t.text, "__has_include" | "__has_include_next"), Some(t.text.clone()))
+                    }
                     _ => {
                         self.error(name.loc, "macro name missing");
                         (false, None)
@@ -1019,11 +987,7 @@ impl Preprocessor {
             self.error(extra.loc, "extra tokens at end of #line directive");
             return;
         }
-        self.sources
-            .line_maps
-            .entry(name.loc.file)
-            .or_default()
-            .push(LineMap { phys: next_phys, line: value.min(2147483647) as u32, name: new_name });
+        self.sources.line_maps.entry(name.loc.file).or_default().push(LineMap { phys: next_phys, line: value.min(2147483647) as u32, name: new_name });
     }
 
     /// `_Pragma ( string-literal )`: destringized into a pragma.
@@ -1284,9 +1248,7 @@ impl Preprocessor {
         for t in &mut body {
             t.bol = false;
         }
-        if body.first().map_or(false, |t| t.is_punct(Punct::HashHash))
-            || body.last().map_or(false, |t| t.is_punct(Punct::HashHash))
-        {
+        if body.first().map_or(false, |t| t.is_punct(Punct::HashHash)) || body.last().map_or(false, |t| t.is_punct(Punct::HashHash)) {
             self.error(name.loc, "'##' cannot appear at either end of a macro expansion");
             return;
         }
@@ -1381,13 +1343,7 @@ impl Preprocessor {
         let last = toks.last_mut().unwrap();
         last.text = END_OF_INCLUDE.into();
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
-        self.files.push(FileCtx {
-            file,
-            dir,
-            search_index,
-            cond_depth: self.conds.len(),
-            guard_state: GuardState::Start,
-        });
+        self.files.push(FileCtx { file, dir, search_index, cond_depth: self.conds.len(), guard_state: GuardState::Start });
         self.push_tokens(toks);
     }
 
@@ -1483,9 +1439,7 @@ impl Preprocessor {
                 i += 1;
                 continue;
             }
-            if (t.is_ident("__has_include") || t.is_ident("__has_include_next"))
-                && line.get(i + 1).map_or(false, |n| n.is_punct(Punct::LParen))
-            {
+            if (t.is_ident("__has_include") || t.is_ident("__has_include_next")) && line.get(i + 1).map_or(false, |n| n.is_punct(Punct::LParen)) {
                 // Collect up to the matching ')'.
                 let mut j = i + 2;
                 let mut spelled = String::new();
@@ -1547,9 +1501,7 @@ fn same_definition(a: &Macro, b: &Macro) -> bool {
     a.params == b.params
         && a.variadic == b.variadic
         && a.body.len() == b.body.len()
-        && a.body.iter().zip(&b.body).enumerate().all(|(i, (x, y))| {
-            x.text == y.text && x.kind == y.kind && (i == 0 || x.space == y.space)
-        })
+        && a.body.iter().zip(&b.body).enumerate().all(|(i, (x, y))| x.text == y.text && x.kind == y.kind && (i == 0 || x.space == y.space))
 }
 
 fn line_text(line: &[Token]) -> String {

@@ -151,9 +151,17 @@ impl<'a> P<'a> {
             }
             Punct::Shr => {
                 let v = if a.unsigned {
-                    if y >= 64 { 0 } else { x >> y }
+                    if y >= 64 {
+                        0
+                    } else {
+                        x >> y
+                    }
                 } else if y >= 64 {
-                    if sx < 0 { u64::MAX } else { 0 }
+                    if sx < 0 {
+                        u64::MAX
+                    } else {
+                        0
+                    }
                 } else {
                     (sx >> y) as u64
                 };
@@ -182,7 +190,11 @@ impl<'a> P<'a> {
                         return Err("division by zero in preprocessor expression".into());
                     }
                 } else if unsigned {
-                    if p == Punct::Slash { x / y } else { x % y }
+                    if p == Punct::Slash {
+                        x / y
+                    } else {
+                        x % y
+                    }
                 } else if p == Punct::Slash {
                     sx.wrapping_div(sy) as u64
                 } else {
@@ -269,10 +281,7 @@ pub fn parse_integer_literal(s: &str) -> Option<(u64, String)> {
     let end = digits.find(|c: char| !c.is_digit(radix)).unwrap_or(digits.len());
     let (num, suffix) = digits.split_at(end);
     let lower = suffix.to_ascii_lowercase();
-    if !matches!(
-        lower.as_str(),
-        "" | "u" | "l" | "ul" | "lu" | "ll" | "ull" | "llu"
-    ) {
+    if !matches!(lower.as_str(), "" | "u" | "l" | "ul" | "lu" | "ll" | "ull" | "llu") {
         return None;
     }
     if num.is_empty() {

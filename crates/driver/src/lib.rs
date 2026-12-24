@@ -106,8 +106,7 @@ impl Checked {
     }
 
     pub fn has_errors(&self) -> bool {
-        self.parsed.pre.has_errors()
-            || self.parsed.diags.iter().chain(&self.diags).any(|d| d.level == Level::Error)
+        self.parsed.pre.has_errors() || self.parsed.diags.iter().chain(&self.diags).any(|d| d.level == Level::Error)
     }
 }
 

@@ -126,13 +126,21 @@ impl Checker {
                                 if q == 0 {
                                     return None;
                                 }
-                                if signed { p.wrapping_div(q) } else { (up / uq) as i64 }
+                                if signed {
+                                    p.wrapping_div(q)
+                                } else {
+                                    (up / uq) as i64
+                                }
                             }
                             hir::BinOp::Rem => {
                                 if q == 0 {
                                     return None;
                                 }
-                                if signed { p.wrapping_rem(q) } else { (up % uq) as i64 }
+                                if signed {
+                                    p.wrapping_rem(q)
+                                } else {
+                                    (up % uq) as i64
+                                }
                             }
                             hir::BinOp::And => p & q,
                             hir::BinOp::Or => p | q,
@@ -147,7 +155,11 @@ impl Checker {
                                 if q < 0 || q >= 64 {
                                     return None;
                                 }
-                                if signed { p >> q } else { (up >> q) as i64 }
+                                if signed {
+                                    p >> q
+                                } else {
+                                    (up >> q) as i64
+                                }
                             }
                         };
                         Some(Int(wrap(v)))
@@ -885,7 +897,10 @@ impl Checker {
                     };
                     if scalar_whole {
                         let t = self.types.unqual(ty);
-                        out.push(hir::Stmt { kind: StmtKind::Expr(hir::Expr { kind: ExprKind::Assign(Box::new(target.clone()), Box::new(e)), ty: t, loc }), loc });
+                        out.push(hir::Stmt {
+                            kind: StmtKind::Expr(hir::Expr { kind: ExprKind::Assign(Box::new(target.clone()), Box::new(e)), ty: t, loc }),
+                            loc,
+                        });
                         continue;
                     }
                     let t = self.types.unqual(lv.ty);

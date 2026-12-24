@@ -564,7 +564,15 @@ impl Ppu {
         let mut tiles = 34;
         let mut line: [Option<(u16, u8)>; WIDTH] = [None; WIDTH];
         for &(x, dy, w, h, tile, attr) in found.iter().rev() {
-            let dy = if attr & 0x80 != 0 { if w == h { h - 1 - dy } else { dy ^ (w - 1) } } else { dy };
+            let dy = if attr & 0x80 != 0 {
+                if w == h {
+                    h - 1 - dy
+                } else {
+                    dy ^ (w - 1)
+                }
+            } else {
+                dy
+            };
             for col in 0..w / 8 {
                 let sx = x + col * 8;
                 if sx <= -8 || sx >= 256 {

@@ -28,8 +28,7 @@ impl Status {
     pub fn bad(self) -> bool {
         matches!(self, Status::Fail | Status::Xpass | Status::Unresolved)
     }
-    pub const ALL: [Status; 6] =
-        [Status::Pass, Status::Fail, Status::Xfail, Status::Xpass, Status::Unsupported, Status::Unresolved];
+    pub const ALL: [Status; 6] = [Status::Pass, Status::Fail, Status::Xfail, Status::Xpass, Status::Unsupported, Status::Unresolved];
 }
 
 #[derive(Clone, Debug)]
@@ -98,8 +97,7 @@ pub fn summary(results: &[Outcome], _planned: usize) -> bool {
         }
     }
     let n: usize = tot.values().sum();
-    let parts: Vec<String> =
-        Status::ALL.iter().map(|s| format!("{} {}", tot.get(s).copied().unwrap_or(0), s.name())).collect();
+    let parts: Vec<String> = Status::ALL.iter().map(|s| format!("{} {}", tot.get(s).copied().unwrap_or(0), s.name())).collect();
     println!("loomcc-tests: {} results: {}", n, parts.join(", "));
     results.iter().any(|r| r.status.bad())
 }

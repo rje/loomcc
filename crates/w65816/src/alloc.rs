@@ -346,7 +346,11 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
                 .filter(|&v| needs[v as usize] && matches!(f.ty(VReg(v)), IrTy::I8 | IrTy::I16) && !cross_call[v as usize])
                 .filter(|&v| {
                     let (y, x) = index_use[v as usize];
-                    if reg == IdxReg::Y { y > 0 } else { x > 0 || y > 0 }
+                    if reg == IdxReg::Y {
+                        y > 0
+                    } else {
+                        x > 0 || y > 0
+                    }
                 })
                 .filter(|&v| homes[v as usize] == Home::None)
                 .collect();
