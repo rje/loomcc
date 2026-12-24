@@ -438,6 +438,14 @@ impl Checker {
             ast::ExprKind::VaArg(ap, t) => {
                 let ap = self.expr(ap);
                 let ty = self.type_name(t);
+                if !self.is_va_list(&ap) {
+                    self.error(loc, "first argument to 'va_arg' is not a va_list");
+                    return mk(ExprKind::IntConst(0), Types::INT, loc);
+                }
+                if self.types.is_integer(ty) && self.types.size(ty) < 2 {
+                    let d = self.types.display(ty);
+                    self.diags.push(loomcc_pp::Diag::warning(loc, format!("'{d}' is promoted to 'int' when passed through '...'; va_arg should read an int")));
+                }
                 mk(ExprKind::VaArg(Box::new(ap)), ty, loc)
             }
         }
@@ -560,23 +568,23 @@ impl Checker {
         }
     }
 
+    /// A `va_list` object (`char *`, as in 816-tcc's <stdarg.h>).
+    fn is_va_list(&mut self, e: &hir::Expr) -> bool {
+        e.is_lvalue() && self.types.pointee(e.ty).is_some_and(|t| self.types.unqual(t) == Types::CHAR)
+    }
+
     pub(crate) fn string_literal(&mut self, parts: &[String], loc: Loc) -> hir::Expr {
-        // Concatenate; the widest prefix wins.
+        // Concatenate; the prefix of any part holds for all.
+        let quote = |p: &str| p.find('"').unwrap_or(0);
+        let prefix = parts.iter().map(|p| &p[..quote(p)]).rfind(|pre| !pre.is_empty() && *pre != "u8").unwrap_or("");
         let mut units: Vec<u32> = Vec::new();
-        let mut prefix = String::new();
         for p in parts {
-            let q = p.find('"').unwrap_or(0);
-            let pre = &p[..q];
-            if !pre.is_empty() && pre != "u8" {
-                prefix = pre.to_string();
-            }
-            let body = &p[q + 1..p.len() - 1];
-            match loomcc_pp::expr::decode_escapes(body) {
+            match loomcc_pp::expr::decode_escapes(&p[quote(p) + 1..p.len() - 1], !prefix.is_empty()) {
                 Ok(u) => units.extend(u),
                 Err(m) => self.error(loc, m),
             }
         }
-        let (elem, width) = match prefix.as_str() {
+        let (elem, width) = match prefix {
             "" => (Types::CHAR, 1),
             "u" | "L" => (Types::USHORT, 2),
             _ => (Types::ULONG, 4),
@@ -588,13 +596,11 @@ impl Checker {
             }
             bytes.push(0);
         } else {
-            // Re-decode UTF-8 bytes into code points for wide strings.
-            let raw: Vec<u8> = units.iter().map(|u| *u as u8).collect();
-            let text = String::from_utf8_lossy(&raw);
-            for c in text.chars() {
-                let v = c as u32;
-                for i in 0..width {
-                    bytes.push((v >> (8 * i)) as u8);
+            for &u in &units {
+                let mut utf16 = [0u16; 2];
+                match char::from_u32(u) {
+                    Some(c) if width == 2 => c.encode_utf16(&mut utf16).iter().for_each(|w| bytes.extend(w.to_le_bytes())),
+                    _ => bytes.extend(&u.to_le_bytes()[..width]),
                 }
             }
             bytes.extend(std::iter::repeat_n(0, width));
@@ -1155,10 +1161,36 @@ impl Checker {
             let name = self.globals[g.0 as usize].name.clone();
             match name.as_str() {
                 "__builtin_va_start" | "__builtin_va_end" | "__builtin_va_copy" => {
-                    let a = args.first().map(|a| self.expr(a));
-                    let a = a.unwrap_or_else(|| mk(ExprKind::IntConst(0), Types::INT, loc));
-                    let k = if name == "__builtin_va_end" { ExprKind::VaEnd(Box::new(a)) } else { ExprKind::VaStart(Box::new(a)) };
-                    return mk(k, Types::VOID, loc);
+                    // `va_start`'s second argument, the last named parameter,
+                    // says nothing new (C23 drops it).
+                    let macro_name = &name["__builtin_".len()..];
+                    let mut list = args.iter().take(if macro_name == "va_copy" { 2 } else { 1 }).map(|a| self.expr(a)).collect::<Vec<_>>().into_iter();
+                    let (ap, from) = (list.next(), list.next());
+                    let ap = ap.filter(|a| self.is_va_list(a));
+                    let Some(ap) = ap else {
+                        self.error(loc, format!("first argument to '{macro_name}' is not a va_list"));
+                        return mk(ExprKind::IntConst(0), Types::VOID, loc);
+                    };
+                    let kind = match macro_name {
+                        "va_copy" => {
+                            let Some(from) = from else {
+                                self.error(loc, "too few arguments to 'va_copy'");
+                                return mk(ExprKind::IntConst(0), Types::VOID, loc);
+                            };
+                            let from = self.rvalue(from);
+                            let from = self.assign_convert(from, ap.ty, loc, "va_copy");
+                            let copy = mk(ExprKind::Assign(Box::new(ap.clone()), Box::new(from)), ap.ty, loc);
+                            ExprKind::Cast(Box::new(copy))
+                        }
+                        "va_start" => {
+                            if !self.func.as_ref().is_some_and(|f| f.variadic) {
+                                self.error(loc, "'va_start' used in a function with fixed arguments");
+                            }
+                            ExprKind::VaStart(Box::new(ap))
+                        }
+                        _ => ExprKind::IntConst(0),
+                    };
+                    return mk(kind, Types::VOID, loc);
                 }
                 "__builtin_expect" => {
                     if let Some(a) = args.first() {

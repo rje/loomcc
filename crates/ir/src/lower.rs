@@ -187,6 +187,8 @@ struct Lowerer<'a> {
     externs: Vec<(String, Vec<ParamKind>, Option<IrTy>, bool)>,
     diags: Vec<Diag>,
     ret_ty: Ty,
+    /// In a variadic function, a pointer to the first variable argument.
+    va_first: Option<VReg>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -224,6 +226,7 @@ impl<'a> Lowerer<'a> {
             externs: vec![],
             diags: vec![],
             ret_ty: sig.ret,
+            va_first: None,
         }
     }
 
@@ -332,6 +335,15 @@ impl<'a> Lowerer<'a> {
                 self.f.param_slots.push(None);
                 self.homes[lid.0 as usize] = Some(Home::Reg(r));
             }
+        }
+        if self.f.variadic {
+            // One more parameter: where the variable arguments start. The
+            // function's 816-tcc entry computes it, and every call goes there.
+            let r = self.vreg(IrTy::Ptr);
+            self.f.params.push(ParamKind::Scalar(IrTy::Ptr));
+            self.f.param_regs.push(Some(r));
+            self.f.param_slots.push(None);
+            self.va_first = Some(r);
         }
         if self.f.sret.is_some() {
             let r = self.vreg(IrTy::Ptr);
@@ -656,8 +668,10 @@ impl<'a> Lowerer<'a> {
                         self.emit(Inst::Memset { dst: a, val: 0, size });
                     }
                 }
-                ExprKind::VaStart(_) | ExprKind::VaEnd(_) => {
-                    self.error(e.loc, "variadic functions are not supported by the 65816 backend");
+                ExprKind::VaStart(ap) => {
+                    let lv = self.lvalue(ap);
+                    let first = self.va_first.map_or(Operand::Imm(0), Operand::Reg);
+                    self.store(&lv, first);
                 }
                 ExprKind::IntConst(_) => {}
                 _ => {
@@ -847,11 +861,7 @@ impl<'a> Lowerer<'a> {
             }
             ExprKind::Assign(lhs, rhs) => {
                 if self.types().is_record(lhs.ty) {
-                    let src = self.agg_addr(rhs);
-                    let lv = self.lvalue(lhs);
-                    if let LV::Mem(dst, MemTy::Agg(n), _) = lv {
-                        self.emit(Inst::Memcpy { dst, src, size: n });
-                    }
+                    self.agg_addr(e);
                     return Operand::Imm(0);
                 }
                 let v = self.value(rhs);
@@ -939,9 +949,9 @@ impl<'a> Lowerer<'a> {
                     None => Operand::Imm(0),
                 }
             }
-            ExprKind::VaArg(_) | ExprKind::VaStart(_) | ExprKind::VaEnd(_) => {
-                self.error(loc, "variadic functions are not supported by the 65816 backend");
-                Operand::Imm(0)
+            ExprKind::VaArg(_) => {
+                let lv = self.lvalue(e);
+                self.load(&lv)
             }
             ExprKind::ZeroInit(_) => Operand::Imm(0),
             _ => {
@@ -1185,11 +1195,20 @@ impl<'a> Lowerer<'a> {
                     let n = self.types().size(e.ty) as u32;
                     return LV::Mem(a, MemTy::Agg(n), false);
                 }
-                if matches!(e.kind, ExprKind::VaArg(_)) {
-                    self.value(e); // reports that variadic functions are unsupported
-                } else {
-                    self.error(e.loc, "expression is not an lvalue");
+                if let ExprKind::VaArg(ap) = &e.kind {
+                    // The arguments are on the stack in 816-tcc's layout, without
+                    // gaps; none is narrower than an int.
+                    let ap = self.lvalue(ap);
+                    let list = self.load(&ap);
+                    let at = self.vreg(IrTy::Ptr);
+                    self.emit(Inst::Mov { dst: at, src: list });
+                    let size = self.types().size(e.ty).max(2) as i64;
+                    let next = self.addr_value(Addr { base: Base::Reg(at), offset: size, index: None });
+                    self.store(&ap, next);
+                    let mt = mem_ty(self, e.ty);
+                    return LV::Mem(Addr { base: Base::Reg(at), offset: 0, index: None }, mt, false);
                 }
+                self.error(e.loc, "expression is not an lvalue");
                 LV::Reg(self.vreg(IrTy::I16))
             }
         }
@@ -1206,10 +1225,15 @@ impl<'a> Lowerer<'a> {
                 self.call(e, Some(addr.clone()));
                 addr
             }
-            ExprKind::Assign(lhs, _) => {
-                self.value(e);
+            ExprKind::Assign(lhs, rhs) => {
+                let src = self.agg_addr(rhs);
                 match self.lvalue(lhs) {
-                    LV::Mem(a, _, _) => a,
+                    LV::Mem(dst, mt, _) => {
+                        if let MemTy::Agg(size) = mt {
+                            self.emit(Inst::Memcpy { dst: dst.clone(), src, size });
+                        }
+                        dst
+                    }
                     _ => Addr { base: Base::Abs(0), offset: 0, index: None },
                 }
             }

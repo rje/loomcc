@@ -617,6 +617,7 @@ pub struct Func {
     pub slots: Vec<Slot>,
     pub blocks: Vec<Block>,
     pub interrupt: bool,
+    /// The last parameter is then a pointer to the variable arguments.
     pub variadic: bool,
     /// Its address is taken (reachable through a function pointer).
     pub address_taken: bool,

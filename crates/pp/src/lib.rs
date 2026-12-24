@@ -297,7 +297,7 @@ impl Preprocessor {
 
     /// Preprocesses `path` (read from disk).
     pub fn run_file(&mut self, path: &Path) -> Result<Vec<Token>, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {}", path.display(), e))?;
+        let text = read_source(path).map_err(|e| format!("{}: {}", path.display(), e))?;
         Ok(self.run_source(path, &path.display().to_string(), text))
     }
 
@@ -692,11 +692,7 @@ impl Preprocessor {
                 });
                 let end = len.map_or(body.len(), |n| at + 1 + n);
                 let last = params.len() - 1;
-                if !expanded.contains_key(&last) {
-                    let list = self.expand_list(&args[last]);
-                    expanded.insert(last, list);
-                }
-                let mut inner = match expanded[&last].is_empty() {
+                let mut inner = match expanded.entry(last).or_insert_with(|| self.expand_list(&args[last])).is_empty() {
                     true => Vec::new(),
                     false => self.subst_items(m, &body[at + 2..end], args, expanded, origin),
                 };
@@ -726,11 +722,7 @@ impl Preprocessor {
                 let arg = if is_paste(body.get(i + 1)) || i > 0 && is_paste(body.get(i - 1)) {
                     args[p].clone()
                 } else {
-                    if !expanded.contains_key(&p) {
-                        let list = self.expand_list(&args[p]);
-                        expanded.insert(p, list);
-                    }
-                    expanded[&p].clone()
+                    expanded.entry(p).or_insert_with(|| self.expand_list(&args[p])).clone()
                 };
                 if arg.is_empty() {
                     items.push(Item::Placemarker { space: t.space });
@@ -998,7 +990,7 @@ impl Preprocessor {
                 self.error(f.loc, "invalid filename for #line directive");
                 return;
             }
-            match expr::decode_escapes(&f.text[1..f.text.len() - 1]) {
+            match expr::decode_escapes(&f.text[1..f.text.len() - 1], false) {
                 Ok(units) => new_name = Some(String::from_utf8_lossy(&units.iter().map(|u| *u as u8).collect::<Vec<u8>>()).into_owned()),
                 Err(m) => {
                     self.error(f.loc, m);
@@ -1350,7 +1342,7 @@ impl Preprocessor {
             self.error(directive.loc, "#include nested too deeply");
             return;
         }
-        let on_disk = || std::fs::read_to_string(&path);
+        let on_disk = || read_source(&path);
         let text = match self.opts.virtual_files.get(&path).map_or_else(on_disk, |t| Ok(t.to_string())) {
             Ok(t) => t,
             Err(e) => {
@@ -1518,6 +1510,39 @@ impl Preprocessor {
         }
         out
     }
+}
+
+/// Reads a source file. It need not be UTF-8: a byte that is not part of any
+/// valid sequence (Latin-1 text, say) becomes a private character that stands
+/// for it, see `source_byte`.
+pub fn read_source(path: &Path) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
+        out.extend(chunk.invalid().iter().map(|&b| char::from_u32(RAW_BYTES + b as u32).unwrap()));
+    }
+    Ok(out)
+}
+
+/// The last plane of private characters, which no text has.
+const RAW_BYTES: u32 = 0x10_ff00;
+
+/// The byte that `c` stands for, if it is one of `read_source`'s.
+pub fn source_byte(c: char) -> Option<u8> {
+    (c as u32).checked_sub(RAW_BYTES).filter(|b| (0x80..=0xff).contains(b)).map(|b| b as u8)
+}
+
+/// Source text as the bytes it was read from.
+pub fn source_bytes(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        match source_byte(c) {
+            Some(b) => out.push(b),
+            None => out.extend(c.encode_utf8(&mut [0u8; 4]).bytes()),
+        }
+    }
+    out
 }
 
 /// An element of a replacement being built.

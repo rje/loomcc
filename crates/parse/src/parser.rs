@@ -314,8 +314,8 @@ impl<'a> Parser<'a> {
             return Ok(vec![ExternalDecl::StaticAssert(self.static_assert()?)]);
         }
         if self.is_kw("asm") || self.is_kw("__asm__") || self.is_kw("__asm") {
-            // Top-level asm("..."); keep nothing.
-            self.next();
+            let t = self.next();
+            self.diags.push(Diag::error(t.loc, "inline assembly is not supported: put it in an .asm file"));
             self.skip_parens()?;
             self.expect(Punct::Semi)?;
             return Ok(vec![]);
@@ -531,9 +531,9 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if self.is_kw("asm") || self.is_kw("__asm__") || self.is_kw("__asm") {
-                self.next();
-                let toks = self.skip_parens()?;
-                attrs.push(Attribute { name: "asm".into(), args: toks });
+                let t = self.next();
+                self.skip_parens()?;
+                self.diags.push(Diag::error(t.loc, "asm names are not supported: the C name is the assembly name"));
             } else if self.is_p(Punct::LBracket) && self.peek_n(1).is_punct(Punct::LBracket) {
                 self.next();
                 self.next();

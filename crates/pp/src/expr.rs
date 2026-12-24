@@ -303,7 +303,7 @@ pub fn char_value(text: &str) -> Result<(i64, String), String> {
     let q = text.find('\'').ok_or("bad character constant")?;
     let prefix = text[..q].to_string();
     let body = &text[q + 1..text.len() - 1];
-    let units = decode_escapes(body)?;
+    let units = decode_escapes(body, !matches!(prefix.as_str(), "" | "u8"))?;
     if units.is_empty() {
         return Err("empty character constant".into());
     }
@@ -333,19 +333,21 @@ pub fn char_value(text: &str) -> Result<(i64, String), String> {
     }
 }
 
-/// Decodes the escape sequences of a literal body into code units (bytes for
-/// plain literals; code points for others — the caller narrows).
-pub fn decode_escapes(body: &str) -> Result<Vec<u32>, String> {
+/// Decodes the escape sequences of a literal body into code units: bytes (of
+/// UTF-8) for plain literals, code points for `wide` ones.
+pub fn decode_escapes(body: &str, wide: bool) -> Result<Vec<u32>, String> {
+    let push = |out: &mut Vec<u32>, c: char| match crate::source_byte(c) {
+        Some(b) => out.push(b as u32),
+        None if wide => out.push(c as u32),
+        None => out.extend(c.encode_utf8(&mut [0u8; 4]).bytes().map(u32::from)),
+    };
     let mut out = Vec::new();
     let b: Vec<char> = body.chars().collect();
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
         if c != '\\' {
-            let mut buf = [0u8; 4];
-            for byte in c.encode_utf8(&mut buf).bytes() {
-                out.push(byte as u32);
-            }
+            push(&mut out, c);
             i += 1;
             continue;
         }
@@ -399,10 +401,7 @@ pub fn decode_escapes(body: &str) -> Result<Vec<u32>, String> {
                     i += 1;
                 }
                 let ch = char::from_u32(v).ok_or("invalid universal character")?;
-                let mut buf = [0u8; 4];
-                for byte in ch.encode_utf8(&mut buf).bytes() {
-                    out.push(byte as u32);
-                }
+                push(&mut out, ch);
                 continue;
             }
             other => other as u32,

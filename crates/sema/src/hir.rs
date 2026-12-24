@@ -206,11 +206,10 @@ pub enum ExprKind {
     StmtExpr(Vec<Stmt>, Option<Box<Expr>>),
     /// Zero-fill of an lvalue's whole object (for initialisers).
     ZeroInit(Box<Expr>),
-    /// `__builtin_va_arg` / `va_start` / `va_end` (unsupported in the
-    /// backend; kept for the front end).
+    /// `va_arg(ap, type)`: the next argument; `ap` moves past it.
     VaArg(Box<Expr>),
+    /// `va_start(ap)`: points `ap` at the first variable argument.
     VaStart(Box<Expr>),
-    VaEnd(Box<Expr>),
 }
 
 impl Expr {

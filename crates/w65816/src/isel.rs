@@ -820,6 +820,20 @@ impl<'a> Gen<'a> {
         }
         for (pi, p) in self.f.params.iter().enumerate() {
             let po = self.al.param_offsets[pi];
+            if self.f.variadic && pi + 1 == self.f.params.len() {
+                // The variable arguments follow the named ones; the stack is
+                // in bank 0.
+                let h = self.f.param_regs[pi].map(|r| self.home(r)).unwrap_or(Home::None);
+                if h != Home::None {
+                    self.i("tsc", Mode::Implied);
+                    self.i("clc", Mode::Implied);
+                    self.i("adc", Mode::Imm(w(so as i64)));
+                    self.a_to_home(h, 0);
+                    self.i("lda", Mode::Imm(w(0)));
+                    self.a_to_home(h, 1);
+                }
+                break;
+            }
             match p {
                 ParamKind::Scalar(t) => {
                     let n = match t {
@@ -2508,7 +2522,8 @@ impl<'a> Gen<'a> {
 
     fn gen_call(&mut self, dst: Option<VReg>, callee: &Callee, args: &[Operand], arg_tys: &[IrTy], sret: Option<&Addr>) {
         let internal = match callee {
-            Callee::Direct(n) => self.mi.funcs.get(n).cloned(),
+            // A variadic function finds its arguments on the stack.
+            Callee::Direct(n) => self.mi.funcs.get(n).filter(|i| !i.variadic).cloned(),
             Callee::Indirect(_) => None,
         };
         if let Some(info) = internal {

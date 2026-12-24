@@ -80,11 +80,20 @@ character set is implementation-defined, but 816-tcc and clang accept such
 bytes in literals (passing them through unchanged), and Latin-1 bytes in
 SNES text strings are plausible. Low priority.
 
+Fixed: a byte that is not UTF-8 is kept as it is. Test: `t4-exec/string/latin1.c`
+(which also holds wide strings: `L"\x1234"` lost its high byte).
+
 ### F36. Defining a variadic function is not supported (open; low priority for Loom)
 
 `va_start`/`va_arg`/`va_end` report "variadic functions are not supported by
 the 65816 backend". Calling variadic functions compiled by 816-tcc (printf)
 works. Loom's C defines none.
+
+Fixed: a function with `...` is always called through its 816-tcc entry, with
+the arguments on the stack, and gets a hidden parameter that points at the
+first variable one. `va_arg` reads the stack in place. Tests:
+`t4-exec/variadic/`, `t5-snes/interop/variadic-both-ways.c`,
+`t5-snes/nmi/variadic-shared.c`.
 
 ### F39. Initialised data over one bank cannot link (loomcc c333847; open, low priority)
 
@@ -94,6 +103,9 @@ wlalink must place in a single ROM bank ("No room for section
 "glob.data" (61463 bytes) in ROM bank 0"). A fix needs loomcc's own copy
 of the initial values in bank-sized pieces, and a start-up hook to copy
 them. Loom's samples have under 2 KB.
+
+Now an error that says so and suggests `const`: a game cannot use that much
+initialised RAM. Test: `t5-snes/unsupported/data-over-a-bank.c`.
 
 ### F45. Assembly called from an interrupt that calls back into C (open; by inspection, no test yet)
 
@@ -519,10 +531,21 @@ differently. `long long` now has 32 bits for the SNES; `--long-long=64`
 brings back C's for `-fsyntax-only` and `--run-ir`, and the suite uses it
 there.
 
+### F51. The target of a structure assignment was evaluated twice (1c79962, ir and rom)
+
+Test: `t4-exec/struct/assignment-as-value-once.c`. When the value of the
+assignment was used, as in `f(*p++ = s)` or `a = b[i++] = s`, the left side
+was evaluated once for the copy and again for the value: `p` moved twice.
+
+### F52. Inline assembly outside functions was dropped (1c79962)
+
+Test: `t5-snes/unsupported/inline-asm.c`. `asm("...");` at file scope and
+`int f(void) asm("name")` were accepted and ignored. Both are errors now, as
+inside functions; 816-tcc has no inline assembly either.
+
 ### Extensions taken from 816-tcc
 
 PVSnesLib's examples, and so the games that started from them, use three
 things that are not C. loomcc takes them with a warning: `&(array + 1)` for
 `array + 1`, `++(u8)x` where `x` is a `u8`, and a function defined without a
 return type. Test: `t3-sema/pvsneslib/tcc-extensions.c`.
-

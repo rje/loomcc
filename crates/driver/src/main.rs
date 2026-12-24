@@ -47,11 +47,11 @@ fn real_main() -> ExitCode {
 
 fn write_output(args: &Args, text: &str) -> Result<(), String> {
     match &args.output {
-        Some(p) => std::fs::write(p, text).map_err(|e| format!("{}: {e}", p.display())),
+        Some(p) => std::fs::write(p, loomcc_pp::source_bytes(text)).map_err(|e| format!("{}: {e}", p.display())),
         None => {
             use std::io::Write;
             // A closed pipe (`loomcc -S x.c | head`) is not an error.
-            let _ = std::io::stdout().write_all(text.as_bytes());
+            let _ = std::io::stdout().write_all(&loomcc_pp::source_bytes(text));
             Ok(())
         }
     }

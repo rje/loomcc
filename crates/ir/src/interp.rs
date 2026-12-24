@@ -152,6 +152,27 @@ impl<'m> Machine<'m> {
         self.exec(f, args, None)
     }
 
+    /// Lays the variable arguments of a call out on the stack as the machine
+    /// has them, without gaps; returns their address.
+    fn push_variable_args(&mut self, args: &[i64], kinds: &[ParamKind]) -> u32 {
+        for (&a, kind) in args.iter().zip(kinds).rev() {
+            match kind {
+                ParamKind::Scalar(t) => {
+                    self.sp -= t.size();
+                    self.write(self.sp, t.size(), a);
+                }
+                ParamKind::Aggregate(n) => {
+                    self.sp -= n;
+                    for k in 0..*n {
+                        let b = self.read(add_addr(a as u32, k as i64), 1);
+                        self.write(self.sp + k, 1, b);
+                    }
+                }
+            }
+        }
+        self.sp
+    }
+
     fn exec(&mut self, f: &Func, args: &[i64], sret: Option<u32>) -> Result<i64, Trap> {
         // Frame: slots laid out below sp.
         let mut slot_addr = Vec::with_capacity(f.slots.len());
@@ -315,8 +336,8 @@ impl<'m> Machine<'m> {
             Inst::Lea { dst, addr } => {
                 regs[dst.0 as usize] = self.addr(addr, regs, slots) as i64;
             }
-            Inst::Call { dst, callee, args, sret, .. } => {
-                let argv: Vec<i64> = args.iter().map(|a| v(a, regs, self)).collect();
+            Inst::Call { dst, callee, args, arg_kinds, sret, .. } => {
+                let mut argv: Vec<i64> = args.iter().map(|a| v(a, regs, self)).collect();
                 let name = match callee {
                     Callee::Direct(n) => n.clone(),
                     Callee::Indirect(o) => {
@@ -329,6 +350,15 @@ impl<'m> Machine<'m> {
                 };
                 let sret_addr = sret.as_ref().map(|s| self.addr(s, regs, slots));
                 let r = match self.m.funcs.iter().find(|g| g.name == name) {
+                    Some(g) if g.variadic => {
+                        let named = g.params.len() - 1;
+                        let sp = self.sp;
+                        let extra = argv.split_off(named.min(argv.len()));
+                        argv.push(self.push_variable_args(&extra, &arg_kinds[argv.len()..]) as i64);
+                        let r = self.exec(g, &argv, sret_addr);
+                        self.sp = sp;
+                        r?
+                    }
                     Some(g) => self.exec(g, &argv, sret_addr)?,
                     None => match self.externs.get(name.as_str()).copied() {
                         Some(h) => h(self, &argv),

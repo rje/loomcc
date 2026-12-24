@@ -21,6 +21,7 @@ pub struct FuncInfo {
     pub frame_sym: String,
     pub body_label: String,
     pub params: Vec<ParamKind>,
+    pub variadic: bool,
     pub param_offsets: Vec<u32>,
     pub sret_offset: Option<u32>,
     pub ret: Option<IrTy>,
@@ -69,7 +70,7 @@ impl ModuleInfo {
 
 /// The function can be called through the 816-tcc ABI.
 fn has_abi_entry(f: &Func) -> bool {
-    f.exported || f.address_taken || f.name == "main"
+    f.exported || f.address_taken || f.variadic || f.name == "main"
 }
 
 /// The direct-page words a function with an 816-tcc entry writes its result
@@ -761,6 +762,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
                 frame_sym: format!("lcf_{}", f.name),
                 body_label: format!("lcb_{}", f.name),
                 params: f.params.clone(),
+                variadic: f.variadic,
                 param_offsets: a.param_offsets.clone(),
                 sret_offset: a.sret_offset,
                 ret: f.ret,
@@ -890,8 +892,14 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
     // tables can fill several banks (F48).
     let mut room = 0;
     let mut sections = 0;
+    let bank = if opts.rom_base & 0x40 != 0 { 2 * BANK_BYTES } else { BANK_BYTES };
+    let data_bytes: u32 = data.iter().map(|g| g.size).sum();
+    if data_bytes > bank {
+        errors.push(format!(
+            "{data_bytes} bytes of initialised variables: the start-up code copies them to RAM from one ROM bank, {bank} bytes at most (make tables that do not change 'const')"
+        ));
+    }
     for g in &rodata {
-        let bank = if opts.rom_base & 0x40 != 0 { 2 * BANK_BYTES } else { BANK_BYTES };
         if g.size > bank {
             errors.push(format!("'{}' is {} bytes, more than a {}-byte ROM bank: split it", c_name(&g.name), g.size, bank));
         }

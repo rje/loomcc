@@ -17,6 +17,7 @@ pub(crate) enum Sym {
 pub(crate) struct FuncState {
     pub locals: Vec<hir::Local>,
     pub ret: Ty,
+    pub variadic: bool,
     pub name: String,
     /// Stack of open switches: collected case values and default.
     pub switches: Vec<(Vec<(i64, i64, u32)>, Option<u32>, Ty)>,
@@ -853,6 +854,7 @@ impl Checker {
         }
         self.globals[gid.0 as usize].defined = true;
         self.func = Some(FuncState {
+            variadic: sig.variadic,
             locals: Vec::new(),
             ret: sig.ret,
             name: name.clone(),
