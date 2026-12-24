@@ -107,14 +107,17 @@ them. Loom's samples have under 2 KB.
 Now an error that says so and suggests `const`: a game cannot use that much
 initialised RAM. Test: `t5-snes/unsupported/data-over-a-bank.c`.
 
-### F45. Assembly called from an interrupt that calls back into C (open; by inspection, no test yet)
+### F45. Assembly called from an interrupt that calls back into C (open, low priority)
 
 Interrupt code gets its own copies of the C functions it reaches by direct
 calls and through pointers (F42). Hand-written assembly calls a C function by
 its one public name, so if an interrupt handler calls assembly that calls back
 into C, and main-line code uses that C function too, both run the same copy
 with the same static frame. Until this is fixed, such a function should be
-used by one of the two contexts only.
+used by one of the two contexts only. Test (expected to fail):
+`t5-snes/nmi/callback-from-assembly.c`, with an NMI at each instruction in
+turn (`loomcc-nmi: everywhere`). A fix would copy every function assembly can
+name, which costs more than the pattern is worth.
 
 ## Design questions
 

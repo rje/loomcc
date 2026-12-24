@@ -15,6 +15,7 @@ struct Bg {
     v: u16,
 }
 
+#[derive(Clone)]
 pub struct Ppu {
     pub vram: Vec<u16>,
     /// Writes to video memory outside blanking, which a console ignores.

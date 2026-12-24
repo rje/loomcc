@@ -464,7 +464,12 @@ fn run_loomcc(job: &Job, t: &Test, cfg: &Config, work: &Path, log: &mut String) 
             // own variables, but PVSnesLib's crt0 clears only one object's
             // (F46): programs of several objects start from zeroed RAM.
             let fill = if t.tcc_sources.is_empty() { 0x55 } else { 0 };
-            rom_verdict(rom::link_and_run(&cfg.tools, work, &units, t.max_frames.unwrap_or(300), t.expect_output.as_deref(), fill, log))
+            let max_frames = t.max_frames.unwrap_or(300);
+            let mut outcome = rom::link_and_run(&cfg.tools, work, &units, max_frames, t.expect_output.as_deref(), fill, log);
+            if t.nmi_everywhere && cfg.tools.emulator.is_none() && matches!(outcome, rom::RomOutcome::Pass) {
+                outcome = rom::nmi_everywhere(work, max_frames, fill);
+            }
+            rom_verdict(outcome)
         }
         m => Res::Unresolved(format!("unknown mode {}", m)),
     }

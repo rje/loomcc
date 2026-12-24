@@ -1,13 +1,17 @@
 //! The cartridge: ROM image, mapping and save RAM.
 
+use std::rc::Rc;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mapping {
     LoRom,
     HiRom,
 }
 
+#[derive(Clone)]
 pub struct Cart {
-    pub rom: Vec<u8>,
+    /// Shared by copies of the console.
+    pub rom: Rc<[u8]>,
     pub sram: Vec<u8>,
     pub mapping: Mapping,
     pub pal: bool,
@@ -45,7 +49,7 @@ impl Cart {
             n => 1024usize << n.min(7),
         };
         let pal = matches!(rom[base + 0x19], 2..=12);
-        Ok(Cart { rom, sram: vec![0; sram], mapping, pal })
+        Ok(Cart { rom: rom.into(), sram: vec![0; sram], mapping, pal })
     }
 
     fn mirror(&self, a: usize) -> usize {

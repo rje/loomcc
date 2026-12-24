@@ -18,6 +18,7 @@ enum Boot {
     Done,
 }
 
+#[derive(Clone)]
 struct Mem {
     ram: Vec<u8>,
     /// What the main CPU wrote, and what the sound CPU wrote.
@@ -32,6 +33,7 @@ struct Mem {
     clock: u32,
 }
 
+#[derive(Clone)]
 pub struct Apu {
     pub cpu: Spc700,
     mem: Mem,

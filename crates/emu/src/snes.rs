@@ -32,6 +32,7 @@ pub struct Stats {
     pub dma_bytes: u64,
 }
 
+#[derive(Clone)]
 pub struct Snes {
     pub cpu: Cpu,
     pub wram: Vec<u8>,
@@ -230,6 +231,11 @@ impl Snes {
                 self.hdma_init();
             }
         }
+    }
+
+    /// An NMI arrives now, whatever $4200 says (to try every moment).
+    pub fn inject_nmi(&mut self) {
+        self.nmi_pending = true;
     }
 
     /// Runs one instruction, or takes a pending interrupt.

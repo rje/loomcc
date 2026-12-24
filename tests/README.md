@@ -144,6 +144,7 @@ Directives live in comments so every compiler ignores them; each is
 | `loomcc-tcc-sources: c.c` | C sources always compiled by 816-tcc (interop tests) |
 | `loomcc-asm-sources: d.asm` | hand-written WLA-DX units linked into ROM runs |
 | `loomcc-timeout: <seconds>` / `loomcc-max-frames: <n>` | limits (defaults 30-60 s; 300 frames) |
+| `loomcc-nmi: everywhere` | ROM runs (loomcc's, built-in emulator): run again with an NMI before each instruction of `main` in turn (4,000 at most); every run must pass |
 | `loomcc-note: ...`, `loomcc-source: ...` | documentation only |
 
 Checks, in order: a crash (signal, Rust panic exit 101) or timeout is always

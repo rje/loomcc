@@ -209,6 +209,50 @@ fn run_builtin(rom: &Path, symbols: [u32; 5], max_frames: u32, fill: u8) -> Resu
     }))
 }
 
+/// Runs `test.sfc`, which passes, once for each instruction of `main`, with
+/// an NMI before that instruction.
+pub fn nmi_everywhere(dir: &Path, max_frames: u32, fill: u8) -> RomOutcome {
+    let run = || -> Result<RomOutcome, String> {
+        let sym = std::fs::read_to_string(dir.join("test.sym")).map_err(|e| e.to_string())?;
+        let find = |name: &str| read_symbol(&sym, name).ok_or(format!("{name} missing from test.sym"));
+        let (main, done, status, result) = (find("loomcc_test_main")?, find("test_done")?, find("test_status")?, find("test_result")?);
+        let rom = std::fs::read(dir.join("test.sfc")).map_err(|e| e.to_string())?;
+        let mut s = loomcc_emu::Snes::new(rom, fill)?;
+        s.draw = false;
+        while s.cpu.pc24() & 0x7f_ffff != main & 0x7f_ffff {
+            if s.frame >= max_frames as u64 {
+                return Err("main is never reached".into());
+            }
+            s.step();
+        }
+        for at in 0..4000 {
+            if s.peek16(done) == 1 {
+                break;
+            }
+            let mut t = s.clone();
+            t.inject_nmi();
+            while t.frame < max_frames as u64 && t.peek16(done) != 1 && t.faults.is_empty() {
+                t.step();
+            }
+            let what = match t.faults.first() {
+                Some(f) => f.what.clone(),
+                None if t.peek16(done) != 1 => "main does not return".into(),
+                None if t.peek16(status) != 0x600d || t.peek16(result) != 0 => {
+                    format!("status {}, main returned {}", t.peek16(status), t.peek16(result) as i16)
+                }
+                None => {
+                    s.step();
+                    continue;
+                }
+            };
+            let pc = s.cpu.pc24();
+            return Ok(RomOutcome::Fail(format!("with an NMI at instruction {at} of main, ${:02x}:{:04x}: {what}", pc >> 16, pc & 0xffff)));
+        }
+        Ok(RomOutcome::Pass)
+    };
+    run().unwrap_or_else(RomOutcome::Broken)
+}
+
 /// Runs the ROM in loom-emulator.
 fn run_external(emu: &Path, dir: &Path, sym: &str, symbols: [u32; 5], max_frames: u32, log: &mut String) -> Result<Verdict, String> {
     let [done, status, result, outlen, diff] = symbols;

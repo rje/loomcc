@@ -98,6 +98,8 @@ pub struct Test {
     pub asm_sources: Vec<String>,
     /// Emulator frame cap for ROM runs.
     pub max_frames: Option<u32>,
+    /// Run again with an NMI at each instruction of `main` in turn.
+    pub nmi_everywhere: bool,
     /// `loomcc-skip-mode: ir rom host ...`: modes that do not apply.
     pub skip_modes: Vec<String>,
     /// Expected stdout of a run test (`loomcc-expect-output: FILE` or
@@ -127,6 +129,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Option<Test>, String> {
         tcc_sources: Vec::new(),
         asm_sources: Vec::new(),
         max_frames: None,
+        nmi_everywhere: false,
         skip_modes: Vec::new(),
         expect_output: None,
         expect_match: Vec::new(),
@@ -197,6 +200,7 @@ pub fn parse(path: &Path, text: &str) -> Result<Option<Test>, String> {
                 }
             }
             "timeout" => t.timeout = Some(value.trim().parse().map_err(|_| err("bad timeout"))?),
+            "nmi" if value.trim() == "everywhere" => t.nmi_everywhere = true,
             "max-frames" => t.max_frames = Some(value.trim().parse().map_err(|_| err("bad max-frames"))?),
             "extra-sources" => t.extra_sources.extend(value.split_whitespace().map(String::from)),
             "tcc-sources" => t.tcc_sources.extend(value.split_whitespace().map(String::from)),
