@@ -412,4 +412,13 @@ ends). The same inputs go to all three variants.
   - Recursion only through callbacks from hand assembly keeps the old
     frame-save scheme. So does interrupt context, whose functions are
     cloned.
-
+- 2026-12-24: **F40 to F44 fixed** (dcb6439; tests/docs/FINDINGS.md). Wrong
+  code found by running `-S` output in a small 65816 simulator (no assembler,
+  no PVSnesLib). Consequences for the design above:
+  - Facts about a function (address taken, interrupt handler) are merged over
+    all units before any whole-program analysis.
+  - Interrupt code never calls a main-line function through a pointer; it
+    dispatches to its own copies.
+  - **Direction.** PVSnesLib remains the first target. The longer-term aim is
+    a standalone compiler. A custom emulator, which can be public, is to
+    replace loom-emulator for the tests, so that generated code runs in CI.

@@ -91,6 +91,15 @@ wlalink must place in a single ROM bank ("No room for section
 of the initial values in bank-sized pieces, and a start-up hook to copy
 them. Loom's samples have under 2 KB.
 
+### F45. Assembly called from an interrupt that calls back into C (open; by inspection, no test yet)
+
+Interrupt code gets its own copies of the C functions it reaches by direct
+calls and through pointers (F42). Hand-written assembly calls a C function by
+its one public name, so if an interrupt handler calls assembly that calls back
+into C, and main-line code uses that C function too, both run the same copy
+with the same static frame. Until this is fixed, such a function should be
+used by one of the two contexts only.
+
 ## Design questions
 
 ### Q2. PVSnesLib's `int32_t` under loomcc
@@ -405,3 +414,60 @@ A warning names the function and its size. Seeds 239, 4097, 4182, 5197,
 5409, 5413 and 5443, which could not link, now run on the ROM and agree
 with host16. Test: `t5-snes/codegen/function-larger-than-a-bank.c` (69.5 KB,
 three sections).
+
+### F40. A reload after a store was removed although its flags or its value mattered (fc8cb18, rom)
+
+Test: `t4-exec/expr/branch-on-stored-shift.c`. In `g = 1u << n; if (g)` the
+shift loop ends in `dey`, `g` is stored, and code generation reloads it to
+set the flags (F38's fix). The peephole pass then removed `lda.w g` after
+`sta.w g` as redundant, and the branch tested the counter's flags: always
+zero. The same rule removed the read in `v = a; return v;` for a volatile
+`v`. Of 1,828 generated programs of the form "compute, store, test", 78 gave
+a wrong result, from this and F41.
+
+Fixed in loomcc dcb6439: the load goes only when it is not volatile and the flags
+are set again before a label, branch or call. The volatile half is checked in
+`crates/w65816/src/tests.rs`.
+
+### F41. A value kept in $00 across a call that writes its result there (fc8cb18, rom)
+
+Test: `t4-exec/call/return-word-live-across-call.c`. A function with an
+816-tcc entry stores its result in `tcc__r0` ($00; also $02 for a pointer's
+bank, $04 for a 32-bit high word) even when called internally. That store was
+not among the direct-page words its callers were told it changes. It showed
+only when the function used no other word: a caller's loop counter in $00 was
+reset by every call and the loop never ended.
+
+Fixed in loomcc dcb6439.
+
+### F42. Interrupt code shared frames with main-line code through a function pointer (fc8cb18, rom)
+
+Test: `t5-snes/nmi/pointer-shared-helper.c`. The interrupt copies (`__nmi`)
+were made only for functions reached by direct calls. A helper reached
+through a pointer from both contexts had one static frame. With an interrupt
+injected after each instruction in turn, 182 of 215 positions gave a wrong
+result.
+
+Fixed in loomcc dcb6439: in interrupt code a call through a pointer compares it
+with each address-taken function of matching parameters and calls that
+function's copy; other pointers (foreign code) are called as before. Main-line
+code that calls a handler directly now also gets its own copy. Still open: F45.
+
+### F43. A function's address taken in one unit was not known where it is defined (fc8cb18, rom)
+
+Test: `t4-exec/call/pointer-to-other-unit.c`. The call graph did not see that
+a call through a pointer reaches such a function, so its static frame could
+overlap its caller's. Hidden when the caller also calls code outside the
+program, which is assumed to reach every function.
+
+Fixed in loomcc dcb6439.
+
+### F44. A handler passed to nmiSet in one unit and defined in another was not an interrupt root (fc8cb18, rom)
+
+Test: `t5-snes/nmi/handler-in-other-unit.c`. As F43, for interrupts: no
+copies were made at all, and every helper shared with main-line code had one
+frame (308 of 358 interrupt positions gave a wrong result). The usual layout
+of a game with more than one file. Loom registers and defines its handler in
+the same unit.
+
+Fixed in loomcc dcb6439.
