@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: 16
-// loomcc-tcc-sources: aux/tcc-math.c
+// loomcc-tcc-sources: parts/tcc-math.c
 // The unit under test calls functions compiled by 816-tcc (816-tcc ABI:
 // arguments pushed right to left, 1/2/4-byte slots, result in tcc__r0).
 #include "loomcc-test.h"

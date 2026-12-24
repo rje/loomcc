@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: 16
-// loomcc-tcc-sources: aux/tcc-i32.c
+// loomcc-tcc-sources: parts/tcc-i32.c
 // 32-bit integers cross the ABI as 4-byte slots and come back in
 // tcc__r0/tcc__r0h: loomcc's long and 816-tcc's long long (the harness i32).
 #include "loomcc-test.h"

@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: 16
-// loomcc-tcc-sources: aux/tcc-fnptr.c
+// loomcc-tcc-sources: parts/tcc-fnptr.c
 // A function pointer made by 816-tcc code, called by the unit, and a unit
 // function pointer stored in an 816-tcc table and called back by it.
 #include "loomcc-test.h"

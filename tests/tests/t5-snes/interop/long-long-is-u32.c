@@ -2,7 +2,7 @@
 // loomcc-int: 16
 // loomcc-skip-mode: ir
 // loomcc-ref: tcc-rom
-// loomcc-tcc-sources: aux/tcc-u32.c
+// loomcc-tcc-sources: parts/tcc-u32.c
 // PVSnesLib's u32 is `unsigned long long`: 32 bits in 816-tcc. Layout,
 // arguments, results and arithmetic agree with it.
 #include "loomcc-test.h"

@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: 16
-// loomcc-extra-sources: aux/reverse-sum.c
+// loomcc-extra-sources: parts/reverse-sum.c
 // loomcc-note: F43
 // This file takes the address of a function another file defines. The call
 // through the pointer was not seen to reach it, so its static frame shared

@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: 16
-// loomcc-asm-sources: aux/call-c.asm
+// loomcc-asm-sources: parts/call-c.asm
 // loomcc-ref: tcc-rom
 // loomcc-skip-mode: ir
 // Hand-written assembly calls back into C through the 816-tcc ABI (as Loom's

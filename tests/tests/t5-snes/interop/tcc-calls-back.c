@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: 16
-// loomcc-tcc-sources: aux/tcc-caller.c
+// loomcc-tcc-sources: parts/tcc-caller.c
 // 816-tcc code calls functions of the unit under test, directly and through
 // a function pointer (816-tcc's tcc__jsl_r10).
 #include "loomcc-test.h"

@@ -1,7 +1,7 @@
 // loomcc-do: run
 // loomcc-int: 16
 // loomcc-skip-mode: host16
-// loomcc-extra-sources: aux/table0.c aux/table1.c aux/table2.c
+// loomcc-extra-sources: parts/table0.c parts/table1.c parts/table2.c
 // A pointer to a byte in a ROM table in another bank, stepped with ++ and
 // indexed backwards: the bank byte must be carried in every access.
 #include "loomcc-test.h"

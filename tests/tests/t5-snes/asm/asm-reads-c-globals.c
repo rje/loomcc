@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: 16
-// loomcc-asm-sources: aux/read-globals.asm
+// loomcc-asm-sources: parts/read-globals.asm
 // loomcc-ref: tcc-rom
 // loomcc-skip-mode: ir
 // Assembly reads and writes C globals by label and fixed offsets, as Loom's

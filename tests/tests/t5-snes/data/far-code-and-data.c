@@ -1,7 +1,7 @@
 // loomcc-do: run
 // loomcc-int: 16
 // loomcc-skip-mode: host16
-// loomcc-extra-sources: aux/far0.c aux/far1.c aux/far2.c
+// loomcc-extra-sources: parts/far0.c parts/far1.c parts/far2.c
 // Three units, each with a 20000-byte table and a function reading it: code
 // and data end up in different banks, reached by long calls, long data reads
 // and function pointers that carry the bank.

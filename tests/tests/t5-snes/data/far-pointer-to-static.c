@@ -1,7 +1,7 @@
 // loomcc-do: run
 // loomcc-int: 16
 // loomcc-skip-mode: host16
-// loomcc-extra-sources: aux/far0.c aux/far1.c aux/far2.c
+// loomcc-extra-sources: parts/far0.c parts/far1.c parts/far2.c
 // A function returns a pointer to its unit's static const ROM table; the
 // tables are 20000 bytes each, so at least two live outside the code's bank
 // and the pointers must carry their banks.

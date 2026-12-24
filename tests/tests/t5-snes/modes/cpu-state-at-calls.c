@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: 16
-// loomcc-asm-sources: aux/cpu-state.asm
+// loomcc-asm-sources: parts/cpu-state.asm
 // loomcc-ref: tcc-rom
 // loomcc-skip-mode: ir
 // At every call to foreign code the CPU must be in the 816-tcc ABI state:

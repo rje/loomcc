@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: 16
-// loomcc-tcc-sources: aux/tcc-layout.c
+// loomcc-tcc-sources: parts/tcc-layout.c
 // 816-tcc code reads and writes a struct with pointer members that the unit
 // under test laid out (pointers 4 bytes, 4-aligned: loomcc PLAN section 1).
 #include "loomcc-test.h"

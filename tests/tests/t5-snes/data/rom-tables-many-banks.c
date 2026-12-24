@@ -1,7 +1,7 @@
 // loomcc-do: run
 // loomcc-int: 16
 // loomcc-skip-mode: host16
-// loomcc-extra-sources: aux/table0.c aux/table1.c aux/table2.c
+// loomcc-extra-sources: parts/table0.c parts/table1.c parts/table2.c
 // Three 20000-byte const tables, one per unit (each compiler puts a unit's
 // const data in one section), cannot share a 32 KiB LoROM bank: at least two
 // live in banks other than the code's, so every read needs the bank byte.

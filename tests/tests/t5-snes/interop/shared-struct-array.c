@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: 16
-// loomcc-tcc-sources: aux/tcc-actors.c
+// loomcc-tcc-sources: parts/tcc-actors.c
 // An array of structs defined by the unit, walked and modified by 816-tcc
 // through a pointer and an index (the stride must match: 816-tcc layout).
 #include "loomcc-test.h"

@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: 16
-// loomcc-asm-sources: aux/read-struct.asm
+// loomcc-asm-sources: parts/read-struct.asm
 // loomcc-skip-mode: ir
 // Hand-written assembly reads a struct by fixed offsets, as Loom's body.asm
 // and oam.asm do: the layout must be 816-tcc's.

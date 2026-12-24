@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: 16
-// loomcc-tcc-sources: aux/tcc-u8.c
+// loomcc-tcc-sources: parts/tcc-u8.c
 // 8-bit parameters occupy one byte each in the 816-tcc ABI, in both
 // directions, mixed with 16-bit and pointer parameters.
 #include "loomcc-test.h"

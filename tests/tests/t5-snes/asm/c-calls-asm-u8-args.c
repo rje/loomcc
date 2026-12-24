@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: 16
-// loomcc-asm-sources: aux/u8-args.asm
+// loomcc-asm-sources: parts/u8-args.asm
 // loomcc-ref: tcc-rom
 // loomcc-skip-mode: ir
 // 8-bit arguments are one-byte stack slots in the 816-tcc ABI; hand-written

@@ -2,7 +2,7 @@
 // loomcc-int: 16
 // loomcc-ref: tcc-rom
 // loomcc-skip-mode: ir
-// loomcc-extra-sources: aux/vblank-handler.c
+// loomcc-extra-sources: parts/vblank-handler.c
 // loomcc-note: F44
 // nmiSet() is called here, but the handler is defined in another file, as in
 // most games: it is an interrupt root all the same.

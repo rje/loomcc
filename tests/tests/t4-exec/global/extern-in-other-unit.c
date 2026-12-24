@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: agnostic
-// loomcc-extra-sources: aux/extern-def.c
+// loomcc-extra-sources: parts/extern-def.c
 #include "loomcc-test.h"
 extern i16 shared_value;
 extern i16 shared_array[3];

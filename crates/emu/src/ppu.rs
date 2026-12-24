@@ -348,7 +348,6 @@ impl Ppu {
         };
         let (cgw, cga) = (self.regs[0x30], self.regs[0x31]);
         let bright = (self.regs[0] & 15) as u16;
-        #[allow(clippy::needless_range_loop)] // x is a screen position
         for x in 0..WIDTH {
             let region = |sel: u8| match sel & 3 {
                 0 => false,

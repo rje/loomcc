@@ -1,7 +1,7 @@
 // loomcc-do: run
 // loomcc-int: 16
 // loomcc-skip-mode: host16
-// loomcc-extra-sources: aux/table0.c aux/table1.c aux/table2.c
+// loomcc-extra-sources: parts/table0.c parts/table1.c parts/table2.c
 // A pointer to a ROM table in another bank, taken at run time (not in a
 // static initialiser) and read through: the pointer must carry the bank.
 #include "loomcc-test.h"

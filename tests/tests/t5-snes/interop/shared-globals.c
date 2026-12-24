@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: 16
-// loomcc-tcc-sources: aux/tcc-globals.c
+// loomcc-tcc-sources: parts/tcc-globals.c
 // Globals defined by one compiler, used by the other: .bss, initialised RAM
 // (globram.data) and const ROM data.
 #include "loomcc-test.h"

@@ -2,7 +2,7 @@
 // loomcc-int: 16
 // loomcc-skip-mode: ir
 // loomcc-ref: tcc-rom
-// loomcc-tcc-sources: aux/tcc-variadic.c
+// loomcc-tcc-sources: parts/tcc-variadic.c
 // Functions with variable arguments across the 816-tcc ABI, and a va_list
 // handed to the other side.
 #include "loomcc-test.h"

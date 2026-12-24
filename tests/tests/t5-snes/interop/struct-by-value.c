@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: 16
-// loomcc-tcc-sources: aux/tcc-structs.c
+// loomcc-tcc-sources: parts/tcc-structs.c
 // Structs cross the ABI by value both ways: copied whole as arguments,
 // returned through the hidden first-argument pointer.
 #include "loomcc-test.h"

@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: 16
-// loomcc-tcc-sources: aux/tcc-chain.c
+// loomcc-tcc-sources: parts/tcc-chain.c
 // unit -> 816-tcc -> unit -> 816-tcc -> unit: locals in each unit frame must
 // survive the nested calls (loomcc's static frames must not be shared by
 // activations that are live at the same time).

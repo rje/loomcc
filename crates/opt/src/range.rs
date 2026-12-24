@@ -125,8 +125,7 @@ pub fn refold_signed_indexes(f: &mut Func) {
                 continue;
             }
             let regs = a.regs();
-            for j in k + 1..n {
-                let inst = &mut f.blocks[bi].insts[j];
+            for inst in &mut f.blocks[bi].insts[k + 1..n] {
                 let fix = |ad: &mut Addr| {
                     if ad.base == Base::Reg(q) && ad.index.is_none() {
                         let mut na = a.clone();

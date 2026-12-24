@@ -1,6 +1,6 @@
 // loomcc-do: run
 // loomcc-int: agnostic
-// loomcc-extra-sources: aux/static-other.c
+// loomcc-extra-sources: parts/static-other.c
 // Two units each with a static of the same name: no clash.
 #include "loomcc-test.h"
 static i16 hidden = 1;

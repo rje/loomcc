@@ -18,3 +18,4 @@ opt-level = 1
 [workspace.lints.clippy]
 type_complexity = "allow" # tuples in private interfaces
 result_unit_err = "allow" # the parser: the error is in the diagnostics
+needless_range_loop = "allow" # an index is often a register or a position
