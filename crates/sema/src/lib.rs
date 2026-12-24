@@ -17,7 +17,9 @@ pub fn check(tu: &TranslationUnit, unit_name: &str, layout: types::Layout) -> (h
     c.check_unit(tu);
     let mut file_tags: Vec<(String, types::Ty)> = c.tags[0].iter().map(|(k, v)| (k.clone(), *v)).collect();
     file_tags.sort();
-    let unit = hir::Unit { types: c.types, globals: c.globals, name: unit_name.to_string(), file_tags };
+    let mut interrupt_roots: Vec<String> = c.interrupt_roots.into_iter().collect();
+    interrupt_roots.sort();
+    let unit = hir::Unit { types: c.types, globals: c.globals, name: unit_name.to_string(), file_tags, interrupt_roots };
     (unit, c.diags)
 }
 

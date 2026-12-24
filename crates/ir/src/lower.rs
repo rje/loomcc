@@ -57,6 +57,21 @@ pub fn lower_units_prefixed(units: &[hir::Unit], prefix: &str) -> (Module, Vec<(
         }
     }
     m.extern_funcs = ext;
+    // A unit may take the address of a function another unit defines, or make
+    // it an interrupt handler: the definition must know, since call-graph
+    // analyses (frames, recursion, interrupt copies) read it there.
+    let index: HashMap<String, usize> = m.funcs.iter().enumerate().map(|(i, f)| (f.name.clone(), i)).collect();
+    for (ui, u) in units.iter().enumerate() {
+        for (gi, g) in u.globals.iter().enumerate().filter(|(_, g)| g.is_func) {
+            let root = u.interrupt_roots.contains(&g.name);
+            if g.address_taken || root {
+                if let Some(&i) = index.get(&symbol_name(u, ui, GlobalId(gi as u32))) {
+                    m.funcs[i].address_taken |= g.address_taken;
+                    m.funcs[i].interrupt |= root;
+                }
+            }
+        }
+    }
     (m, diags)
 }
 

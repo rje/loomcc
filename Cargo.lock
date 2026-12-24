@@ -87,6 +87,9 @@ name = "loomcc-w65816"
 version = "0.1.0"
 dependencies = [
  "loomcc-ir",
+ "loomcc-parse",
+ "loomcc-pp",
+ "loomcc-sema",
 ]
 
 [[package]]

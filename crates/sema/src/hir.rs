@@ -236,6 +236,9 @@ pub struct Unit {
     pub name: String,
     /// Struct/union/enum tags declared at file scope.
     pub file_tags: Vec<(String, Ty)>,
+    /// Functions this unit makes interrupt handlers (passed to nmiSet, or
+    /// named by `#pragma loomcc interrupt`); another unit may define them.
+    pub interrupt_roots: Vec<String>,
 }
 
 impl Unit {

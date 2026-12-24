@@ -64,7 +64,26 @@ impl ModuleInfo {
     }
 }
 
-/// Functions reachable from an interrupt root through direct calls.
+/// The function can be called through the 816-tcc ABI.
+fn has_abi_entry(f: &Func) -> bool {
+    f.exported || f.address_taken || f.name == "main"
+}
+
+/// The direct-page words a function with an 816-tcc entry writes its result
+/// to (isel, `Term::Ret`). Internal callers read the result from A, but the
+/// words change under them all the same.
+fn abi_result_words(f: &Func) -> &'static [u8] {
+    match f.ret {
+        Some(_) if !has_abi_entry(f) => &[],
+        None => &[],
+        Some(IrTy::I32) => &[0x00, 0x04],
+        Some(IrTy::Ptr) => &[0x00, 0x02],
+        Some(_) => &[0x00],
+    }
+}
+
+/// Functions reachable from an interrupt root through direct calls (calls
+/// through pointers were resolved to copies by `clone_for_interrupts`).
 fn interrupt_reach(m: &Module) -> HashSet<String> {
     let index: HashMap<&str, usize> = m.funcs.iter().enumerate().map(|(i, f)| (f.name.as_str(), i)).collect();
     let mut out = HashSet::new();
@@ -104,6 +123,9 @@ fn recursive_components(m: &Module, callbacks: &HashSet<String>) -> Vec<Vec<usiz
                             None if !may_call_back(c) => {}
                             None => v.extend(m.funcs.iter().enumerate().filter(|(_, g)| callbacks.contains(&g.name)).map(|(j, _)| j)),
                         },
+                        // In interrupt code only foreign targets are left
+                        // (clone_for_interrupts).
+                        Inst::Call { callee: Callee::Indirect(_), .. } if f.interrupt => {}
                         Inst::Call { callee: Callee::Indirect(_), .. } => {
                             v.extend(m.funcs.iter().enumerate().filter(|(_, g)| g.address_taken).map(|(j, _)| j));
                         }
@@ -409,10 +431,27 @@ fn sanitize(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
 }
 
+/// Whether a call through a pointer may reach `f`: calling a function through
+/// an incompatible type is undefined, so the argument kinds must agree.
+fn call_matches(f: &Func, inst: &Inst) -> bool {
+    match inst {
+        Inst::Call { dst, arg_kinds, sret, .. } => {
+            f.address_taken && !f.variadic && f.params == *arg_kinds && f.sret.is_some() == sret.is_some() && (dst.is_none() || f.ret.is_some())
+        }
+        _ => false,
+    }
+}
+
 /// Functions reachable from an interrupt root get their own copies
 /// (`name__nmi`) for the interrupt context: static frames are not
 /// reentrant, so a function the NMI shares with main-line code would have its
 /// frame overwritten when the NMI arrives while main-line code is inside it.
+///
+/// A pointer holds the address of the main-line function, so a call through a
+/// pointer in interrupt code compares it with every function it may reach and
+/// calls that function's copy; only a pointer to code outside the module is
+/// still called through. Likewise main-line code that calls an interrupt
+/// handler directly gets its own copy of it (`name__main`).
 pub fn clone_for_interrupts(m: &mut Module) {
     let index: HashMap<String, usize> = m.funcs.iter().enumerate().map(|(i, f)| (f.name.clone(), i)).collect();
     let roots: Vec<usize> = m.funcs.iter().enumerate().filter(|(_, f)| f.interrupt).map(|(i, _)| i).collect();
@@ -422,39 +461,93 @@ pub fn clone_for_interrupts(m: &mut Module) {
     let mut reach: BTreeSet<usize> = BTreeSet::new();
     let mut stack = roots.clone();
     while let Some(v) = stack.pop() {
-        for b in &m.funcs[v].blocks {
-            for i in &b.insts {
-                if let Inst::Call { callee: Callee::Direct(n), .. } = i {
-                    if let Some(&j) = index.get(n) {
-                        if !roots.contains(&j) && reach.insert(j) {
-                            stack.push(j);
-                        }
-                    }
+        for i in m.funcs[v].blocks.iter().flat_map(|b| &b.insts) {
+            let targets: Vec<usize> = match i {
+                Inst::Call { callee: Callee::Direct(n), .. } => index.get(n).copied().into_iter().collect(),
+                Inst::Call { callee: Callee::Indirect(_), .. } => (0..m.funcs.len()).filter(|&j| call_matches(&m.funcs[j], i)).collect(),
+                _ => continue,
+            };
+            for j in targets {
+                if !roots.contains(&j) && reach.insert(j) {
+                    stack.push(j);
                 }
             }
         }
     }
-    let cloned: HashSet<String> = reach.iter().map(|&i| m.funcs[i].name.clone()).collect();
-    let mut clones = Vec::new();
-    for &i in &reach {
-        let mut g = m.funcs[i].clone();
-        g.name = format!("{}__nmi", g.name);
+    let copy = |f: &Func, suffix: &str, interrupt: bool| {
+        let mut g = f.clone();
+        g.name = format!("{}{}", f.name, suffix);
         g.exported = false;
         g.address_taken = false;
-        g.interrupt = true;
-        clones.push(g);
-    }
-    m.funcs.extend(clones);
-    for f in m.funcs.iter_mut().filter(|f| f.interrupt) {
-        for b in &mut f.blocks {
-            for i in &mut b.insts {
-                if let Inst::Call { callee: Callee::Direct(n), .. } = i {
-                    if cloned.contains(n.as_str()) {
-                        *n = format!("{}__nmi", n);
+        g.interrupt = interrupt;
+        g
+    };
+    // Handlers main-line code calls directly, there or in such a copy.
+    let mut main_copies: BTreeSet<usize> = BTreeSet::new();
+    let mut stack: Vec<usize> = (0..m.funcs.len()).filter(|v| !roots.contains(v)).collect();
+    while let Some(v) = stack.pop() {
+        for i in m.funcs[v].blocks.iter().flat_map(|b| &b.insts) {
+            if let Inst::Call { callee: Callee::Direct(n), .. } = i {
+                if let Some(&j) = index.get(n) {
+                    if roots.contains(&j) && main_copies.insert(j) {
+                        stack.push(j);
                     }
                 }
             }
         }
+    }
+    let to_nmi: HashSet<String> = reach.iter().map(|&i| m.funcs[i].name.clone()).collect();
+    let to_main: HashSet<String> = main_copies.iter().map(|&i| m.funcs[i].name.clone()).collect();
+    // What a pointer called in interrupt code may hold, and what to call.
+    let targets: Vec<Func> = m.funcs.iter().filter(|f| f.address_taken).cloned().collect();
+    let clones: Vec<Func> =
+        reach.iter().map(|&i| copy(&m.funcs[i], "__nmi", true)).chain(main_copies.iter().map(|&i| copy(&m.funcs[i], "__main", false))).collect();
+    m.funcs.extend(clones);
+    for f in &mut m.funcs {
+        let (renamed, suffix) = if f.interrupt { (&to_nmi, "__nmi") } else { (&to_main, "__main") };
+        for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+            if let Inst::Call { callee: Callee::Direct(n), .. } = i {
+                if renamed.contains(n.as_str()) {
+                    n.push_str(suffix);
+                }
+            }
+        }
+        if f.interrupt {
+            dispatch_pointer_calls(f, &targets, &to_nmi);
+        }
+    }
+}
+
+/// In interrupt code, turns each call through a pointer into a comparison
+/// with the functions it may reach (`targets`) and a direct call of the
+/// interrupt copy, falling back to the pointer itself (foreign code).
+fn dispatch_pointer_calls(f: &mut Func, targets: &[Func], copied: &HashSet<String>) {
+    let mut work: Vec<usize> = (0..f.blocks.len()).collect();
+    while let Some(bi) = work.pop() {
+        let is_target = |i: &Inst| matches!(i, Inst::Call { callee: Callee::Indirect(_), .. }) && targets.iter().any(|t| call_matches(t, i));
+        let Some(k) = f.blocks[bi].insts.iter().position(is_target) else { continue };
+        let rest = f.blocks[bi].insts.split_off(k + 1);
+        let call = f.blocks[bi].insts.pop().unwrap();
+        let Inst::Call { callee: Callee::Indirect(ptr), .. } = &call else { unreachable!() };
+        let ptr = ptr.clone();
+        let push = |f: &mut Func, insts: Vec<Inst>, term: Term| {
+            f.blocks.push(Block { insts, term });
+            BlockId(f.blocks.len() as u32 - 1)
+        };
+        let term = std::mem::replace(&mut f.blocks[bi].term, Term::Unreachable);
+        let tail = push(f, rest, term);
+        work.push(tail.0 as usize);
+        let mut next = push(f, vec![call.clone()], Term::Jmp(tail));
+        for t in targets.iter().filter(|t| call_matches(t, &call)) {
+            let mut direct = call.clone();
+            if let Inst::Call { callee, .. } = &mut direct {
+                *callee = Callee::Direct(if copied.contains(&t.name) { format!("{}__nmi", t.name) } else { t.name.clone() });
+            }
+            let hit = push(f, vec![direct], Term::Jmp(tail));
+            let test = Term::BrCmp { cc: Cond::Eq, ty: IrTy::Ptr, a: ptr.clone(), b: Operand::Global(t.name.clone(), 0), t: hit, f: next };
+            next = push(f, vec![], test);
+        }
+        f.blocks[bi].term = Term::Jmp(next);
     }
 }
 
@@ -605,6 +698,11 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         };
         let a = allocate(&m.funcs[v], DP_POOL, &clobber);
         let mut t = a.dp_used.clone();
+        for &w in abi_result_words(&m.funcs[v]) {
+            if !t.contains(&w) {
+                t.push(w);
+            }
+        }
         for c in &callees[v] {
             let words = match c {
                 Some(j) if is_dyn[*j] => scc_trans(scc_index[*j].unwrap(), &trans, &is_dyn),
@@ -643,7 +741,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
                 param_offsets: a.param_offsets.clone(),
                 sret_offset: a.sret_offset,
                 ret: f.ret,
-                has_abi_entry: f.exported || f.address_taken || f.name == "main",
+                has_abi_entry: has_abi_entry(f),
                 param_homes: f.param_regs.iter().map(|r| r.map(|r| a.homes[r.0 as usize])).collect(),
                 sret_home: f.sret_reg.map(|r| a.homes[r.0 as usize]),
                 dyn_frame: None,
@@ -726,7 +824,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         }
         helpers.extend(g.helpers.iter().copied());
         let mut lines = g.lines;
-        peephole(&mut lines);
+        peephole(&mut lines, &volatile_symbols(f, &mi.frame_symbol(&f.name)));
         let unsplit = lines.clone();
         relax_branches(&mut lines, &mut fresh);
         let bytes = code_bytes(&lines);
@@ -903,6 +1001,7 @@ fn place_frames(m: &Module, sizes: &[u32], callbacks: &HashSet<String>) -> (Hash
                                 }
                             }
                         },
+                        Callee::Indirect(_) if f.interrupt => {}
                         Callee::Indirect(_) => {
                             for &j in &address_taken {
                                 succ[i].insert(j);
@@ -990,8 +1089,47 @@ fn place_frames(m: &Module, sizes: &[u32], callbacks: &HashSet<String>) -> (Hash
     (map, total, errors)
 }
 
-/// Small clean-ups on the emitted lines.
-fn peephole(lines: &mut Vec<Line>) {
+/// The symbols a function accesses as volatile (`frame` stands for all of its
+/// frame slots).
+fn volatile_symbols(f: &Func, frame: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let Inst::Load { addr, volatile: true, .. } | Inst::Store { addr, volatile: true, .. } = i {
+            match &addr.base {
+                Base::Global(n) => {
+                    out.insert(n.clone());
+                }
+                Base::Slot(_) => {
+                    out.insert(frame.to_string());
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Whether the N and Z flags are set again before anything can read them.
+/// Labels, branches and calls count as readers.
+fn flags_dead(rest: &[Line]) -> bool {
+    for l in rest {
+        match l {
+            Line::Comment(_) => {}
+            Line::Inst { mnem, .. } => match *mnem {
+                "sta" | "stx" | "sty" | "stz" | "pha" | "phx" | "phy" | "pea" | "pei" | "clc" | "sec" | "nop" => {}
+                "lda" | "ldx" | "ldy" | "adc" | "sbc" | "and" | "ora" | "eor" | "cmp" | "cpx" | "cpy" | "asl" | "lsr" | "rol" | "ror" | "inc" | "dec"
+                | "inx" | "iny" | "dex" | "dey" | "tax" | "tay" | "txa" | "tya" | "txy" | "tyx" | "tsc" | "xba" | "pla" | "plx" | "ply" => return true,
+                _ => return false,
+            },
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Small clean-ups on the emitted lines. `volatile`: symbols whose every
+/// access must stay.
+fn peephole(lines: &mut Vec<Line>, volatile: &HashSet<String>) {
     use asm::Mode;
     let mut changed = true;
     while changed {
@@ -1014,9 +1152,15 @@ fn peephole(lines: &mut Vec<Line>) {
                     continue;
                 }
             }
-            // sta X ; lda X → sta X
+            // sta X ; lda X → sta X, when nothing reads the flags `lda` sets
+            // (they would be those of an earlier instruction: F38, F40).
             if let (Line::Inst { mnem: "sta", mode: m1, .. }, Line::Inst { mnem: "lda", mode: m2, .. }) = (&lines[i], &lines[i + 1]) {
-                if m1 == m2 && matches!(m1, Mode::Dp(_) | Mode::Abs(_)) {
+                let removable = match m1 {
+                    Mode::Dp(_) => true,
+                    Mode::Abs(asm::Expr::Sym(n, _)) => !volatile.contains(n),
+                    _ => false,
+                };
+                if m1 == m2 && removable && flags_dead(&lines[i + 2..]) {
                     lines.remove(i + 1);
                     changed = true;
                     continue;
@@ -1087,3 +1231,6 @@ fn helper_text(h: Helper, name: &str, mi: &ModuleInfo) -> String {
     };
     format!("\n.SECTION \"{}\" SUPERFREE\n{}.ENDS\n", name, body)
 }
+
+#[cfg(test)]
+mod tests;
