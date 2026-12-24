@@ -13,6 +13,7 @@ its licence file beside it, and those files must stay with them.
 | c-testsuite `tests/single-exec`: the 151 tests that are not from TinyCC, unmodified | `testbed/conformance/c-testsuite/` | c-testsuite `5c727565` | runners MIT; 150 tests from scc under ISC; `00001.c` MIT | `LICENSE`, `LICENSE.scc-ISC`, `single-exec/LICENSE` in that directory |
 | chibicc `test/` (41 tests, `test.h`, `common`, `include/`), unmodified | `testbed/conformance/chibicc/` | chibicc `90d1f7f1` by Rui Ueyama | MIT | `testbed/conformance/chibicc/LICENSE` |
 | Csmith 2.3.0 `safe_math.h`, reduced to 16-bit wrappers (`safe_math_16.h`) | `tests/tests/t7-random/csmith/` | Csmith, University of Utah | BSD-style | `tests/tests/t7-random/csmith/LICENSE.csmith` |
+| SingleStepTests 65816 and spc700: a sample of the processor test vectors (JSON, reduced to the cases listed) | `crates/emu/tests/data/` | github.com/SingleStepTests/65816 and /spc700 | MIT | `crates/emu/tests/data/LICENSE.SingleStepTests` |
 | PVSnesLib 4.6.0 example programs (9, with the headers they include) | `testbed/pvsneslib/examples/` | PVSnesLib (alekmaul) | zlib | `testbed/pvsneslib/LICENSE.pvsneslib-zlib.txt` |
 
 Per-test origins for c-testsuite and chibicc are in

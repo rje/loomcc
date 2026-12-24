@@ -38,6 +38,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "loomcc-emu"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "loomcc-ir"
 version = "0.1.0"
 dependencies = [
@@ -79,6 +86,7 @@ dependencies = [
 name = "loomcc-tests"
 version = "0.1.0"
 dependencies = [
+ "loomcc-emu",
  "regex",
 ]
 

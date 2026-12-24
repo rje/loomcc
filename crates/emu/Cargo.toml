@@ -1,0 +1,16 @@
+[package]
+name = "loomcc-emu"
+description = "A SNES emulator for running and checking compiled ROMs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "loomcc_emu"
+
+[[bin]]
+name = "loomcc-emu"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"

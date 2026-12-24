@@ -1,0 +1,321 @@
+//! `loomcc-emu`: runs a SNES ROM without a window.
+
+use loomcc_emu::ppu::WIDTH;
+use loomcc_emu::Snes;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+loomcc-emu: runs a SNES ROM without a window
+
+  loomcc-emu run ROM [options]
+      --frames N           stop after N frames (default 600)
+      --until ADDR=VALUE   stop when the 16-bit word at ADDR (hex) is VALUE
+                           (hex); not reaching it is an error
+      --watch ADDR[,...]   print the words at these addresses at the end
+      --pad SCRIPT         joypad 1: FRAME=BUTTONS[,...], e.g. 60=A,90=,120=Right+B
+      --ppm FILE           write the last frame as an image
+      --hash               print a hash of every different frame
+      --stats              print instructions, clocks, interrupts and DMA
+      --allow-faults       faults (a write to ROM, BRK, running data) are
+                           printed but do not make the exit status 1
+
+  RAM starts out filled with $55: a program that only works when it is zero
+  would fail on a console.
+
+  loomcc-emu trace --rom ROM --script FILE --out DIR --watches NAME:ADDR:SIZE[,...]
+                   [--profile SYM --profile-from FRAME --profile-to FRAME]
+      loom-emulator's `trace` command (RAM starts out zero): a row of watched values for each
+      frame in DIR/trace.csv, instructions per label in DIR/profile.txt.
+      The script is a JSON list of {\"until\": \"name=value\", \"max\": N}
+      and {\"frames\": N, \"buttons\": [...]} steps.
+";
+
+const BUTTONS: [(&str, u16); 12] = [
+    ("b", 15), ("y", 14), ("select", 13), ("start", 12), ("up", 11), ("down", 10),
+    ("left", 9), ("right", 8), ("a", 7), ("x", 6), ("l", 5), ("r", 4),
+];
+
+fn buttons<'a>(names: impl Iterator<Item = &'a str>) -> Result<u16, String> {
+    let mut v = 0;
+    for n in names.filter(|n| !n.is_empty()) {
+        let l = n.to_lowercase();
+        v |= 1 << BUTTONS.iter().find(|(b, _)| *b == l).ok_or_else(|| format!("unknown button `{n}`"))?.1;
+    }
+    Ok(v)
+}
+
+fn hex(s: &str) -> Result<u32, String> {
+    u32::from_str_radix(s.trim_start_matches("0x").trim_start_matches('$'), 16).map_err(|_| format!("`{s}` is not a hexadecimal number"))
+}
+
+/// WRAM starts out filled with `fill`.
+fn load(p: &Path, fill: u8) -> Result<Snes, String> {
+    let rom = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    Snes::new(rom, fill)
+}
+
+/// Arguments as `--name value` pairs, flags and positionals.
+struct Args {
+    values: HashMap<String, String>,
+    rest: Vec<String>,
+}
+
+impl Args {
+    fn parse(args: &[String], valued: &[&str], flags: &[&str]) -> Result<Args, String> {
+        let mut a = Args { values: HashMap::new(), rest: Vec::new() };
+        let mut it = args.iter();
+        while let Some(x) = it.next() {
+            match x.strip_prefix("--") {
+                Some(n) if valued.contains(&n) => {
+                    let v = it.next().ok_or_else(|| format!("{x} needs a value"))?;
+                    a.values.insert(n.to_string(), v.clone());
+                }
+                Some(n) if flags.contains(&n) => {
+                    a.values.insert(n.to_string(), String::new());
+                }
+                Some(_) => return Err(format!("unknown option {x}")),
+                None => a.rest.push(x.clone()),
+            }
+        }
+        Ok(a)
+    }
+    fn get(&self, n: &str) -> Option<&str> {
+        self.values.get(n).map(|s| s.as_str())
+    }
+    fn number(&self, n: &str, default: u64) -> Result<u64, String> {
+        self.get(n).map_or(Ok(default), |v| v.parse().map_err(|_| format!("--{n}: `{v}` is not a number")))
+    }
+}
+
+fn ppm(s: &Snes) -> Vec<u8> {
+    let h = s.ppu.height();
+    let mut out = format!("P6\n{WIDTH} {h}\n255\n").into_bytes();
+    for &c in &s.ppu.frame[..WIDTH * h] {
+        for sh in [0, 5, 10] {
+            let v = (c >> sh & 31) as u8;
+            out.push(v << 3 | v >> 2);
+        }
+    }
+    out
+}
+
+fn frame_hash(s: &Snes) -> u64 {
+    s.ppu.frame.iter().fold(0xcbf2_9ce4_8422_2325, |h, &c| (h ^ c as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+fn run(args: &[String]) -> Result<ExitCode, String> {
+    let a = Args::parse(args, &["frames", "until", "watch", "pad", "ppm"], &["hash", "stats", "allow-faults"])?;
+    let [rom] = &a.rest[..] else { return Err("run takes one ROM".into()) };
+    let mut s = load(Path::new(rom), 0x55)?;
+    let frames = a.number("frames", 600)?;
+    let until = match a.get("until") {
+        Some(u) => {
+            let (l, r) = u.split_once('=').ok_or("--until takes ADDR=VALUE")?;
+            Some((hex(l)?, hex(r)? as u16))
+        }
+        None => None,
+    };
+    let mut pads = BTreeMap::new();
+    for p in a.get("pad").unwrap_or("").split(',').filter(|p| !p.is_empty()) {
+        let (f, b) = p.split_once('=').ok_or("--pad takes FRAME=BUTTONS")?;
+        pads.insert(f.parse::<u64>().map_err(|_| format!("`{f}` is not a frame"))?, buttons(b.split('+'))?);
+    }
+    let mut last = None;
+    let mut reached = until.is_none();
+    while s.frame < frames && !s.cpu.stopped {
+        if let Some(b) = pads.get(&s.frame) {
+            s.pads[0] = *b;
+        }
+        s.run_frame();
+        if a.get("hash").is_some() {
+            let h = frame_hash(&s);
+            if last != Some(h) {
+                println!("frame {} {h:016x}", s.frame);
+                last = Some(h);
+            }
+        }
+        if let Some((at, v)) = until {
+            if s.peek16(at) == v {
+                reached = true;
+                break;
+            }
+        }
+    }
+    if let Some(f) = a.get("ppm") {
+        std::fs::write(f, ppm(&s)).map_err(|e| format!("{f}: {e}"))?;
+    }
+    for w in a.get("watch").unwrap_or("").split(',').filter(|w| !w.is_empty()) {
+        println!("{w} {:04x}", s.peek16(hex(w)?));
+    }
+    if a.get("stats").is_some() {
+        let t = s.stats;
+        println!(
+            "{} frames, {} master clocks, {} instructions, {} NMIs, {} IRQs, {} DMAs ({} bytes)",
+            s.frame, s.clock, t.instructions, t.nmis, t.irqs, t.dmas, t.dma_bytes
+        );
+    }
+    for f in &s.faults {
+        eprintln!("fault: ${:02x}:{:04x} {}", f.pc >> 16, f.pc & 0xffff, f.what);
+    }
+    if !reached {
+        eprintln!("--until was not reached in {} frames", s.frame);
+    }
+    let bad = !reached || !s.faults.is_empty() && a.get("allow-faults").is_none();
+    Ok(ExitCode::from(bad as u8))
+}
+
+struct Watch {
+    name: String,
+    addr: u32,
+    size: u32,
+    signed: bool,
+}
+
+impl Watch {
+    fn parse(s: &str) -> Result<Watch, String> {
+        let p: Vec<&str> = s.split(':').collect();
+        let [name, addr, size] = p[..] else { return Err(format!("watch `{s}` is not NAME:ADDR:SIZE")) };
+        let signed = size.starts_with('s');
+        let size = size.trim_start_matches('s').parse().ok().filter(|n| (1..=4).contains(n)).ok_or_else(|| format!("bad size in watch `{s}`"))?;
+        Ok(Watch { name: name.into(), addr: hex(addr)?, size, signed })
+    }
+    fn value(&self, s: &Snes) -> i64 {
+        let v = (0..self.size).fold(0i64, |v, i| v | (s.peek(self.addr + i) as i64) << (8 * i));
+        let sh = 64 - 8 * self.size;
+        if self.signed {
+            v << sh >> sh
+        } else {
+            v
+        }
+    }
+}
+
+/// Labels of a wlalink symbol file, for charging instructions to code.
+fn symbols(path: &str) -> Result<Vec<(u32, String)>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut v: Vec<(u32, String)> = text
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            let a = u32::from_str_radix(&it.next()?.replace(':', ""), 16).ok()?;
+            let n = it.next()?;
+            let skip = n.starts_with("__") || n.starts_with("_far") || n.starts_with("_skip") || n.starts_with("SECTION") || n.contains('@');
+            (!skip && a & 0xffff >= 0x8000 && !matches!(a >> 16, 0x7e | 0x7f)).then(|| (a & 0x7f_ffff, n.to_string()))
+        })
+        .collect();
+    // Of several names at one address the last in the file is used.
+    v.reverse();
+    v.sort_by_key(|(a, _)| *a);
+    v.dedup_by_key(|(a, _)| *a);
+    Ok(v)
+}
+
+fn trace(args: &[String]) -> Result<ExitCode, String> {
+    let a = Args::parse(args, &["rom", "script", "out", "watches", "profile", "profile-from", "profile-to"], &[])?;
+    let need = |n: &str| a.get(n).ok_or_else(|| format!("trace needs --{n}"));
+    let mut s = load(Path::new(need("rom")?), 0)?;
+    let out = PathBuf::from(need("out")?);
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let watches: Vec<Watch> = need("watches")?.split(',').map(Watch::parse).collect::<Result<_, _>>()?;
+    let script = need("script")?;
+    let text = std::fs::read_to_string(script).map_err(|e| format!("{script}: {e}"))?;
+    let steps: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|e| format!("{script}: {e}"))?;
+    let profile = a.get("profile").map(symbols).transpose()?;
+    let (from, to) = (a.number("profile-from", 0)?, a.number("profile-to", u64::MAX)?);
+    let mut counts: HashMap<u32, u64> = HashMap::new();
+    let mut profiled = 0u64;
+    let mut csv = format!("frame,pad{}\n", watches.iter().map(|w| format!(",{}", w.name)).collect::<String>());
+    let mut row = 0u64;
+    for step in &steps {
+        let pad = match step.get("buttons").or(step.get("pad")) {
+            Some(serde_json::Value::Array(l)) => buttons(l.iter().filter_map(|b| b.as_str()))?,
+            Some(serde_json::Value::String(b)) => buttons(b.split(['+', ',']))?,
+            Some(serde_json::Value::Number(n)) => n.as_u64().unwrap_or(0) as u16,
+            _ => 0,
+        };
+        let until = match step.get("until").and_then(|u| u.as_str()) {
+            Some(u) => {
+                let (n, v) = u.split_once('=').ok_or_else(|| format!("bad condition `{u}`"))?;
+                let w = watches.iter().find(|w| w.name == n).ok_or_else(|| format!("`{u}`: no such watch"))?;
+                Some((w, v.parse::<i64>().map_err(|_| format!("bad condition `{u}`"))?))
+            }
+            None => None,
+        };
+        let n = step.get(if until.is_some() { "max" } else { "frames" }).and_then(|v| v.as_u64()).unwrap_or(1);
+        for _ in 0..n {
+            s.pads[0] = pad;
+            if profile.is_some() && (from..to).contains(&row) {
+                let f = s.frame;
+                while s.frame == f && !s.cpu.stopped {
+                    let before = s.stats.instructions;
+                    let pc = s.cpu.pc24() & 0x7f_ffff;
+                    s.step();
+                    if s.stats.instructions != before {
+                        *counts.entry(pc).or_default() += 1;
+                    }
+                }
+                profiled += 1;
+            } else {
+                s.run_frame();
+            }
+            let _ = write!(csv, "{row},{pad:04x}");
+            for w in &watches {
+                let _ = write!(csv, ",{}", w.value(&s));
+            }
+            csv.push('\n');
+            row += 1;
+            if until.is_some_and(|(w, v)| w.value(&s) == v) {
+                break;
+            }
+        }
+    }
+    let write = |name: &str, text: &str| std::fs::write(out.join(name), text).map_err(|e| format!("{}: {e}", out.join(name).display()));
+    write("trace.csv", &csv)?;
+    if let Some(syms) = profile {
+        let mut by: HashMap<&str, u64> = HashMap::new();
+        for (pc, n) in &counts {
+            let i = syms.partition_point(|(a, _)| a <= pc);
+            *by.entry(if i == 0 { "(unlabelled)" } else { &syms[i - 1].1 }).or_default() += n;
+        }
+        let total: u64 = counts.values().sum();
+        let frames = profiled.max(1) as f64;
+        let mut rows: Vec<_> = by.into_iter().collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        let mut t = format!("{profiled} frames, {} instructions a frame\n\n", total / profiled.max(1));
+        for (n, c) in rows {
+            let _ = writeln!(t, "{:.3} {:.2}% {n}", c as f64 / frames, 100.0 * c as f64 / total.max(1) as f64);
+        }
+        write("profile.txt", &t)?;
+    }
+    for f in &s.faults {
+        eprintln!("fault: ${:02x}:{:04x} {}", f.pc >> 16, f.pc & 0xffff, f.what);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let r = match args.first().map(|s| s.as_str()) {
+        Some("run") => run(&args[1..]),
+        Some("trace") => trace(&args[1..]),
+        Some("--help" | "-h" | "help") => {
+            print!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Some("--version") => {
+            println!("loomcc-emu {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        _ => {
+            eprint!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    r.unwrap_or_else(|e| {
+        eprintln!("loomcc-emu: {e}");
+        ExitCode::from(2)
+    })
+}
