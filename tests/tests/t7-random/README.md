@@ -55,6 +55,11 @@ campaign reports a link failure for code too big for a bank as known
 `--stores` writes short functions that compute a value, store it and branch
 on it at once, over boundary values: the shape of F38, F40 and F41.
 
+## Macros
+
+`pp.py` expands random macros with loomcc, gcc and clang and compares the
+tokens.
+
 ## Csmith
 
 `run.py --csmith` generates with Csmith 2.3.0 (`brew install csmith`):

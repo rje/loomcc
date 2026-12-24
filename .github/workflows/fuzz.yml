@@ -47,6 +47,9 @@ jobs:
           first=${FIRST:-$((100000 + GITHUB_RUN_NUMBER * 200))}
           LLVM_BIN=$(dirname "$(readlink -f "$(command -v lli)")") \
             python3 tests/tests/t7-random/run.py $KIND --seeds "$first-$((first + 199))" -j 4 "$OPT" --dir fuzz-out
+      - name: macros, compared with gcc and clang
+        if: matrix.kind == '--stores' && matrix.opt == '-O2'
+        run: python3 tests/tests/t7-random/pp.py --seeds "$GITHUB_RUN_NUMBER"00000-"$GITHUB_RUN_NUMBER"02000 --keep fuzz-out
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

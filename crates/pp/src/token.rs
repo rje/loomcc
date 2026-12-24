@@ -196,62 +196,6 @@ pub enum TokenKind {
     Eof,
 }
 
-/// The set of macro names a token may no longer expand (Prosser's hide set).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct HideSet(Option<Rc<Vec<Rc<str>>>>);
-
-impl HideSet {
-    pub fn contains(&self, name: &str) -> bool {
-        match &self.0 {
-            None => false,
-            Some(names) => names.iter().any(|n| &**n == name),
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.as_ref().is_none_or(|n| n.is_empty())
-    }
-
-    pub fn with(&self, name: &Rc<str>) -> HideSet {
-        if self.contains(name) {
-            return self.clone();
-        }
-        let mut names = self.0.as_ref().map(|n| (**n).clone()).unwrap_or_default();
-        names.push(name.clone());
-        HideSet(Some(Rc::new(names)))
-    }
-
-    pub fn union(&self, other: &HideSet) -> HideSet {
-        match (&self.0, &other.0) {
-            (None, _) => other.clone(),
-            (_, None) => self.clone(),
-            (Some(a), Some(b)) => {
-                let mut names = (**a).clone();
-                for n in b.iter() {
-                    if !names.iter().any(|m| m == n) {
-                        names.push(n.clone());
-                    }
-                }
-                HideSet(Some(Rc::new(names)))
-            }
-        }
-    }
-
-    pub fn intersection(&self, other: &HideSet) -> HideSet {
-        match (&self.0, &other.0) {
-            (Some(a), Some(b)) => {
-                let names: Vec<_> = a.iter().filter(|n| b.contains(n)).cloned().collect();
-                if names.is_empty() {
-                    HideSet(None)
-                } else {
-                    HideSet(Some(Rc::new(names)))
-                }
-            }
-            _ => HideSet(None),
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct Token {
     pub kind: TokenKind,
@@ -261,7 +205,9 @@ pub struct Token {
     pub bol: bool,
     /// Whitespace precedes the token.
     pub space: bool,
-    pub hide: HideSet,
+    /// The name of a macro, met while that macro's replacement was being
+    /// rescanned: it never expands again (C17 6.10.3.4p2).
+    pub painted: bool,
     /// Set on a token produced by a macro expansion (the invocation's location
     /// is `loc`).
     pub expanded: bool,
@@ -269,7 +215,7 @@ pub struct Token {
 
 impl Token {
     pub fn new(kind: TokenKind, text: impl Into<Rc<str>>, loc: Loc) -> Token {
-        Token { kind, text: text.into(), loc, bol: false, space: false, hide: HideSet::default(), expanded: false }
+        Token { kind, text: text.into(), loc, bol: false, space: false, painted: false, expanded: false }
     }
 
     pub fn is_punct(&self, p: Punct) -> bool {

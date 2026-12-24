@@ -44,6 +44,10 @@ Loom's C does not use it: low priority.
 - `va-opt-stringize.c`: `#__VA_OPT__(...)` must stringize the replacement
   (`H3(, 0)` gives `""`); loomcc leaves `#` in the output.
 
+Fixed (F3 and F4): the expander tracks which macros are being rescanned, as C
+words it, instead of hide sets; `__VA_OPT__` is replaced as a parameter
+is. `tests/t7-random/pp.py` compares random macros with gcc and clang.
+
 ### F33. Constraint diagnostics missing, from gcc.dg (481d369)
 
 `external/wrap-gcc-dg-errors.py` wraps 186 of GCC's gcc.dg compile tests

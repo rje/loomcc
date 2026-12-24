@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-pub use token::{HideSet, Loc, Punct, Token, TokenKind};
+pub use token::{Loc, Punct, Token, TokenKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
@@ -196,6 +196,9 @@ pub struct Preprocessor {
     pub included: Vec<PathBuf>,
     /// Nesting of argument pre-expansion: `#` directives are not processed there.
     in_arg_expansion: usize,
+    /// The macros whose replacement is being rescanned, each with the length of
+    /// `input` behind its replacement.
+    active: Vec<(usize, Rc<str>)>,
     /// The `#` of the directive being processed (for diagnostics).
     directive_loc: Loc,
 }
@@ -215,6 +218,7 @@ impl Preprocessor {
             counter: 0,
             included: Vec::new(),
             in_arg_expansion: 0,
+            active: Vec::new(),
             directive_loc: Loc::default(),
         };
         pp.predefine();
@@ -335,8 +339,17 @@ impl Preprocessor {
     }
 
     fn next_raw(&mut self) -> Token {
+        // A macro's replacement ends when a token after it is wanted.
+        while self.active.last().is_some_and(|(rest, _)| *rest >= self.input.len()) {
+            self.active.pop();
+        }
         match self.input.pop() {
-            Some(t) => t,
+            Some(mut t) => {
+                if t.kind == TokenKind::Ident && self.active.iter().any(|(_, name)| *name == t.text) {
+                    t.painted = true;
+                }
+                t
+            }
             None => {
                 let mut t = Token::new(TokenKind::Eof, "", Loc::default());
                 t.bol = true;
@@ -421,7 +434,7 @@ impl Preprocessor {
             }
             if t.kind == TokenKind::Ident {
                 if let Some(t) = self.try_expand(t) {
-                    if t.is_ident("_Pragma") && !t.hide.contains("_Pragma") {
+                    if t.is_ident("_Pragma") {
                         if let Some(p) = self.pragma_operator(&t) {
                             return p;
                         }
@@ -451,7 +464,7 @@ impl Preprocessor {
     /// If `t` names a macro that may expand here, expands it (pushing the
     /// result back on the input) and returns None; otherwise returns `t`.
     fn try_expand(&mut self, t: Token) -> Option<Token> {
-        if t.hide.contains(&t.text) {
+        if t.painted {
             return Some(t);
         }
         let m = match self.macros.get(&*t.text) {
@@ -464,9 +477,8 @@ impl Preprocessor {
         }
         match &m.params {
             None => {
-                let hide = t.hide.with(&m.name);
-                let body = self.subst(&m, &[], &hide, &t);
-                self.push_expansion(body, &t);
+                let body = self.subst(&m, &[], &t);
+                self.push_expansion(&m, body, &t);
                 None
             }
             Some(_) => {
@@ -479,16 +491,15 @@ impl Preprocessor {
                 }
                 let lparen = self.next_raw();
                 let _ = lparen;
-                let (args, rparen) = self.read_args(&m, &t)?;
-                let hide = t.hide.intersection(&rparen.hide).with(&m.name);
-                let body = self.subst(&m, &args, &hide, &t);
-                self.push_expansion(body, &t);
+                let args = self.read_args(&m, &t)?;
+                let body = self.subst(&m, &args, &t);
+                self.push_expansion(&m, body, &t);
                 None
             }
         }
     }
 
-    fn push_expansion(&mut self, mut body: Vec<Token>, origin: &Token) {
+    fn push_expansion(&mut self, m: &Macro, mut body: Vec<Token>, origin: &Token) {
         for (i, tok) in body.iter_mut().enumerate() {
             tok.loc = origin.loc;
             tok.expanded = true;
@@ -502,13 +513,10 @@ impl Preprocessor {
             // Keep the spacing of the replaced macro name for the next token
             // (so `-E` output does not glue tokens together).
             if origin.space || origin.bol {
-                if let Some(next) = self.input.last_mut() {
-                    if !next.bol {
-                        next.space = true;
-                    }
-                }
+                self.space_before_next();
             }
         }
+        self.active.push((self.input.len(), m.name.clone()));
         self.push_tokens(body);
     }
 
@@ -542,9 +550,8 @@ impl Preprocessor {
         out
     }
 
-    /// Reads a macro invocation's arguments (after the `(`). Returns the raw
-    /// argument token lists and the closing parenthesis.
-    fn read_args(&mut self, m: &Macro, name: &Token) -> Option<(Vec<Vec<Token>>, Token)> {
+    /// Reads a macro invocation's arguments (after the `(`), unexpanded.
+    fn read_args(&mut self, m: &Macro, name: &Token) -> Option<Vec<Vec<Token>>> {
         let params = m.params.as_ref().unwrap();
         let mut args: Vec<Vec<Token>> = vec![Vec::new()];
         let mut depth = 0;
@@ -592,7 +599,7 @@ impl Preprocessor {
                         self.error(name.loc, format!("macro \"{}\" requires {} arguments, but {} given", m.name, params.len(), args.len()));
                         return None;
                     }
-                    return Some((args, t));
+                    return Some(args);
                 }
                 depth -= 1;
             } else if t.is_punct(Punct::Comma) && depth == 0 && !(m.variadic && args.len() == params.len()) {
@@ -611,6 +618,9 @@ impl Preprocessor {
     /// Fully macro-expands a token list in isolation (an argument).
     fn expand_list(&mut self, toks: &[Token]) -> Vec<Token> {
         let saved = std::mem::take(&mut self.input);
+        // The replacements this one is part of go on behind the list's end.
+        let outside = self.active.iter().map(|(_, name)| (0, name.clone())).collect();
+        let saved_active = std::mem::replace(&mut self.active, outside);
         let mut eof = Token::new(TokenKind::Eof, "", Loc::default());
         eof.bol = true;
         self.input.push(eof);
@@ -628,11 +638,24 @@ impl Preprocessor {
         }
         self.in_arg_expansion -= 1;
         self.input = saved;
+        self.active = saved_active;
         out
     }
 
     /// Substitutes arguments into a macro body and performs `#` and `##`.
-    fn subst(&mut self, m: &Macro, args: &[Vec<Token>], hide: &HideSet, origin: &Token) -> Vec<Token> {
+    fn subst(&mut self, m: &Macro, args: &[Vec<Token>], origin: &Token) -> Vec<Token> {
+        let mut expanded = HashMap::new();
+        let (list, space) = without_placemarkers(self.subst_items(m, &m.body, args, &mut expanded, origin));
+        if space && !list.is_empty() {
+            self.space_before_next();
+        }
+        list
+    }
+
+    /// The replacement of `body`, the whole body of `m` or the inside of a
+    /// `__VA_OPT__`. `expanded` holds the arguments
+    /// expanded so far.
+    fn subst_items(&mut self, m: &Macro, body: &[Token], args: &[Vec<Token>], expanded: &mut HashMap<usize, Vec<Token>>, origin: &Token) -> Vec<Item> {
         let params: &[Rc<str>] = m.params.as_deref().unwrap_or(&[]);
         let param_index = |t: &Token| -> Option<usize> {
             if t.kind != TokenKind::Ident {
@@ -643,125 +666,131 @@ impl Preprocessor {
             }
             params.iter().position(|p| **p == *t.text)
         };
-        let va_nonempty = |args: &[Vec<Token>]| -> bool { m.variadic && args.last().is_some_and(|a| !a.is_empty()) };
-        // Items: Some(token) or None = placemarker.
-        let mut items: Vec<Option<Token>> = Vec::new();
-        let body = &m.body;
-        let mut expanded_cache: HashMap<usize, Vec<Token>> = HashMap::new();
+        let is_paste = |t: Option<&Token>| t.is_some_and(|t| t.is_punct(Punct::HashHash));
+        let mut items: Vec<Item> = Vec::new();
         let mut i = 0;
         while i < body.len() {
             let t = &body[i];
-            // __VA_OPT__ ( content )
-            if m.variadic && t.is_ident("__VA_OPT__") && i + 1 < body.len() && body[i + 1].is_punct(Punct::LParen) {
-                let mut depth = 0;
-                let mut j = i + 1;
-                let mut inner = Vec::new();
-                loop {
-                    j += 1;
-                    if j >= body.len() {
-                        break;
-                    }
-                    if body[j].is_punct(Punct::LParen) {
-                        depth += 1;
-                    } else if body[j].is_punct(Punct::RParen) {
-                        if depth == 0 {
-                            break;
-                        }
-                        depth -= 1;
-                    }
-                    inner.push(body[j].clone());
-                }
-                if va_nonempty(args) {
-                    let sub = Macro { name: m.name.clone(), params: m.params.clone(), variadic: m.variadic, body: inner, builtin: None };
-                    let mut s = self.subst(&sub, args, &HideSet::default(), origin);
-                    if let Some(first) = s.first_mut() {
-                        first.space = t.space;
-                    }
-                    items.extend(s.into_iter().map(Some));
-                } else {
-                    items.push(None);
-                }
-                i = j + 1;
-                continue;
-            }
-            // # param
-            if t.is_punct(Punct::Hash) && m.params.is_some() {
-                if let Some(p) = body.get(i + 1).and_then(&param_index) {
+            // # param, # __VA_OPT__ ( content )
+            let stringized = t.is_punct(Punct::Hash) && m.params.is_some();
+            if stringized {
+                if let Some(p) = body.get(i + 1).and_then(param_index) {
                     let mut s = Token::new(TokenKind::Str, stringize(&args[p]), t.loc);
                     s.space = t.space;
-                    items.push(Some(s));
+                    items.push(Item::Token(s));
                     i += 2;
                     continue;
                 }
             }
-            let next_is_paste = body.get(i + 1).is_some_and(|n| n.is_punct(Punct::HashHash));
-            let prev_is_paste = i > 0 && body[i - 1].is_punct(Punct::HashHash);
+            // __VA_OPT__ ( content )
+            let at = i + stringized as usize;
+            if m.variadic && body.get(at).is_some_and(|t| t.is_ident("__VA_OPT__")) && body.get(at + 1).is_some_and(|t| t.is_punct(Punct::LParen)) {
+                let mut depth = 0;
+                let len = body[at + 1..].iter().position(|t| {
+                    depth += t.is_punct(Punct::LParen) as i32 - t.is_punct(Punct::RParen) as i32;
+                    depth == 0
+                });
+                let end = len.map_or(body.len(), |n| at + 1 + n);
+                let last = params.len() - 1;
+                if !expanded.contains_key(&last) {
+                    let list = self.expand_list(&args[last]);
+                    expanded.insert(last, list);
+                }
+                let mut inner = match expanded[&last].is_empty() {
+                    true => Vec::new(),
+                    false => self.subst_items(m, &body[at + 2..end], args, expanded, origin),
+                };
+                if stringized {
+                    let (text, _) = without_placemarkers(inner);
+                    let mut s = Token::new(TokenKind::Str, stringize(&text), t.loc);
+                    s.space = t.space;
+                    items.push(Item::Token(s));
+                } else {
+                    match inner.first_mut() {
+                        None => inner.push(Item::Placemarker { space: t.space }),
+                        Some(Item::Token(first)) => first.space = t.space,
+                        Some(Item::Placemarker { space }) => *space = t.space,
+                        Some(Item::Paste) => {}
+                    }
+                    items.extend(inner);
+                }
+                i = end + 1;
+                continue;
+            }
+            if i > 0 && is_paste(Some(t)) && i + 1 < body.len() {
+                items.push(Item::Paste);
+                i += 1;
+                continue;
+            }
             if let Some(p) = param_index(t) {
-                let arg = if next_is_paste || prev_is_paste {
+                let arg = if is_paste(body.get(i + 1)) || i > 0 && is_paste(body.get(i - 1)) {
                     args[p].clone()
                 } else {
-                    expanded_cache.entry(p).or_insert_with(|| self.expand_list(&args[p]));
-                    expanded_cache[&p].clone()
+                    if !expanded.contains_key(&p) {
+                        let list = self.expand_list(&args[p]);
+                        expanded.insert(p, list);
+                    }
+                    expanded[&p].clone()
                 };
                 if arg.is_empty() {
-                    items.push(None);
-                } else {
-                    for (k, mut a) in arg.into_iter().enumerate() {
-                        if k == 0 {
-                            a.space = t.space;
-                        }
-                        items.push(Some(a));
+                    items.push(Item::Placemarker { space: t.space });
+                }
+                for (k, mut a) in arg.into_iter().enumerate() {
+                    if k == 0 {
+                        a.space = t.space;
                     }
+                    items.push(Item::Token(a));
                 }
                 i += 1;
                 continue;
             }
-            items.push(Some(t.clone()));
+            items.push(Item::Token(t.clone()));
             i += 1;
         }
         // Pasting.
-        let mut out: Vec<Option<Token>> = Vec::new();
-        let mut k = 0;
-        while k < items.len() {
-            let is_paste = matches!(&items[k], Some(t) if t.is_punct(Punct::HashHash) && !t.expanded);
-            if is_paste && !out.is_empty() && k + 1 < items.len() {
-                let left = out.pop().unwrap();
-                let right = items[k + 1].clone();
-                let pasted = match (left, right) {
-                    (None, None) => None,
-                    (Some(l), None) => Some(l),
-                    (None, Some(r)) => Some(r),
-                    (Some(l), Some(r)) => {
-                        let text = format!("{}{}", l.text, r.text);
-                        let toks = lex::tokenize_fragment(&text, l.loc);
-                        if toks.len() != 1 {
-                            self.error(origin.loc, format!("pasting \"{}\" and \"{}\" does not give a valid preprocessing token", l.text, r.text));
-                            // Keep both tokens (what clang does after the error).
-                            out.push(Some(l));
-                            Some(r)
-                        } else {
-                            let mut p = toks.into_iter().next().unwrap();
-                            p.space = l.space;
-                            // A pasted token may form a macro name again, but
-                            // not the macro being expanded (hide set below).
-                            Some(p)
-                        }
-                    }
-                };
-                out.push(pasted);
-                k += 2;
+        let mut out: Vec<Item> = Vec::new();
+        let mut paste = false;
+        for item in items {
+            if let Item::Paste = item {
+                paste = true;
                 continue;
             }
-            out.push(items[k].clone());
-            k += 1;
+            if !std::mem::take(&mut paste) {
+                out.push(item);
+                continue;
+            }
+            let pasted = match (out.pop(), item) {
+                (Some(Item::Token(l)), Item::Token(r)) => {
+                    let text = format!("{}{}", l.text, r.text);
+                    let toks = lex::tokenize_fragment(&text, l.loc);
+                    if toks.len() != 1 {
+                        self.error(origin.loc, format!("pasting \"{}\" and \"{}\" does not give a valid preprocessing token", l.text, r.text));
+                        // Keep both tokens (what clang does after the error).
+                        out.push(Item::Token(l));
+                        Item::Token(r)
+                    } else {
+                        let mut p = toks.into_iter().next().unwrap();
+                        p.space = l.space;
+                        Item::Token(p)
+                    }
+                }
+                (Some(Item::Placemarker { space }), Item::Token(r)) => Item::Token(Token { space, ..r }),
+                (Some(l), _) => l,
+                (None, r) => r,
+            };
+            out.push(pasted);
         }
-        out.into_iter()
-            .flatten()
-            .map(|mut t| {
-                t.hide = t.hide.union(hide);
-                t
-            })
-            .collect()
+        out
+    }
+
+    /// The next token has a space before it: one that an expansion to
+    /// nothing leaves behind.
+    fn space_before_next(&mut self) {
+        if let Some(next) = self.input.last_mut() {
+            if !next.bol {
+                next.space = true;
+            }
+        }
     }
 
     // ----------------------------------------------------------------------
@@ -1489,6 +1518,34 @@ impl Preprocessor {
         }
         out
     }
+}
+
+/// An element of a replacement being built.
+enum Item {
+    Token(Token),
+    /// What an empty argument leaves for `##`.
+    Placemarker {
+        space: bool,
+    },
+    Paste,
+}
+
+/// The tokens of a finished replacement, and whether a space follows them.
+/// The space before a placemarker goes to the next token.
+fn without_placemarkers(items: Vec<Item>) -> (Vec<Token>, bool) {
+    let mut out = Vec::new();
+    let mut pending = false;
+    for item in items {
+        match item {
+            Item::Token(mut t) => {
+                t.space |= std::mem::take(&mut pending);
+                out.push(t);
+            }
+            Item::Placemarker { space } => pending |= space,
+            Item::Paste => {}
+        }
+    }
+    (out, pending)
 }
 
 fn same_definition(a: &Macro, b: &Macro) -> bool {
