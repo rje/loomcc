@@ -55,6 +55,12 @@ campaign reports a link failure for code too big for a bank as known
 `--stores` writes short functions that compute a value, store it and branch
 on it at once, over boundary values: the shape of F38, F40 and F41.
 
+## Effects
+
+`--effects` puts side effects inside the targets of assignments (`f(*p++ = s)`,
+bit-fields, unions, calls with variable arguments), where evaluating one twice
+shows (F51).
+
 ## Macros
 
 `pp.py` expands random macros with loomcc, gcc and clang and compares the

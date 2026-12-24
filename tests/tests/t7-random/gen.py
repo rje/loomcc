@@ -723,6 +723,106 @@ int main(void) {
     return "\n".join(o)
 
 
+EFFECTS_HEAD = """#include <stdarg.h>
+struct P { u8 x; i16 y; u16 z[2]; };
+union V { u16 w; u8 b[2]; struct { u16 lo : 5; i16 mid : 7; u16 hi : 4; } f; };
+struct P ps[8], pa, pb, *pp = ps;
+union V us[4];
+u16 arr[16] = {3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9, 3};
+u8 bytes[8];
+u16 g0, g1, at;
+i16 s0;
+static u16 next(void) { return (u16)(at++ & 7u); }
+static u16 load(struct P p) { return (u16)(p.x + (u16)p.y * 3u + p.z[0] * 5u + p.z[1]); }
+static struct P make(u16 a, u16 b) { struct P p; p.x = (u8)a; p.y = (i16)(b & 0x7fffu); p.z[0] = (u16)(a ^ b); p.z[1] = (u16)(a + b); return p; }
+#ifdef LOOMCC_T7_PRINT /* lli cannot run va_arg */
+static u16 many(u16 n, unsigned a, unsigned b, unsigned c, unsigned d, unsigned e) {
+  unsigned v[5]; u16 r = n, k; v[0] = a; v[1] = b; v[2] = c; v[3] = d; v[4] = e;
+  for (k = 0; k < n; k++) r = (u16)(r * 7u + v[k]);
+  return r;
+}
+#else
+static u16 many(u16 n, ...) { va_list ap; u16 r = n; va_start(ap, n); while (n--) r = (u16)(r * 7u + va_arg(ap, unsigned)); va_end(ap); return r; }
+#endif
+"""
+
+
+def effects_program(seed):
+    """Side effects inside lvalues: each target must be evaluated once (F51).
+    One statement never touches the same object twice unsequenced."""
+    r = random.Random(seed)
+
+    def leaf():
+        return r.choice(["g0", "g1", "(u16)s0", "arr[(g0 + 1u) & 15u]", str(r.choice([0, 1, 2, 255, 256, 32767, 65535])) + "u",
+                         "pa.z[g1 & 1u]", "(u16)pb.y", "bytes[g0 & 7u]", "us[1].f.lo", "(u16)us[2].f.mid"])
+
+    def ex(d=0):
+        if d > 1 or r.random() < 0.3:
+            return leaf()
+        op = r.choice(["+", "-", "*", "^", "&", "|", "<", "==", "&&", "||", "?"])
+        x, y = ex(d + 1), ex(d + 1)
+        if op == "?":
+            return f"({leaf()} ? {x} : {y})"
+        return f"((u16){x} {op} (u16){y})" if op != "*" else f"(1u * (u16){x} * (u16){y})"
+
+    def struct_value():
+        return r.choice(["pa", "pb", f"make({ex()}, {ex()})", "ps[(g1 + 2u) & 7u]", f"({leaf()} ? pa : pb)"])
+
+    def struct_target():  # the only use of `at`/`pp` in its statement
+        return r.choice(["ps[next()]", "*pp++", "*++pp", "ps[at++ & 7u]", "pa", "pb"])
+
+    def scalar_target():
+        return r.choice(["arr[next()]", "ps[next()].y", "ps[at++ & 7u].z[1]", "bytes[next()]", "pp++->x", "us[next() & 3u].f.mid",
+                         "us[at++ & 3u].f.hi", "us[next() & 3u].b[1]", "g0", "s0"])
+
+    def stmt():
+        q = r.randrange(9)
+        if q == 0:
+            return f"g1 ^= load({struct_target()} = {struct_value()});"
+        if q == 1:
+            return f"g0 = (u16)(({struct_target()} = {struct_value()}).z[1] + 1u);"
+        if q == 2:
+            return f"{{ struct P t = {struct_target()} = {struct_value()}; g1 = (u16)(g1 * 3u + load(t)); }}"
+        if q == 3:
+            return f"g1 = (u16)(g1 + ({scalar_target()} {r.choice(['=', '+=', '^=', '|=', '&=', '-='])} {ex()}));"
+        if q == 4:
+            return f"g1 = (u16)(g1 * 5u + (u16){r.choice(['++', '--'])}{scalar_target()});"
+        if q == 5:
+            return f"g1 = (u16)(g1 * 5u + (u16){scalar_target()}{r.choice(['++', '--'])});"
+        if q == 6:
+            n = r.randint(0, 5)
+            return f"g0 ^= many({', '.join([str(n)] + [f'(unsigned){ex()}' for _ in range(5)])});"
+        if q == 7:
+            return f"if (({scalar_target()} = {ex()}) != 0) {{ {stmt()} }} else {{ {stmt()} }}"
+        return f"for (k = 0; k < {r.randint(1, 4)}; k++) {{ {scalar_target()} = {ex()}; {'if (pp > ps + 5) pp = ps;'} }}"
+
+    o = ['#include "loomcc-test.h"', EFFECTS_HEAD, "static void f(void) {", "  u8 k;"]
+    for _ in range(r.randint(4, 10)):
+        o += ["  " + stmt(), "  if (pp > ps + 5) pp = ps;"]
+    o.append("""}
+#ifdef LOOMCC_T7_PRINT
+int printf(const char *, ...);
+#endif
+int main(void) {
+  u16 i, k, h = 0;
+  for (i = 0; i < 6; i++) {
+    f();
+    h = (u16)(h * 5u + g0 + g1 * 3u + (u16)s0 + at + (u16)(pp - ps));
+    for (k = 0; k < 16; k++) h = (u16)(h * 3u + arr[k]);
+    for (k = 0; k < 8; k++) h = (u16)(h * 3u + load(ps[k]) + bytes[k] + us[k & 3u].w);
+    h = (u16)(h + load(pa) * 7u + load(pb));
+  }
+#ifdef LOOMCC_T7_PRINT
+  printf("%u\\n", (unsigned)h);
+  return 0;
+#else
+  return h != EXPECTED;
+#endif
+}
+""")
+    return "\n".join(o)
+
+
 def main(argv):
     if len(argv) < 2:
         print(__doc__, file=sys.stderr)
@@ -731,6 +831,9 @@ def main(argv):
     stmts = int(argv[argv.index("--stmts") + 1]) if "--stmts" in argv else 12
     if "--stores" in argv:
         sys.stdout.write(stores_program(seed))
+        return 0
+    if "--effects" in argv:
+        sys.stdout.write(effects_program(seed))
         return 0
     g = Gen(seed, stmts, narrow="--narrow" in argv, shapes="--shapes" in argv, recursion="--recursion" in argv, loom="--loom" in argv, widen="--widen" in argv)
     g.small = "--small" in argv

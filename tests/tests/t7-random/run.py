@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Differential testing with generated programs (T7).
 
-    tests/t7-random/run.py --seeds 1-100 [--dir DIR] [--stmts N] [--narrow] [--shapes [--no-foreign] [--small]] [--recursion] [--loom] [--widen] [--stores] [--csmith] [runner options...]
+    tests/t7-random/run.py --seeds 1-100 [--dir DIR] [--stmts N] [--narrow] [--shapes [--no-foreign] [--small]] [--recursion] [--loom] [--widen] [--stores] [--effects] [--csmith] [runner options...]
 
 --csmith generates with Csmith (brew install csmith) instead of gen.py, using
 tests/t7-random/csmith/csmith.h (16-bit-int limits, Csmith's safe math, a
@@ -120,6 +120,9 @@ def main(argv):
     stores = "--stores" in args  # compute, store, test at once (gen.py)
     if stores:
         args.remove("--stores")
+    effects = "--effects" in args  # side effects inside lvalues (gen.py)
+    if effects:
+        args.remove("--effects")
     use_csmith = "--csmith" in args
     if use_csmith:
         args.remove("--csmith")
@@ -145,7 +148,7 @@ def main(argv):
                 print(f"seed {s}: a union with a pointer member (host16 cannot model it); skipped")
                 return
         else:
-            prog = subprocess.run([sys.executable, str(HERE / "gen.py"), str(s), "--stmts", stmts] + (["--narrow"] if narrow else []) + (["--shapes"] if shapes else []) + (["--small"] if small else []) + (["--recursion"] if recursion else []) + (["--loom"] if loom else []) + (["--widen"] if widen else []) + (["--stores"] if stores else []),
+            prog = subprocess.run([sys.executable, str(HERE / "gen.py"), str(s), "--stmts", stmts] + (["--narrow"] if narrow else []) + (["--shapes"] if shapes else []) + (["--small"] if small else []) + (["--recursion"] if recursion else []) + (["--loom"] if loom else []) + (["--widen"] if widen else []) + (["--stores"] if stores else []) + (["--effects"] if effects else []),
                                   capture_output=True, text=True, check=True).stdout
             # A bundle: the main file, then `//@@FILE <suffix>` parts (a second
             # module, hand assembly), written beside the test.
