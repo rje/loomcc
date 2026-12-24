@@ -221,7 +221,7 @@ fn real_main() -> Result<i32, String> {
     let mut unfetched_jobs = Vec::new();
     for (id, why) in not_fetched {
         let tier = tier_of(&id);
-        if tiers.as_ref().map_or(true, |ts| ts.iter().any(|t| tier.starts_with(t.as_str()))) && filter.as_ref().map_or(true, |f| id.contains(f.as_str())) {
+        if tiers.as_ref().is_none_or(|ts| ts.iter().any(|t| tier.starts_with(t.as_str()))) && filter.as_ref().is_none_or(|f| id.contains(f.as_str())) {
             unfetched_jobs.push(modes::Job::not_fetched(id, why));
         }
     }
@@ -296,7 +296,7 @@ fn real_main() -> Result<i32, String> {
         let _ = h.join();
     }
     let mut results = Arc::try_unwrap(results).map_err(|_| "threads")?.into_inner().unwrap();
-    results.sort_by(|a, b| (a.tier.clone(), a.id.clone(), a.mode.clone()).cmp(&(b.tier.clone(), b.id.clone(), b.mode.clone())));
+    results.sort_by_key(|a| (a.tier.clone(), a.id.clone(), a.mode.clone()));
     if let Some(j) = json {
         report::write_json(&j, &results).map_err(|e| format!("{}: {}", j.display(), e))?;
     }
@@ -367,7 +367,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let p = e.path();
         if p.is_dir() {
             walk(&p, out);
-        } else if p.extension().map_or(false, |x| x == "c") {
+        } else if p.extension().is_some_and(|x| x == "c") {
             out.push(p);
         }
     }

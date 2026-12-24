@@ -62,7 +62,7 @@ fn splice(text: &str) -> Spliced {
         i += 1;
     }
     // A file that does not end in a newline behaves as if it did.
-    if bytes.last().map_or(false, |&b| b != b'\n') {
+    if bytes.last().is_some_and(|&b| b != b'\n') {
         bytes.push(b'\n');
         lines.push(line);
         cols.push(col);
@@ -201,16 +201,12 @@ pub fn tokenize(text: &str, file: u32, diags: &mut Vec<Diag>) -> Vec<Token> {
                     break;
                 }
                 let d = b[j];
-                if (d == b'+' || d == b'-') && matches!(b[j - 1], b'e' | b'E' | b'p' | b'P') {
-                    j += 1;
-                } else if d.is_ascii_alphanumeric() || d == b'_' || d == b'.' {
-                    j += 1;
-                } else if d == b'\'' && j + 1 < n && b[j + 1].is_ascii_alphanumeric() {
-                    // C23 digit separator.
-                    j += 1;
-                } else {
+                let exponent_sign = (d == b'+' || d == b'-') && matches!(b[j - 1], b'e' | b'E' | b'p' | b'P');
+                let c23_separator = d == b'\'' && j + 1 < n && b[j + 1].is_ascii_alphanumeric();
+                if !(exponent_sign || c23_separator || d.is_ascii_alphanumeric() || d == b'_' || d == b'.') {
                     break;
                 }
+                j += 1;
             }
             i = j;
             kind = TokenKind::Number;
@@ -307,6 +303,30 @@ pub fn tokenize_fragment(text: &str, loc: Loc) -> Vec<Token> {
     toks
 }
 
+/// Checks the universal character names in an identifier (C17 6.4.3):
+/// `\u` takes four hex digits and `\U` eight; the value may not be a
+/// surrogate, beyond U+10FFFF, or below U+00A0 other than `$`, `@` and `` ` ``.
+fn bad_ucn(word: &[u8]) -> Option<String> {
+    let mut i = 0;
+    while i < word.len() {
+        if word[i] == b'\\' && i + 1 < word.len() && (word[i + 1] == b'u' || word[i + 1] == b'U') {
+            let n = if word[i + 1] == b'u' { 4 } else { 8 };
+            let digits = &word[i + 2..(i + 2 + n).min(word.len())];
+            if digits.len() < n || !digits.iter().all(|c| c.is_ascii_hexdigit()) {
+                return Some("incomplete universal character name".into());
+            }
+            let v = u32::from_str_radix(std::str::from_utf8(digits).unwrap(), 16).unwrap_or(u32::MAX);
+            if (0xD800..=0xDFFF).contains(&v) || v > 0x10FFFF || (v < 0xA0 && !matches!(v, 0x24 | 0x40 | 0x60)) {
+                return Some(format!("universal character name \\U{:08X} does not name a valid character here", v));
+            }
+            i += 2 + n;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,28 +362,4 @@ mod tests {
         assert!(t[0].bol && !t[1].bol && t[1].space && t[2].bol);
         assert_eq!((t[2].loc.line, t[2].loc.col), (2, 3));
     }
-}
-
-/// Checks the universal character names in an identifier (C17 6.4.3):
-/// `\u` takes four hex digits and `\U` eight; the value may not be a
-/// surrogate, beyond U+10FFFF, or below U+00A0 other than `$`, `@` and `` ` ``.
-fn bad_ucn(word: &[u8]) -> Option<String> {
-    let mut i = 0;
-    while i < word.len() {
-        if word[i] == b'\\' && i + 1 < word.len() && (word[i + 1] == b'u' || word[i + 1] == b'U') {
-            let n = if word[i + 1] == b'u' { 4 } else { 8 };
-            let digits = &word[i + 2..(i + 2 + n).min(word.len())];
-            if digits.len() < n || !digits.iter().all(|c| c.is_ascii_hexdigit()) {
-                return Some("incomplete universal character name".into());
-            }
-            let v = u32::from_str_radix(std::str::from_utf8(digits).unwrap(), 16).unwrap_or(u32::MAX);
-            if (0xD800..=0xDFFF).contains(&v) || v > 0x10FFFF || (v < 0xA0 && !matches!(v, 0x24 | 0x40 | 0x60)) {
-                return Some(format!("universal character name \\U{:08X} does not name a valid character here", v));
-            }
-            i += 2 + n;
-        } else {
-            i += 1;
-        }
-    }
-    None
 }

@@ -209,7 +209,7 @@ impl HideSet {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.as_ref().map_or(true, |n| n.is_empty())
+        self.0.as_ref().is_none_or(|n| n.is_empty())
     }
 
     pub fn with(&self, name: &Rc<str>) -> HideSet {

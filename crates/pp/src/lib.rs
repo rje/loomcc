@@ -397,7 +397,7 @@ impl Preprocessor {
                 self.directive(t);
                 continue;
             }
-            if self.files.last().map_or(false, |f| matches!(f.guard_state, GuardState::Start)) {
+            if self.files.last().is_some_and(|f| matches!(f.guard_state, GuardState::Start)) {
                 if let Some(f) = self.files.last_mut() {
                     f.guard_state = GuardState::NoGuard;
                 }
@@ -479,10 +479,7 @@ impl Preprocessor {
                 }
                 let lparen = self.next_raw();
                 let _ = lparen;
-                let (args, rparen) = match self.read_args(&m, &t) {
-                    Some(v) => v,
-                    None => return None,
-                };
+                let (args, rparen) = self.read_args(&m, &t)?;
                 let hide = t.hide.intersection(&rparen.hide).with(&m.name);
                 let body = self.subst(&m, &args, &hide, &t);
                 self.push_expansion(body, &t);
@@ -646,7 +643,7 @@ impl Preprocessor {
             }
             params.iter().position(|p| **p == *t.text)
         };
-        let va_nonempty = |args: &[Vec<Token>]| -> bool { m.variadic && args.last().map_or(false, |a| !a.is_empty()) };
+        let va_nonempty = |args: &[Vec<Token>]| -> bool { m.variadic && args.last().is_some_and(|a| !a.is_empty()) };
         // Items: Some(token) or None = placemarker.
         let mut items: Vec<Option<Token>> = Vec::new();
         let body = &m.body;
@@ -689,7 +686,7 @@ impl Preprocessor {
             }
             // # param
             if t.is_punct(Punct::Hash) && m.params.is_some() {
-                if let Some(p) = body.get(i + 1).and_then(|n| param_index(n)) {
+                if let Some(p) = body.get(i + 1).and_then(&param_index) {
                     let mut s = Token::new(TokenKind::Str, stringize(&args[p]), t.loc);
                     s.space = t.space;
                     items.push(Some(s));
@@ -697,16 +694,13 @@ impl Preprocessor {
                     continue;
                 }
             }
-            let next_is_paste = body.get(i + 1).map_or(false, |n| n.is_punct(Punct::HashHash));
+            let next_is_paste = body.get(i + 1).is_some_and(|n| n.is_punct(Punct::HashHash));
             let prev_is_paste = i > 0 && body[i - 1].is_punct(Punct::HashHash);
             if let Some(p) = param_index(t) {
                 let arg = if next_is_paste || prev_is_paste {
                     args[p].clone()
                 } else {
-                    if !expanded_cache.contains_key(&p) {
-                        let e = self.expand_list(&args[p]);
-                        expanded_cache.insert(p, e);
-                    }
+                    expanded_cache.entry(p).or_insert_with(|| self.expand_list(&args[p]));
                     expanded_cache[&p].clone()
                 };
                 if arg.is_empty() {
@@ -810,7 +804,7 @@ impl Preprocessor {
                     Some(t) if t.is_ident("defined") => self.error(t.loc, "\"defined\" cannot be used as a macro name"),
                     Some(t) if t.kind == TokenKind::Ident => {
                         // 6.10.8p2: predefined macro names may not be undefined.
-                        if self.macros.get(&*t.text).map_or(false, |m| m.builtin.is_some() || m.name.starts_with("__STDC")) {
+                        if self.macros.get(&*t.text).is_some_and(|m| m.builtin.is_some() || m.name.starts_with("__STDC")) {
                             self.diags.push(Diag::warning(t.loc, format!("undefining builtin macro \"{}\"", t.text)));
                         }
                         self.macros.remove(&*t.text);
@@ -869,8 +863,8 @@ impl Preprocessor {
                 } else {
                     let v = match &*name.text {
                         "elif" => self.eval_if(&line, &name),
-                        "elifdef" => line.first().map_or(false, |t| self.macros.contains_key(&*t.text)),
-                        _ => !line.first().map_or(false, |t| self.macros.contains_key(&*t.text)),
+                        "elifdef" => line.first().is_some_and(|t| self.macros.contains_key(&*t.text)),
+                        _ => !line.first().is_some_and(|t| self.macros.contains_key(&*t.text)),
                     };
                     if v {
                         self.conds.last_mut().unwrap().taken = true;
@@ -932,7 +926,7 @@ impl Preprocessor {
             }
             "pragma" => {
                 let line = self.read_line();
-                if line.first().map_or(false, |t| t.is_ident("once")) {
+                if line.first().is_some_and(|t| t.is_ident("once")) {
                     if let Some(f) = self.current_file() {
                         let p = self.sources.files[f.file as usize].path.clone();
                         self.pragma_once.insert(p);
@@ -1115,7 +1109,7 @@ impl Preprocessor {
         let mut i = 1;
         let mut params = None;
         let mut variadic = false;
-        if line.get(1).map_or(false, |t| t.is_punct(Punct::LParen) && !t.space) {
+        if line.get(1).is_some_and(|t| t.is_punct(Punct::LParen) && !t.space) {
             let mut ps: Vec<Rc<str>> = Vec::new();
             i = 2;
             loop {
@@ -1131,7 +1125,7 @@ impl Preprocessor {
                     ps.push("__VA_ARGS__".into());
                     variadic = true;
                     i += 1;
-                    if !line.get(i).map_or(false, |t| t.is_punct(Punct::RParen)) {
+                    if !line.get(i).is_some_and(|t| t.is_punct(Punct::RParen)) {
                         self.error(t.loc, "missing ')' after '...'");
                         return;
                     }
@@ -1152,11 +1146,11 @@ impl Preprocessor {
                 }
                 ps.push(t.text.clone());
                 i += 1;
-                if line.get(i).map_or(false, |t| t.is_punct(Punct::Ellipsis)) {
+                if line.get(i).is_some_and(|t| t.is_punct(Punct::Ellipsis)) {
                     // GNU named variadic parameter `args...`.
                     variadic = true;
                     i += 1;
-                    if !line.get(i).map_or(false, |t| t.is_punct(Punct::RParen)) {
+                    if !line.get(i).is_some_and(|t| t.is_punct(Punct::RParen)) {
                         self.error(t.loc, "missing ')' after '...'");
                         return;
                     }
@@ -1195,7 +1189,7 @@ impl Preprocessor {
                 return;
             }
             if params.is_some() && t.is_punct(Punct::Hash) {
-                let ok = body.get(k + 1).map_or(false, |n| {
+                let ok = body.get(k + 1).is_some_and(|n| {
                     n.kind == TokenKind::Ident
                         && (params.as_ref().unwrap().iter().any(|p| **p == *n.text) || (variadic && (n.is_ident("__VA_ARGS__") || n.is_ident("__VA_OPT__"))))
                 });
@@ -1211,7 +1205,7 @@ impl Preprocessor {
             let mut k = 0;
             while k < body.len() {
                 if body[k].is_ident("__VA_OPT__") {
-                    if !body.get(k + 1).map_or(false, |t| t.is_punct(Punct::LParen)) {
+                    if !body.get(k + 1).is_some_and(|t| t.is_punct(Punct::LParen)) {
                         self.error(body[k].loc, "__VA_OPT__ must be followed by '('");
                         return;
                     }
@@ -1248,7 +1242,7 @@ impl Preprocessor {
         for t in &mut body {
             t.bol = false;
         }
-        if body.first().map_or(false, |t| t.is_punct(Punct::HashHash)) || body.last().map_or(false, |t| t.is_punct(Punct::HashHash)) {
+        if body.first().is_some_and(|t| t.is_punct(Punct::HashHash)) || body.last().is_some_and(|t| t.is_punct(Punct::HashHash)) {
             self.error(name.loc, "'##' cannot appear at either end of a macro expansion");
             return;
         }
@@ -1279,7 +1273,7 @@ impl Preprocessor {
         if !(line[0].kind == TokenKind::Str && line.len() == 1) {
             // Computed include: expand the line.
             let expanded = self.expand_list(&line);
-            if expanded.first().map_or(false, |t| t.is_punct(Punct::Lt)) {
+            if expanded.first().is_some_and(|t| t.is_punct(Punct::Lt)) {
                 let mut s = String::from("<");
                 for t in &expanded[1..] {
                     if t.is_punct(Punct::Gt) {
@@ -1420,15 +1414,15 @@ impl Preprocessor {
         while i < line.len() {
             let t = &line[i];
             if t.is_ident("defined") {
-                if line.get(i + 1).map_or(false, |n| n.kind == TokenKind::Ident) {
+                if line.get(i + 1).is_some_and(|n| n.kind == TokenKind::Ident) {
                     let v = self.macros.contains_key(&*line[i + 1].text);
                     out.push(one(t, v));
                     i += 2;
                     continue;
                 }
-                if line.get(i + 1).map_or(false, |n| n.is_punct(Punct::LParen))
-                    && line.get(i + 2).map_or(false, |n| n.kind == TokenKind::Ident)
-                    && line.get(i + 3).map_or(false, |n| n.is_punct(Punct::RParen))
+                if line.get(i + 1).is_some_and(|n| n.is_punct(Punct::LParen))
+                    && line.get(i + 2).is_some_and(|n| n.kind == TokenKind::Ident)
+                    && line.get(i + 3).is_some_and(|n| n.is_punct(Punct::RParen))
                 {
                     let v = self.macros.contains_key(&*line[i + 2].text);
                     out.push(one(t, v));
@@ -1439,7 +1433,7 @@ impl Preprocessor {
                 i += 1;
                 continue;
             }
-            if (t.is_ident("__has_include") || t.is_ident("__has_include_next")) && line.get(i + 1).map_or(false, |n| n.is_punct(Punct::LParen)) {
+            if (t.is_ident("__has_include") || t.is_ident("__has_include_next")) && line.get(i + 1).is_some_and(|n| n.is_punct(Punct::LParen)) {
                 // Collect up to the matching ')'.
                 let mut j = i + 2;
                 let mut spelled = String::new();
@@ -1471,7 +1465,7 @@ impl Preprocessor {
                 || t.is_ident("__has_extension")
                 || t.is_ident("__has_c_attribute")
                 || t.is_ident("__has_declspec_attribute"))
-                && line.get(i + 1).map_or(false, |n| n.is_punct(Punct::LParen))
+                && line.get(i + 1).is_some_and(|n| n.is_punct(Punct::LParen))
             {
                 let mut j = i + 2;
                 let mut depth = 0;

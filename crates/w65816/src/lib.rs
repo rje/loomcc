@@ -63,7 +63,7 @@ pub struct ModuleInfo {
 impl ModuleInfo {
     /// The function has a frame on the hardware stack (D points at it).
     pub fn is_dyn(&self, f: &str) -> bool {
-        self.funcs.get(f).map_or(false, |i| i.dyn_frame.is_some())
+        self.funcs.get(f).is_some_and(|i| i.dyn_frame.is_some())
     }
 }
 
@@ -317,13 +317,13 @@ fn split_function(lines: Vec<Line>, fresh: &mut u32) -> Result<Vec<Vec<Line>>, S
     for (ci, c) in chunks.iter().enumerate() {
         for l in c {
             match l {
-                Line::Inst { mode: Mode::Label(t), .. } if home.get(t).map_or(false, |&h| h != ci) => {
+                Line::Inst { mode: Mode::Label(t), .. } if home.get(t).is_some_and(|&h| h != ci) => {
                     crossed.insert(t.clone());
                 }
                 Line::Data(text, _) if text.trim_start().starts_with(".dw") => {
                     for e in text.trim_start()[3..].split(',') {
                         let e = e.trim();
-                        if home.get(e).map_or(false, |&h| h != ci) {
+                        if home.get(e).is_some_and(|&h| h != ci) {
                             crossed.insert(e.to_string());
                         }
                     }
@@ -344,7 +344,7 @@ fn split_function(lines: Vec<Line>, fresh: &mut u32) -> Result<Vec<Vec<Line>>, S
         let mut trampolines: Vec<Line> = Vec::new();
         for l in c {
             match &l {
-                Line::Inst { mnem, mode: Mode::Label(t), .. } if home.get(t).map_or(false, |&h| h != ci) => {
+                Line::Inst { mnem, mode: Mode::Label(t), .. } if home.get(t).is_some_and(|&h| h != ci) => {
                     if asm::is_cond_branch(mnem) {
                         *fresh += 1;
                         let skip = format!("__ls{}", fresh);
@@ -362,7 +362,7 @@ fn split_function(lines: Vec<Line>, fresh: &mut u32) -> Result<Vec<Vec<Line>>, S
                     let fixed: Vec<String> = entries
                         .into_iter()
                         .map(|e| {
-                            if home.get(&e).map_or(false, |&h| h != ci) {
+                            if home.get(&e).is_some_and(|&h| h != ci) {
                                 *fresh += 1;
                                 let tr = format!("__lt{}", fresh);
                                 trampolines.push(Line::Label(tr.clone()));
@@ -384,7 +384,7 @@ fn split_function(lines: Vec<Line>, fresh: &mut u32) -> Result<Vec<Vec<Line>>, S
             }
         }
         // Falling through into the next piece.
-        if ci + 1 < n && !o.iter().rev().find(|l| matches!(l, Line::Inst { .. } | Line::Data(..))).map_or(false, is_transfer) {
+        if ci + 1 < n && !o.iter().rev().find(|l| matches!(l, Line::Inst { .. } | Line::Data(..))).is_some_and(is_transfer) {
             match firsts[ci + 1].clone() {
                 Some(lbl) => o.push(Line::inst("jml", Mode::Long(asm::Expr::Sym(target(&lbl), 0)))),
                 None => return Err("internal: a split piece does not start with a label".into()),
@@ -785,8 +785,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
     // The compiled stack: frames placed by call-graph depth (dynamic
     // frames live on the hardware stack instead).
     let static_sizes: Vec<u32> = (0..m.funcs.len()).map(|v| if is_dyn[v] { 0 } else { allocs[v].frame_size }).collect();
-    let (frame_base, cstack_bytes, fe) = place_frames(m, &static_sizes, &callbacks);
-    errors.extend(fe);
+    let (frame_base, cstack_bytes) = place_frames(m, &static_sizes, &callbacks);
 
     let externs = m.extern_funcs.iter().map(|(n, p, _, _)| (n.clone(), p.clone())).collect();
     let mut scc_of = HashMap::new();
@@ -1022,7 +1021,7 @@ fn resolve_frames(l: &Line, bases: &HashMap<String, u32>, cstack: &str) -> Line 
 /// function's frame starts after every caller's frame ends (longest path in
 /// the call graph). Calls to code outside the module may come back into any
 /// function with an ABI entry.
-fn place_frames(m: &Module, sizes: &[u32], callbacks: &HashSet<String>) -> (HashMap<String, u32>, u32, Vec<String>) {
+fn place_frames(m: &Module, sizes: &[u32], callbacks: &HashSet<String>) -> (HashMap<String, u32>, u32) {
     let n = m.funcs.len();
     let index: HashMap<&str, usize> = m.funcs.iter().enumerate().map(|(i, f)| (f.name.as_str(), i)).collect();
     let mut succ: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
@@ -1058,7 +1057,6 @@ fn place_frames(m: &Module, sizes: &[u32], callbacks: &HashSet<String>) -> (Hash
         }
     }
     // Recursion check (Tarjan-free: DFS colouring).
-    let mut errors = Vec::new();
     let mut state = vec![0u8; n];
     fn dfs(v: usize, succ: &[BTreeSet<usize>], state: &mut [u8], cyc: &mut Vec<usize>) {
         state[v] = 1;
@@ -1131,7 +1129,7 @@ fn place_frames(m: &Module, sizes: &[u32], callbacks: &HashSet<String>) -> (Hash
     }
     let total = (0..n).map(|v| base[v] + sizes[v]).max().unwrap_or(0);
     let map = m.funcs.iter().enumerate().map(|(i, f)| (f.name.clone(), base[i])).collect();
-    (map, total, errors)
+    (map, total)
 }
 
 /// The symbols a function accesses as volatile (`frame` stands for all of its

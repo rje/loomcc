@@ -57,7 +57,7 @@ pub fn inst_uses_reg_ext(f: &Func, inst: &Inst, r: IdxReg, v: VReg, slot_x: bool
                     // Staging a pointer that is not in direct page keeps a
                     // forwarded index in X; a wide load through a pointer
                     // may use X to avoid overwriting its own pointer.
-                    IdxReg::X => width2 || a.index.map_or(false, |(i, _)| i != v),
+                    IdxReg::X => width2 || a.index.is_some_and(|(i, _)| i != v),
                 }
             }
             Base::Slot(_) if slot_x => r == IdxReg::X,
@@ -82,7 +82,7 @@ pub fn inst_uses_reg_ext(f: &Func, inst: &Inst, r: IdxReg, v: VReg, slot_x: bool
                 BinOp::Shl | BinOp::ShrS | BinOp::ShrU => b.imm().is_none() && r == IdxReg::Y,
                 BinOp::Mul => a.imm().is_none() && b.imm().is_none() && r == IdxReg::X || t == IrTy::I32,
                 BinOp::DivU | BinOp::RemU | BinOp::DivS | BinOp::RemS => {
-                    let pow2 = b.imm().map_or(false, |k| {
+                    let pow2 = b.imm().is_some_and(|k| {
                         let k = k & 0xffff;
                         k != 0 && k & (k - 1) == 0
                     });
@@ -98,7 +98,7 @@ pub fn inst_uses_reg_ext(f: &Func, inst: &Inst, r: IdxReg, v: VReg, slot_x: bool
 pub fn term_uses_reg(f: &Func, t: &Term, r: IdxReg) -> bool {
     match t {
         Term::Switch { .. } => r == IdxReg::X,
-        Term::Ret(Some(_)) => r == IdxReg::X && f.ret.map_or(false, |t| matches!(t, IrTy::I32 | IrTy::Ptr)),
+        Term::Ret(Some(_)) => r == IdxReg::X && f.ret.is_some_and(|t| matches!(t, IrTy::I32 | IrTy::Ptr)),
         _ => false,
     }
 }
@@ -147,8 +147,8 @@ fn accepts_a(f: &Func, inst: &Inst, v: VReg) -> bool {
         Inst::Un { dst, a, .. } => is(a) && narrow(f.ty(*dst)),
         Inst::Cmp { ty, .. } => narrow(*ty),
         Inst::Conv { src, .. } => is(src),
-        Inst::Store { src, addr, .. } => is(src) || addr.index.map_or(false, |(r, _)| r == v),
-        Inst::Load { addr, .. } | Inst::Lea { addr, .. } => addr.index.map_or(false, |(r, _)| r == v) && addr.base != Base::Reg(v),
+        Inst::Store { src, addr, .. } => is(src) || addr.index.is_some_and(|(r, _)| r == v),
+        Inst::Load { addr, .. } | Inst::Lea { addr, .. } => addr.index.is_some_and(|(r, _)| r == v) && addr.base != Base::Reg(v),
         _ => false,
     }
 }

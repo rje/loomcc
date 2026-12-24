@@ -36,7 +36,7 @@ pub fn lower_units_prefixed(units: &[hir::Unit], prefix: &str) -> (Module, Vec<(
                 } else if globals[i].init.is_some() && g.init.is_some() && g.exported {
                     // Two definitions: tentative definitions merge (keep the
                     // non-zero one).
-                    let nonzero = |x: &Global| x.init.as_ref().map_or(false, |(b, r)| b.iter().any(|&v| v != 0) || !r.is_empty());
+                    let nonzero = |x: &Global| x.init.as_ref().is_some_and(|(b, r)| b.iter().any(|&v| v != 0) || !r.is_empty());
                     if nonzero(&g) && !nonzero(&globals[i]) {
                         globals[i] = g;
                     }
@@ -116,7 +116,7 @@ fn lower_unit(u: &hir::Unit, ui: usize, m: &mut Module, diags: &mut Vec<Diag>) {
             }
             continue;
         }
-        let size = types.size(g.ty).max(if types.is_complete(g.ty) { 0 } else { 0 }) as u32;
+        let size = types.size(g.ty) as u32;
         let section = match g.section {
             hir::Section::Bss => Section::Bss,
             hir::Section::Data => Section::Data,
@@ -339,16 +339,8 @@ impl<'a> Lowerer<'a> {
         }
         let body = &self.hf.body;
         self.stmt(body);
-        // Falling off the end: return (main returns 0).
-        let ret = if self.f.ret.is_some() {
-            if self.f.name == "main" {
-                Some(Operand::Imm(0))
-            } else {
-                Some(Operand::Imm(0))
-            }
-        } else {
-            None
-        };
+        // Falling off the end: return 0 (main's value; any will do elsewhere).
+        let ret = self.f.ret.map(|_| Operand::Imm(0));
         self.terminate(Term::Ret(ret));
         // Unresolved gotos are sema errors; nothing to do here.
     }
@@ -1351,7 +1343,7 @@ impl<'a> Lowerer<'a> {
                 Base::Global(g) => return Operand::Global(g.clone(), a.offset),
                 Base::Slot(s) => return Operand::Slot(*s, a.offset),
                 Base::Reg(r) if a.offset == 0 => return Operand::Reg(*r),
-                Base::Abs(x) => return Operand::Imm(((*x as i64 & 0xff0000) | ((*x as i64 + a.offset) & 0xffff)) as i64),
+                Base::Abs(x) => return Operand::Imm((*x as i64 & 0xff0000) | ((*x as i64 + a.offset) & 0xffff)),
                 _ => {}
             }
         }

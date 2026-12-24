@@ -131,42 +131,23 @@ impl Printer {
         self.quals(&s.quals);
         match &s.ty {
             TypeSpec::Keywords(k) => {
-                let mut words = Vec::new();
-                for _ in 0..k.signed {
-                    words.push("signed");
-                }
-                for _ in 0..k.unsigned {
-                    words.push("unsigned");
-                }
-                for _ in 0..k.short {
-                    words.push("short");
-                }
-                for _ in 0..k.long {
-                    words.push("long");
-                }
-                for _ in 0..k.void {
-                    words.push("void");
-                }
-                for _ in 0..k.char {
-                    words.push("char");
-                }
-                for _ in 0..k.int {
-                    words.push("int");
-                }
-                for _ in 0..k.float {
-                    words.push("float");
-                }
-                for _ in 0..k.double {
-                    words.push("double");
-                }
-                for _ in 0..k.bool_ {
-                    words.push("_Bool");
-                }
-                for _ in 0..k.complex {
-                    words.push("_Complex");
-                }
-                for _ in 0..k.int128 {
-                    words.push("__int128");
+                let mut words: Vec<&str> = Vec::new();
+                let counts = [
+                    (k.signed, "signed"),
+                    (k.unsigned, "unsigned"),
+                    (k.short, "short"),
+                    (k.long, "long"),
+                    (k.void, "void"),
+                    (k.char, "char"),
+                    (k.int, "int"),
+                    (k.float, "float"),
+                    (k.double, "double"),
+                    (k.bool_, "_Bool"),
+                    (k.complex, "_Complex"),
+                    (k.int128, "__int128"),
+                ];
+                for (n, word) in counts {
+                    words.extend((0..n).map(|_| word));
                 }
                 if words.is_empty() {
                     words.push("int");

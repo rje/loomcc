@@ -3,7 +3,11 @@ name = "loomcc-sema"
 version = "0.1.0"
 license = "MIT"
 edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 loomcc-pp = { path = "../pp" }
 loomcc-parse = { path = "../parse" }
+
+[lints]
+workspace = true

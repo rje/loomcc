@@ -172,7 +172,7 @@ pub fn widen_and_scale(f: &mut Func, recursive: bool) -> bool {
     changed
 }
 
-/// 2. One shifted copy per (index register, scale) used at least twice.
+/// (2) One shifted copy per (index register, scale) used at least twice.
 /// Run after copy propagation, so the per-use copies of the widened value
 /// have become the value itself.
 pub fn scale_once(f: &mut Func) -> bool {
@@ -228,7 +228,7 @@ pub fn scale_once(f: &mut Func) -> bool {
     true
 }
 
-/// 3. `cmp i16 (zext a), (zext b)` compares the bytes themselves: `cmp i8
+/// (3) `cmp i16 (zext a), (zext b)` compares the bytes themselves: `cmp i8
 /// a, b` lets the code generator choose between a 16-bit compare of
 /// known-clean values and an 8-bit one, instead of masking both sides.
 /// Only widenings used by nothing else are dropped this way. Sign
@@ -277,7 +277,7 @@ pub fn narrow_compares(f: &mut Func) -> bool {
             return f.blocks[from.0].insts[from.1 + 1..to.1].iter().all(|i| i.def() != Some(s));
         }
         let dominates_to = idom[to.0].is_some() && from.0 != to.0 && crate::copy::dominates(&idom, from.0, to.0);
-        dominates_to && defs.get(&s).map_or(false, |&d| def_dominates(&idom, d, from))
+        dominates_to && defs.get(&s).is_some_and(|&d| def_dominates(&idom, d, from))
     };
     let narrow = |cc: Cond, a: &Operand, b: &Operand, at: (usize, usize)| -> Option<(Cond, Operand, Operand)> {
         let side = |o: &Operand| match o {

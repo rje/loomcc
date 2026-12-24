@@ -146,13 +146,13 @@ impl Checker {
                             hir::BinOp::Or => p | q,
                             hir::BinOp::Xor => p ^ q,
                             hir::BinOp::Shl => {
-                                if q < 0 || q >= 64 {
+                                if !(0..64).contains(&q) {
                                     return None;
                                 }
                                 p.wrapping_shl(q as u32)
                             }
                             hir::BinOp::Shr => {
-                                if q < 0 || q >= 64 {
+                                if !(0..64).contains(&q) {
                                     return None;
                                 }
                                 if signed {
@@ -541,7 +541,7 @@ impl Checker {
                                 continue;
                             }
                         };
-                        if n.map_or(false, |n| hi >= n) {
+                        if n.is_some_and(|n| hi >= n) {
                             self.error(items[*idx].init_loc(), "array designator index exceeds array bounds");
                             *idx += 1;
                             continue;
@@ -553,7 +553,7 @@ impl Checker {
                         pos = hi + 1;
                         continue;
                     }
-                    if n.map_or(false, |n| pos >= n) {
+                    if n.is_some_and(|n| pos >= n) {
                         return;
                     }
                     self.sub_init(elem, items, idx, offset + pos * esize, out);

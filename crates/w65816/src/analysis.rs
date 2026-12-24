@@ -174,8 +174,8 @@ pub fn loop_weight(f: &Func) -> Vec<u32> {
             let s = s.0 as usize;
             if s <= bi {
                 // Back edge: blocks s..=bi form (roughly) a loop body.
-                for k in s..=bi {
-                    w[k] = w[k].saturating_mul(8).min(1 << 20);
+                for k in &mut w[s..=bi] {
+                    *k = k.saturating_mul(8).min(1 << 20);
                 }
             }
         }

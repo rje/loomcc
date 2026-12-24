@@ -248,7 +248,7 @@ impl<'m> Machine<'m> {
         };
         let mut off = a.offset;
         if let Some((r, s)) = a.index {
-            off += (regs[r.0 as usize] as i64) * s as i64;
+            off += regs[r.0 as usize] * s as i64;
         }
         add_addr(base, off)
     }
@@ -347,8 +347,8 @@ impl<'m> Machine<'m> {
                     let t = f.ty(*d);
                     regs[d.0 as usize] = t.zext(r);
                 }
-                if self.exit_requested.is_some() {
-                    return Err(Trap::Exit(self.exit_requested.unwrap()));
+                if let Some(code) = self.exit_requested {
+                    return Err(Trap::Exit(code));
                 }
             }
             Inst::Memcpy { dst, src, size } => {
@@ -651,7 +651,7 @@ fn format_printf(m: &Machine, fmt: &str, args: &[i64]) -> String {
             } else if left {
                 format!("{:<w$}", s, w = w)
             } else if zero {
-                let (sign, digits) = if s.starts_with('-') { ("-", &s[1..]) } else { ("", &s[..]) };
+                let (sign, digits) = s.strip_prefix('-').map_or(("", &s[..]), |d| ("-", d));
                 format!("{}{}{}", sign, "0".repeat(w - s.len()), digits)
             } else {
                 format!("{:>w$}", s, w = w)

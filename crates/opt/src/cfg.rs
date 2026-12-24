@@ -60,10 +60,8 @@ fn thread_jumps(f: &mut Func) -> bool {
         let succs: Vec<BlockId> = f.blocks[i].term.succs();
         let targets: Vec<BlockId> = succs.iter().map(|&s| final_target(f, s)).collect();
         if succs != targets {
-            let mut k = 0;
-            for s in f.blocks[i].term.succs_mut() {
-                *s = targets[k];
-                k += 1;
+            for (s, &t) in f.blocks[i].term.succs_mut().into_iter().zip(&targets) {
+                *s = t;
             }
             changed = true;
         }

@@ -12,3 +12,6 @@ path = "src/main.rs"
 [dependencies]
 regex = "1"
 loomcc-emu = { path = "../../crates/emu" }
+
+[lints]
+workspace = true

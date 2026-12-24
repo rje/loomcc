@@ -73,16 +73,12 @@ pub fn tokenize(text: &str) -> Vec<String> {
             i += 1;
             while i < b.len() {
                 let d = b[i];
-                if matches!(d, b'+' | b'-') && matches!(b[i - 1], b'e' | b'E' | b'p' | b'P') {
-                    i += 1;
-                } else if is_ident_cont(d) || d == b'.' {
-                    i += 1;
-                } else if d == b'\'' && i + 1 < b.len() && is_ident_cont(b[i + 1]) {
-                    // C23 digit separator
-                    i += 1;
-                } else {
+                let exponent_sign = matches!(d, b'+' | b'-') && matches!(b[i - 1], b'e' | b'E' | b'p' | b'P');
+                let c23_separator = d == b'\'' && i + 1 < b.len() && is_ident_cont(b[i + 1]);
+                if !(exponent_sign || c23_separator || is_ident_cont(d) || d == b'.') {
                     break;
                 }
+                i += 1;
             }
             out.push(text[start..i].to_string());
             continue;

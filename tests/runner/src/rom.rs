@@ -333,7 +333,7 @@ pub fn link_and_run(tools: &Tools, dir: &Path, units: &[PathBuf], max_frames: u3
         if !o.ok() {
             // An assembler error in a compiled unit is the compiler's fault.
             let msg = format!("wla-65816 rejected {}: {}", u.file_name().unwrap().to_string_lossy(), first_lines(&o.stderr, 5));
-            let ours = u.file_name().map_or(false, |n| n.to_string_lossy().starts_with("loomcc_"));
+            let ours = u.file_name().is_some_and(|n| n.to_string_lossy().starts_with("loomcc_"));
             return if ours { RomOutcome::Broken(msg) } else { RomOutcome::Fail(msg) };
         }
         objs.push(obj);

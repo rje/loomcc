@@ -77,12 +77,12 @@ pub fn nonneg(f: &Func) -> Vec<bool> {
                     Inst::Cmp { .. } => true,
                     Inst::Bin { op, dst, a, b } => match op {
                         BinOp::And => op_nn(a, &nn) || op_nn(b, &nn),
-                        BinOp::ShrU => b.imm().map_or(false, |k| k & 0xffff >= 1),
+                        BinOp::ShrU => b.imm().is_some_and(|k| k & 0xffff >= 1),
                         BinOp::RemU | BinOp::RemS => op_nn(b, &nn) && op_nn(a, &nn),
-                        BinOp::DivU => b.imm().map_or(false, |k| k & 0xffff >= 2) || op_nn(a, &nn),
+                        BinOp::DivU => b.imm().is_some_and(|k| k & 0xffff >= 2) || op_nn(a, &nn),
                         BinOp::DivS | BinOp::ShrS => op_nn(a, &nn) && op_nn(b, &nn),
                         // A byte shifted by at most 7 (a scaled index) stays under 0x8000.
-                        BinOp::Shl if matches!(a, Operand::Reg(r) if sm[r.0 as usize]) && b.imm().map_or(false, |k| (0..8).contains(&k)) => true,
+                        BinOp::Shl if matches!(a, Operand::Reg(r) if sm[r.0 as usize]) && b.imm().is_some_and(|k| (0..8).contains(&k)) => true,
                         BinOp::Add | BinOp::Mul | BinOp::Shl | BinOp::Or => f.is_signed(*dst) && op_nn(a, &nn) && op_nn(b, &nn),
                         _ => false,
                     },
@@ -121,13 +121,13 @@ pub fn refold_signed_indexes(f: &mut Func) {
             // shared pointer; refold those only when used once.
             let uses =
                 f.blocks.iter().flat_map(|b| b.insts.iter().map(|i| i.uses()).chain(std::iter::once(b.term.uses()))).flatten().filter(|u| *u == q).count();
-            if a.index.map_or(false, |(_, s)| s != 1) && uses > 1 {
+            if a.index.is_some_and(|(_, s)| s != 1) && uses > 1 {
                 continue;
             }
             let regs = a.regs();
             for j in k + 1..n {
                 let inst = &mut f.blocks[bi].insts[j];
-                let mut fix = |ad: &mut Addr| {
+                let fix = |ad: &mut Addr| {
                     if ad.base == Base::Reg(q) && ad.index.is_none() {
                         let mut na = a.clone();
                         na.offset += ad.offset;
@@ -175,7 +175,7 @@ pub fn nonneg_wrapping(f: &Func) -> Vec<bool> {
                     Inst::Conv { kind: ConvKind::Zext, from: IrTy::I8, .. } => true,
                     Inst::Cmp { .. } => true,
                     Inst::Bin { op: BinOp::And, a, b, .. } => op_nn(a, &nn) || op_nn(b, &nn),
-                    Inst::Bin { op: BinOp::ShrU, b, .. } => b.imm().map_or(false, |k| k & 0xffff >= 1),
+                    Inst::Bin { op: BinOp::ShrU, b, .. } => b.imm().is_some_and(|k| k & 0xffff >= 1),
                     Inst::Bin { op: BinOp::Or | BinOp::Xor, a, b, .. } => op_nn(a, &nn) && op_nn(b, &nn),
                     _ => false,
                 };

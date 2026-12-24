@@ -348,6 +348,7 @@ impl Ppu {
         };
         let (cgw, cga) = (self.regs[0x30], self.regs[0x31]);
         let bright = (self.regs[0] & 15) as u16;
+        #[allow(clippy::needless_range_loop)] // x is a screen position
         for x in 0..WIDTH {
             let region = |sel: u8| match sel & 3 {
                 0 => false,
@@ -506,8 +507,8 @@ impl Ppu {
         let y0 = line as i32 - (line as i32 - 1) % mosaic;
         let y = if sel & 2 != 0 { 255 - y0 } else { y0 };
         let (ho, vo) = (clip(self.m7h as i32 - cx), clip(self.m7v as i32 - cy));
-        let ox = (a * ho & !63) + (b * vo & !63) + (b * y & !63) + (cx << 8);
-        let oy = (c * ho & !63) + (d * vo & !63) + (d * y & !63) + (cy << 8);
+        let ox = ((a * ho) & !63) + ((b * vo) & !63) + ((b * y) & !63) + (cx << 8);
+        let oy = ((c * ho) & !63) + ((d * vo) & !63) + ((d * y) & !63) + (cy << 8);
         for x0 in 0..WIDTH as i32 {
             let xm = x0 - x0 % mosaic;
             let x = if sel & 1 != 0 { 255 - xm } else { xm };

@@ -136,7 +136,7 @@ impl Checker {
 
     pub(crate) fn is_null_constant(&self, e: &hir::Expr) -> bool {
         let e = match &e.kind {
-            ExprKind::Cast(inner) if self.types.pointee(e.ty).map_or(false, |p| self.types.is_void(p)) => inner,
+            ExprKind::Cast(inner) if self.types.pointee(e.ty).is_some_and(|p| self.types.is_void(p)) => inner,
             _ => e,
         };
         self.types.is_integer(e.ty) && self.eval_int(e) == Some(0)
@@ -597,7 +597,7 @@ impl Checker {
                     bytes.push((v >> (8 * i)) as u8);
                 }
             }
-            bytes.extend(std::iter::repeat(0).take(width));
+            bytes.extend(std::iter::repeat_n(0, width));
         }
         let n = bytes.len() as u64 / width as u64;
         let ty = self.types.array(elem, Some(n));
@@ -755,7 +755,7 @@ impl Checker {
             UnaryOp::Deref => {
                 let x = self.expr(a);
                 let x = self.rvalue(x);
-                if self.types.pointee(x.ty).map_or(false, |t| self.types.is_func(t)) {
+                if self.types.pointee(x.ty).is_some_and(|t| self.types.is_func(t)) {
                     // *fp is the function designator; calls accept both.
                     let t = self.types.pointee(x.ty).unwrap();
                     return mk(ExprKind::Deref(Box::new(x)), t, loc);
@@ -1254,7 +1254,7 @@ impl Checker {
 }
 
 fn has_const_member(types: &Types, r: &Record) -> bool {
-    r.fields.iter().any(|f| types.is_const(f.ty) || types.record(f.ty).map_or(false, |r2| has_const_member(types, r2)))
+    r.fields.iter().any(|f| types.is_const(f.ty) || types.record(f.ty).is_some_and(|r2| has_const_member(types, r2)))
 }
 
 pub(crate) fn mask(bits: u32) -> u64 {

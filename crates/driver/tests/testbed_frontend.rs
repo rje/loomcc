@@ -212,7 +212,7 @@ fn struct_layout_matches_816_tcc() {
                 labels.push(format!("{} {}.{}", kw, tag, name));
             }
         }
-        let key = format!("{}", labels.join(","));
+        let key = labels.join(",").to_string();
         if exprs.is_empty() || !checked.insert(key) {
             continue;
         }

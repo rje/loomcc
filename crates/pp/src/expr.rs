@@ -43,7 +43,7 @@ impl<'a> P<'a> {
     }
 
     fn eat(&mut self, p: Punct) -> bool {
-        if self.peek().map_or(false, |t| t.is_punct(p)) {
+        if self.peek().is_some_and(|t| t.is_punct(p)) {
             self.i += 1;
             true
         } else {
@@ -91,8 +91,7 @@ impl<'a> P<'a> {
 
     fn binary(&mut self, min_prec: u8) -> Result<Val, String> {
         let mut lhs = self.unary()?;
-        loop {
-            let Some(t) = self.peek() else { break };
+        while let Some(t) = self.peek() {
             let TokenKind::Punct(p) = t.kind else { break };
             let prec = match p {
                 Punct::PipePipe => 1,

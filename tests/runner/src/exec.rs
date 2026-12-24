@@ -47,7 +47,7 @@ pub fn run(program: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Ou
     // little CPU to produce a frame within MesenCore's five-second limit, so
     // it runs under plain nice -n 10. (taskpolicy is macOS-only; elsewhere
     // plain nice.)
-    let emulator = program.file_name().map_or(false, |n| n.to_string_lossy().contains("loom-emulator"));
+    let emulator = program.file_name().is_some_and(|n| n.to_string_lossy().contains("loom-emulator"));
     let mut cmd = if cfg!(target_os = "macos") && !emulator {
         let mut c = Command::new("taskpolicy");
         c.arg("-b").arg("nice");
@@ -167,7 +167,7 @@ pub fn check_diags(expected: &[ExpectedDiag], actual: &[Diag], test_file: &str, 
                 DiagLine::Anywhere => true,
                 DiagLine::At(f, l) => d.line == Some(*l) && same_file(&d.file, f, test_file),
             };
-            let msg_ok = !strict || e.pattern.as_ref().map_or(true, |p| p.is_match(&d.msg));
+            let msg_ok = !strict || e.pattern.as_ref().is_none_or(|p| p.is_match(&d.msg));
             loc_ok && msg_ok
         });
         match found {

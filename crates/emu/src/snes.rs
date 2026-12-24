@@ -175,10 +175,8 @@ impl Snes {
         self.check_hv_irq();
         if !self.hdma_done && self.h >= 1104 {
             self.hdma_done = true;
-            if self.v > 0 && self.v < self.vblank_line() {
-                if self.draw {
-                    self.ppu.render_line(self.v);
-                }
+            if self.v > 0 && self.v < self.vblank_line() && self.draw {
+                self.ppu.render_line(self.v);
             }
             if self.v < self.vblank_line() && self.hdmaen != 0 {
                 self.hdma_line();

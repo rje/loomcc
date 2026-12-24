@@ -310,7 +310,7 @@ impl Types {
     }
 
     pub fn is_signed(&self, t: Ty) -> bool {
-        self.int_kind(t).map_or(false, |k| k.is_signed() && !matches!(self.kind(t), TyKind::Bool))
+        self.int_kind(t).is_some_and(|k| k.is_signed() && !matches!(self.kind(t), TyKind::Bool))
     }
 
     pub fn pointee(&self, t: Ty) -> Option<Ty> {

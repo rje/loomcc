@@ -92,10 +92,10 @@ pub fn plan(_i: usize, id: &str, path: &Path, t: &Test, cfg: &Config) -> Vec<Job
             None => default_refs(t).into_iter().map(String::from).collect(),
         };
         for r in wanted {
-            if !sel.is_empty() && !sel.iter().any(|s| *s == r) {
+            if !sel.is_empty() && !sel.contains(&r) {
                 continue;
             }
-            if t.skip_modes.iter().any(|s| *s == r) {
+            if t.skip_modes.contains(&r) {
                 continue;
             }
             if r == "host" && t.int_width == IntWidth::Sixteen {
@@ -118,7 +118,7 @@ pub fn set_probes(p: Vec<(String, bool)>) {
 
 fn probe_ok(mode: &str) -> bool {
     let m = if mode == "rom" { "S" } else { mode };
-    PROBES.get().map_or(true, |v| v.iter().find(|(n, _)| n == m).map_or(true, |(_, ok)| *ok))
+    PROBES.get().is_none_or(|v| v.iter().find(|(n, _)| n == m).is_none_or(|(_, ok)| *ok))
 }
 
 /// Runs loomcc once per needed mode on a trivial program: a mode that

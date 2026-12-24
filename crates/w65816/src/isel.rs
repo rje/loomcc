@@ -34,7 +34,6 @@ enum Src {
     Imm(Expr),
     Dp(u8),
     Abs(Expr),
-    Long(Expr),
     /// The value is in A (a forwarded register).
     InA,
     /// The value lives in an index register.
@@ -143,7 +142,7 @@ impl<'a> Gen<'a> {
             m8: false,
             in8: false,
             dynf: mi.funcs.get(&f.name).and_then(|i| i.dyn_frame),
-            dyn_slot_x: mi.funcs.get(&f.name).map_or(false, |i| i.dyn_slot_x),
+            dyn_slot_x: mi.funcs.get(&f.name).is_some_and(|i| i.dyn_slot_x),
             dyn_base: mi.funcs.get(&f.name).map_or(0, |i| i.dyn_base),
             scratch_ptr: None,
         }
@@ -409,7 +408,6 @@ impl<'a> Gen<'a> {
             Src::Imm(e) => self.i(mnem, Mode::Imm(e.clone())),
             Src::Dp(d) => self.i(mnem, Mode::Dp(*d)),
             Src::Abs(e) => self.i(mnem, Mode::Abs(e.clone())),
-            Src::Long(e) => self.i(mnem, Mode::Long(e.clone())),
             Src::InA => self.errors.push(format!("{}: internal: {} with operand in A", self.f.name, mnem)),
             Src::Mem(r) => {
                 let addr = self.al.folded[r.0 as usize].clone().unwrap();
@@ -479,7 +477,7 @@ impl<'a> Gen<'a> {
             Src::X => return,
             Src::Y => self.i("tyx", Mode::Implied),
             Src::InA => self.i("tax", Mode::Implied),
-            Src::Long(_) | Src::Mem(_) => {
+            Src::Mem(_) => {
                 self.lda(o, 0);
                 self.i("tax", Mode::Implied);
             }
@@ -504,7 +502,7 @@ impl<'a> Gen<'a> {
             Src::Y => return,
             Src::X => self.i("txy", Mode::Implied),
             Src::InA => self.i("tay", Mode::Implied),
-            Src::Long(_) | Src::Mem(_) => {
+            Src::Mem(_) => {
                 self.lda(o, 0);
                 self.i("tay", Mode::Implied);
             }
@@ -917,7 +915,7 @@ impl<'a> Gen<'a> {
                 let t = self.f.ty(*dst);
                 if matches!(self.home(*dst), Home::X | Home::Y) && !self.fwd(src) {
                     match self.src(src, 0) {
-                        Src::Imm(e) | Src::Abs(e) | Src::Long(e) if !matches!(self.src(src, 0), Src::Long(_)) => {
+                        Src::Imm(e) | Src::Abs(e) => {
                             let m = if self.home(*dst) == Home::X { "ldx" } else { "ldy" };
                             match self.src(src, 0) {
                                 Src::Imm(_) => self.i(m, Mode::Imm(e)),
@@ -1019,7 +1017,7 @@ impl<'a> Gen<'a> {
                     return;
                 }
                 let (lt, lf, end) = (self.fresh(), self.fresh(), self.fresh());
-                self.cond_branch(*cc, *ty, a, b, &lt, &lf, Some(&lf));
+                self.cond_branch(*cc, *ty, a, b, &lt, &lf);
                 self.label(lf.clone());
                 self.i("lda", Mode::Imm(w(0)));
                 self.i("bra", Mode::Label(end.clone()));
@@ -1466,7 +1464,7 @@ impl<'a> Gen<'a> {
         } else {
             // The multiplicand must be addressable for the adds.
             let s = match self.src(a, 0) {
-                Src::InA | Src::Long(_) | Src::X | Src::Y | Src::Mem(_) => {
+                Src::InA | Src::X | Src::Y | Src::Mem(_) => {
                     self.i("sta", Mode::Dp(SCRATCH_WORD));
                     Src::Dp(SCRATCH_WORD)
                 }
@@ -1629,7 +1627,6 @@ impl<'a> Gen<'a> {
                 self.stx_reg(dst, 1);
                 self.acc = None;
             }
-            _ => self.errors.push(format!("{}: 32-bit {:?} is not supported yet", self.f.name, op)),
         }
     }
 
@@ -1727,12 +1724,7 @@ impl<'a> Gen<'a> {
             _ => false,
         };
         let idx_needs = match addr.index {
-            Some((r, s)) => {
-                s != 1
-                    || matches!(addr.base, Base::Reg(_)) && addr.offset != 0
-                    || self.al.forwarded[r.0 as usize]
-                    || matches!(self.src(&Operand::Reg(r), 0), Src::Long(_))
-            }
+            Some((r, s)) => s != 1 || matches!(addr.base, Base::Reg(_)) && addr.offset != 0 || self.al.forwarded[r.0 as usize],
             None => false,
         };
         base_needs || idx_needs
@@ -1840,7 +1832,7 @@ impl<'a> Gen<'a> {
             Base::Reg(p) if addr.offset < 0 || addr.offset >= 0x8000 => {
                 // A negative offset must wrap in the bank: add it in 16 bits
                 // into a scratch pointer (Y would carry into the bank byte).
-                let idx_in_a = addr.index.map_or(false, |(r, _)| self.al.forwarded[r.0 as usize]);
+                let idx_in_a = addr.index.is_some_and(|(r, _)| self.al.forwarded[r.0 as usize]);
                 let held = self.acc.clone();
                 if idx_in_a {
                     self.i("tax", Mode::Implied);
@@ -1880,7 +1872,7 @@ impl<'a> Gen<'a> {
                     _ => {
                         // Stage the pointer in scratch direct page, keeping a
                         // forwarded index (in A) in X meanwhile.
-                        let idx_in_a = addr.index.map_or(false, |(r, _)| self.al.forwarded[r.0 as usize]);
+                        let idx_in_a = addr.index.is_some_and(|(r, _)| self.al.forwarded[r.0 as usize]);
                         let held = self.acc.clone();
                         if idx_in_a {
                             self.i("tax", Mode::Implied);
@@ -2414,7 +2406,7 @@ impl<'a> Gen<'a> {
         // Index registers last (X and Y may swap).
         let xs = xy_moves.iter().find(|m| m.0 == Home::X).map(|m| m.1.clone());
         let ys = xy_moves.iter().find(|m| m.0 == Home::Y).map(|m| m.1.clone());
-        let src_is = |o: &Option<Operand>, g: &Self, want: Src| o.as_ref().map_or(false, |o| g.src(o, 0) == want);
+        let src_is = |o: &Option<Operand>, g: &Self, want: Src| o.as_ref().is_some_and(|o| g.src(o, 0) == want);
         if src_is(&xs, self, Src::Y) && src_is(&ys, self, Src::X) {
             self.i("txa", Mode::Implied);
             self.i("tyx", Mode::Implied);
@@ -2960,7 +2952,7 @@ impl<'a> Gen<'a> {
                 self.forget();
             }
             Term::Ret(v) => {
-                let exported = self.mi.funcs.get(&self.f.name).map_or(false, |i| i.has_abi_entry);
+                let exported = self.mi.funcs.get(&self.f.name).is_some_and(|i| i.has_abi_entry);
                 if let Some(v) = v {
                     let t = self.f.ret.unwrap_or(IrTy::I16);
                     if self.width(t) == 2 {
@@ -3006,9 +2998,9 @@ impl<'a> Gen<'a> {
         if next == Some(t) {
             // Branch to f when the condition fails.
             let nl = lf.clone();
-            self.cond_branch(cc.negate(), ty, a, b, &nl, &lt, Some(&lt));
+            self.cond_branch(cc.negate(), ty, a, b, &nl, &lt);
         } else {
-            self.cond_branch(cc, ty, a, b, &lt, &lf, if next == Some(f) { Some(&lf) } else { None });
+            self.cond_branch(cc, ty, a, b, &lt, &lf);
             if next != Some(f) {
                 self.i("bra", Mode::Label(lf));
             }
@@ -3018,7 +3010,7 @@ impl<'a> Gen<'a> {
     /// Emits a compare that jumps to `lt` when `a cc b`; otherwise falls to
     /// the following code (which the caller arranges to be `lf`). `fall` is
     /// the label that follows, if known.
-    fn cond_branch(&mut self, cc: Cond, ty: IrTy, a: &Operand, b: &Operand, lt: &str, lf: &str, _fall: Option<&str>) {
+    fn cond_branch(&mut self, cc: Cond, ty: IrTy, a: &Operand, b: &Operand, lt: &str, lf: &str) {
         let lt = lt.to_string();
         let lf = lf.to_string();
         match ty {
@@ -3074,7 +3066,7 @@ impl<'a> Gen<'a> {
                 Some(k) if (k as i8) < 127 => {
                     let k1 = ((k as i8) as i64 + 1) & 0xff;
                     let c2 = if cc == Cond::GtS { Cond::GeS } else { Cond::LtS };
-                    return self.cond_branch(c2, ty, &a, &Operand::Imm(k1), &lt, &lf, None);
+                    return self.cond_branch(c2, ty, &a, &Operand::Imm(k1), &lt, &lf);
                 }
                 Some(_) => {
                     // a > 127 never; a <= 127 always.
@@ -3101,7 +3093,7 @@ impl<'a> Gen<'a> {
                         self.emit_cc_branch(if cc == Cond::GtS { Cond::LtS } else { Cond::GeS }, &lt, &lf);
                         return;
                     }
-                    return self.cond_branch(cc.swap(), ty, &b, &a, &lt, &lf, None);
+                    return self.cond_branch(cc.swap(), ty, &b, &a, &lt, &lf);
                 }
             }
         }
@@ -3310,7 +3302,7 @@ impl<'a> Gen<'a> {
                 Cond::GeS => Cond::GeU,
                 c => c,
             };
-            return self.cond_branch(c, IrTy::I16, a, b, &lt, &lf, None);
+            return self.cond_branch(c, IrTy::I16, a, b, &lt, &lf);
         }
         // 32-bit relational: a full subtract; Gt/Le by swapping operands.
         let (x, y, c) = match cc {

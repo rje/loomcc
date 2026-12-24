@@ -127,7 +127,7 @@ impl<'a> Parser<'a> {
     }
 
     fn skip_pragmas(&mut self) {
-        while self.toks.get(self.pos).map_or(false, |t| t.kind == TokenKind::Pragma) {
+        while self.toks.get(self.pos).is_some_and(|t| t.kind == TokenKind::Pragma) {
             self.pos += 1;
         }
     }
@@ -500,7 +500,7 @@ impl<'a> Parser<'a> {
                 // toks: ( a , b(args) ) — split top level names roughly.
                 let inner: Vec<String> = toks.into_iter().collect();
                 let mut i = 0;
-                let inner: Vec<String> = if inner.first().map_or(false, |s| s == "(") { inner[1..inner.len().saturating_sub(1)].to_vec() } else { inner };
+                let inner: Vec<String> = if inner.first().is_some_and(|s| s == "(") { inner[1..inner.len().saturating_sub(1)].to_vec() } else { inner };
                 while i < inner.len() {
                     let name = inner[i].clone();
                     i += 1;
