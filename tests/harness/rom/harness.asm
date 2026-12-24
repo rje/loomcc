@@ -31,6 +31,10 @@ main:
   sta.l test_done
   sta.l test_status
   sta.l test_result
+  sta.l loomcc_out_len          ; crt0 may not have cleared stdio.c's .bss (F46)
+  sep #$20
+  sta.l loomcc_out_overflow
+  rep #$20
   jsl loomcc_test_main
   rep #$30
   lda.b tcc__r0

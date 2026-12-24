@@ -112,6 +112,8 @@ pub struct Options {
     /// `<...>` includes (so `<stdint.h>` is loomcc's, not an SDK's that
     /// assumes another compiler's type sizes).
     pub implementation_dirs: Vec<PathBuf>,
+    /// Files that are not on disk (the implementation's headers).
+    pub virtual_files: HashMap<PathBuf, &'static str>,
     /// `-D name[=value]` and `-U name`, in command-line order.
     pub defines: Vec<Define>,
     /// Predefine the loomcc target macros (`__loomcc__`, `__65816__`, ...).
@@ -1358,7 +1360,8 @@ impl Preprocessor {
             self.error(directive.loc, "#include nested too deeply");
             return;
         }
-        let text = match std::fs::read_to_string(&path) {
+        let on_disk = || std::fs::read_to_string(&path);
+        let text = match self.opts.virtual_files.get(&path).map_or_else(on_disk, |t| Ok(t.to_string())) {
             Ok(t) => t,
             Err(e) => {
                 self.error(directive.loc, format!("{}: {}", path.display(), e));
@@ -1396,6 +1399,10 @@ impl Preprocessor {
         dirs
     }
 
+    fn is_file(&self, p: &Path) -> bool {
+        self.opts.virtual_files.contains_key(p) || p.is_file()
+    }
+
     fn find_include(&self, name: &str, angled: bool, next: bool) -> Option<(PathBuf, Option<usize>)> {
         let p = Path::new(name);
         if p.is_absolute() {
@@ -1410,14 +1417,14 @@ impl Preprocessor {
         } else if !angled {
             if let Some(f) = self.current_file() {
                 let cand = f.dir.join(name);
-                if cand.is_file() {
+                if self.is_file(&cand) {
                     return Some((cand, None));
                 }
             }
         }
         for (i, d) in dirs.iter().enumerate().skip(start) {
             let cand = d.join(name);
-            if cand.is_file() {
+            if self.is_file(&cand) {
                 return Some((cand, Some(i)));
             }
         }

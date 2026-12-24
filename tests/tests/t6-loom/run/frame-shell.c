@@ -25,7 +25,9 @@ loom_u8 *loom_mode1_stream_block(loom_u16 *bytes) { *bytes = sizeof block; retur
 static LoomFrameCommit commits[3];
 
 static void good(LoomFrameCommit *c, LoomCommitId id) {
+  static const LoomFrameCommit zero;
   loom_u8 i;
+  *c = zero;
   for (i = 0; i < 4; i++) { c->display.bg_scroll_x[i] = (loom_s16)(i * 3); c->display.bg_scroll_y[i] = (loom_s16)(-i); }
   c->commit_id = id;
   c->display.mode = LOOM_DISPLAY_MODE_1;

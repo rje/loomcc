@@ -1,5 +1,6 @@
 //! Harness ROMs: assemble compiled units beside harness/rom/harness.asm and
-//! PVSnesLib's crt0/libc, run the ROM in loom-emulator and read the outcome.
+//! PVSnesLib's crt0/libc, run the ROM and read the outcome. The emulator is
+//! this repository's own (crates/emu), or loom-emulator with --emulator.
 
 use crate::exec;
 use crate::tools::Tools;
@@ -162,9 +163,130 @@ fn read_symbol(sym: &str, name: &str) -> Option<u32> {
     None
 }
 
+/// The harness's variables after a run.
+struct Verdict {
+    frames: u64,
+    done: i64,
+    status: i64,
+    result: i64,
+    out_len: i64,
+    /// The printed bytes from the first difference on.
+    window: Vec<u8>,
+}
+
+/// Runs the ROM in this repository's emulator. A fault (a write to ROM, a
+/// jump into data) fails the test whatever its result.
+fn run_builtin(rom: &Path, symbols: [u32; 5], max_frames: u32, fill: u8) -> Result<Result<Verdict, String>, String> {
+    let [done, status, result, outlen, diff] = symbols;
+    let bytes = std::fs::read(rom).map_err(|e| e.to_string())?;
+    let mut s = loomcc_emu::Snes::new(bytes, fill)?;
+    // Until crt0 and the harness have run, `done` holds garbage.
+    s.run_frame();
+    while s.frame < max_frames as u64 && s.peek16(done) != 1 && s.faults.is_empty() {
+        s.run_frame();
+    }
+    if let Some(f) = s.faults.first() {
+        return Ok(Err(format!("fault at ${:02x}:{:04x}: {}", f.pc >> 16, f.pc & 0xffff, f.what)));
+    }
+    Ok(Ok(Verdict {
+        frames: s.frame,
+        done: s.peek16(done) as i64,
+        status: s.peek16(status) as i64,
+        result: s.peek16(result) as i16 as i64,
+        out_len: s.peek16(outlen) as i64,
+        window: (0..16).map(|i| s.peek(diff + i)).collect(),
+    }))
+}
+
+/// Runs the ROM in loom-emulator.
+fn run_external(emu: &Path, dir: &Path, sym: &str, symbols: [u32; 5], max_frames: u32, log: &mut String) -> Result<Verdict, String> {
+    let [done, status, result, outlen, diff] = symbols;
+    std::fs::write(dir.join("script.json"), format!("[{{\"until\":\"done=1\",\"max\":{}}}]", max_frames)).map_err(|e| e.to_string())?;
+    let emu_args: Vec<String> = vec![
+        "trace".into(),
+        "--rom".into(),
+        "test.sfc".into(),
+        "--script".into(),
+        "script.json".into(),
+        "--out".into(),
+        "emu".into(),
+        "--watches".into(),
+        format!(
+            "done:{:06x}:2,status:{:06x}:2,result:{:06x}:s2,outlen:{:06x}:2,d0:{:06x}:4,d1:{:06x}:4,d2:{:06x}:4,d3:{:06x}:4",
+            done, status, result, outlen, diff, diff + 4, diff + 8, diff + 12
+        ),
+    ];
+    // Under background QoS a busy machine can starve MesenCore's own
+    // 5-second frame watchdog ("NoFrame", "frame step advanced from 0 to 0",
+    // a half-drawn 256x240 frame): retry any MesenCore error, pausing between
+    // attempts, before calling the run broken.
+    let emu_lock = EMULATOR.lock().unwrap_or_else(|e| e.into_inner());
+    let mut o = exec::run(emu, &emu_args, dir, Duration::from_secs(300));
+    for attempt in 1..=3 {
+        if o.ok() || !o.stderr.contains("MesenCore") {
+            break;
+        }
+        log_cmd(log, &o);
+        std::thread::sleep(Duration::from_secs(2 * attempt));
+        o = exec::run(emu, &emu_args, dir, Duration::from_secs(300));
+    }
+    drop(emu_lock);
+    log_cmd(log, &o);
+    if !o.ok() {
+        return Err(format!("loom-emulator failed ({}): {}", o.describe(), first_lines(&o.stderr, 5)));
+    }
+    if std::env::var_os("LOOMCC_TESTS_DUMP_OUTPUT").is_some() {
+        // Authoring aid (scripts/rom-output.py): read the printed output back
+        // from WRAM into output.bin, with one watch per 4 bytes.
+        if let Some(buf) = read_symbol(sym, "loomcc_out_buf") {
+            let watches: Vec<String> = (0..1024u32).map(|i| format!("b{}:{:06x}:4", i, buf + 4 * i)).collect();
+            let args: Vec<String> = vec![
+                "trace".into(),
+                "--rom".into(),
+                "test.sfc".into(),
+                "--script".into(),
+                "script.json".into(),
+                "--out".into(),
+                "emu-dump".into(),
+                "--watches".into(),
+                format!("done:{:06x}:2,len:{:06x}:2,{}", done, outlen, watches.join(",")),
+            ];
+            let d = {
+                let _one = EMULATOR.lock().unwrap_or_else(|e| e.into_inner());
+                exec::run(emu, &args, dir, Duration::from_secs(300))
+            };
+            log_cmd(log, &d);
+            if let Ok(csv) = std::fs::read_to_string(dir.join("emu-dump/trace.csv")) {
+                let last: Vec<i64> = csv.lines().last().unwrap_or("").split(',').skip(2).filter_map(|v| v.parse().ok()).collect();
+                if last.len() == 1026 {
+                    let len = last[1] as usize;
+                    let mut bytes = Vec::new();
+                    for w in &last[2..] {
+                        bytes.extend_from_slice(&(*w as u32).to_le_bytes());
+                    }
+                    bytes.truncate(len.min(4096));
+                    let _ = std::fs::write(dir.join("output.bin"), bytes);
+                }
+            }
+        }
+    }
+    let csv = std::fs::read_to_string(dir.join("emu/trace.csv")).map_err(|e| e.to_string())?;
+    let last = csv.lines().last().unwrap_or("");
+    let cols: Vec<i64> = last.split(',').skip(2).filter_map(|v| v.parse().ok()).collect();
+    if cols.len() != 8 {
+        return Err(format!("unreadable trace row `{}`", last));
+    }
+    let mut window = Vec::new();
+    for w in &cols[4..8] {
+        window.extend_from_slice(&(*w as u32).to_le_bytes());
+    }
+    let frames = csv.lines().count().saturating_sub(1) as u64;
+    Ok(Verdict { frames, done: cols[0], status: cols[1], result: cols[2], out_len: cols[3], window })
+}
+
 /// Assembles `units` (WLA-DX sources already in `dir`) with the harness,
-/// links and runs the ROM.
-pub fn link_and_run(tools: &Tools, dir: &Path, units: &[PathBuf], max_frames: u32, expected: Option<&[u8]>, log: &mut String) -> RomOutcome {
+/// links and runs the ROM. `fill` is what WRAM holds at power-on.
+pub fn link_and_run(tools: &Tools, dir: &Path, units: &[PathBuf], max_frames: u32, expected: Option<&[u8]>, fill: u8, log: &mut String) -> RomOutcome {
     macro_rules! tryb {
         ($e:expr) => {
             match $e {
@@ -228,87 +350,17 @@ pub fn link_and_run(tools: &Tools, dir: &Path, units: &[PathBuf], max_frames: u3
     ) else {
         return RomOutcome::Broken("harness symbols missing from test.sym".into());
     };
-    tryb!(std::fs::write(dir.join("script.json"), format!("[{{\"until\":\"done=1\",\"max\":{}}}]", max_frames)));
-    let emu_args: Vec<String> = vec![
-        "trace".into(),
-        "--rom".into(),
-        "test.sfc".into(),
-        "--script".into(),
-        "script.json".into(),
-        "--out".into(),
-        "emu".into(),
-        "--watches".into(),
-        format!(
-            "done:{:06x}:2,status:{:06x}:2,result:{:06x}:s2,outlen:{:06x}:2,d0:{:06x}:4,d1:{:06x}:4,d2:{:06x}:4,d3:{:06x}:4",
-            done, status, result, outlen, diff, diff + 4, diff + 8, diff + 12
-        ),
-    ];
-    // Under background QoS a busy machine can starve MesenCore's own
-    // 5-second frame watchdog ("NoFrame", "frame step advanced from 0 to 0",
-    // a half-drawn 256x240 frame): retry any MesenCore error, pausing between
-    // attempts, before calling the run broken.
-    let emu_lock = EMULATOR.lock().unwrap_or_else(|e| e.into_inner());
-    let mut o = exec::run(tools.emulator.as_ref().unwrap(), &emu_args, dir, Duration::from_secs(300));
-    for attempt in 1..=3 {
-        if o.ok() || !o.stderr.contains("MesenCore") {
-            break;
-        }
-        log_cmd(log, &o);
-        std::thread::sleep(Duration::from_secs(2 * attempt));
-        o = exec::run(tools.emulator.as_ref().unwrap(), &emu_args, dir, Duration::from_secs(300));
-    }
-    drop(emu_lock);
-    log_cmd(log, &o);
-    if !o.ok() {
-        return RomOutcome::Broken(format!("loom-emulator failed ({}): {}", o.describe(), first_lines(&o.stderr, 5)));
-    }
-    if std::env::var_os("LOOMCC_TESTS_DUMP_OUTPUT").is_some() {
-        // Authoring aid (scripts/rom-output.py): read the printed output back
-        // from WRAM into output.bin, with one watch per 4 bytes.
-        if let Some(buf) = read_symbol(&sym, "loomcc_out_buf") {
-            let watches: Vec<String> = (0..1024u32).map(|i| format!("b{}:{:06x}:4", i, buf + 4 * i)).collect();
-            let args: Vec<String> = vec![
-                "trace".into(),
-                "--rom".into(),
-                "test.sfc".into(),
-                "--script".into(),
-                "script.json".into(),
-                "--out".into(),
-                "emu-dump".into(),
-                "--watches".into(),
-                format!("done:{:06x}:2,len:{:06x}:2,{}", done, outlen, watches.join(",")),
-            ];
-            let d = {
-                let _one = EMULATOR.lock().unwrap_or_else(|e| e.into_inner());
-                exec::run(tools.emulator.as_ref().unwrap(), &args, dir, Duration::from_secs(300))
-            };
-            log_cmd(log, &d);
-            if let Ok(csv) = std::fs::read_to_string(dir.join("emu-dump/trace.csv")) {
-                let last: Vec<i64> = csv.lines().last().unwrap_or("").split(',').skip(2).filter_map(|v| v.parse().ok()).collect();
-                if last.len() == 1026 {
-                    let len = last[1] as usize;
-                    let mut bytes = Vec::new();
-                    for w in &last[2..] {
-                        bytes.extend_from_slice(&(*w as u32).to_le_bytes());
-                    }
-                    bytes.truncate(len.min(4096));
-                    let _ = std::fs::write(dir.join("output.bin"), bytes);
-                }
-            }
-        }
-    }
-    let csv = tryb!(std::fs::read_to_string(dir.join("emu/trace.csv")));
-    let last = csv.lines().last().unwrap_or("");
-    let cols: Vec<i64> = last.split(',').skip(2).filter_map(|v| v.parse().ok()).collect();
-    if cols.len() != 8 {
-        return RomOutcome::Broken(format!("unreadable trace row `{}`", last));
-    }
-    let (d, s, r, outlen) = (cols[0], cols[1], cols[2], cols[3]);
-    let mut window = Vec::new();
-    for w in &cols[4..8] {
-        window.extend_from_slice(&(*w as u32).to_le_bytes());
-    }
-    let frames = csv.lines().count().saturating_sub(1);
+    let v = match &tools.emulator {
+        Some(emu) => match run_external(emu, dir, &sym, [done, status, result, outlen, diff], max_frames, log) {
+            Ok(v) => v,
+            Err(e) => return RomOutcome::Broken(e),
+        },
+        None => match tryb!(run_builtin(&dir.join("test.sfc"), [done, status, result, outlen, diff], max_frames, fill)) {
+            Ok(v) => v,
+            Err(fault) => return RomOutcome::Fail(fault),
+        },
+    };
+    let Verdict { frames, done: d, status: s, result: r, out_len: outlen, window } = v;
     if d != 1 {
         return RomOutcome::Fail(format!("did not finish within {} frames (status {:04x})", frames, s));
     }

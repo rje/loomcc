@@ -1,7 +1,7 @@
 //! Planning and executing one (test, mode) job.
 //!
 //! loomcc modes: `E` (-E), `syntax` (-fsyntax-only), `S` (-S, then
-//! wla-65816), `ir` (--run-ir), `rom` (-S, harness ROM, loom-emulator).
+//! wla-65816), `ir` (--run-ir), `rom` (-S, harness ROM, emulator).
 //! Reference modes: `ref:clang`, `ref:clang16`, `ref:tcc`, `ref:host`,
 //! `ref:host16`, `ref:tcc-rom`.
 
@@ -384,6 +384,7 @@ fn run_loomcc(job: &Job, t: &Test, cfg: &Config, work: &Path, log: &mut String) 
         "S" => {
             let asm = work.join("out.asm");
             let mut args = vec![harness_inc(cfg)];
+            args.extend(cfg.opt_level.clone());
             args.extend(t.options.clone());
             args.extend(["-S".into(), file.clone(), "-o".into(), asm.display().to_string()]);
             let out = exec::run(lc, &args, dir, timeout(t, 180));
@@ -412,6 +413,7 @@ fn run_loomcc(job: &Job, t: &Test, cfg: &Config, work: &Path, log: &mut String) 
         }
         "ir" => {
             let mut args = vec![harness_inc(cfg)];
+            args.extend(cfg.opt_level.clone());
             args.extend(t.options.clone());
             args.push("--run-ir".into());
             args.push(file.clone());
@@ -431,32 +433,39 @@ fn run_loomcc(job: &Job, t: &Test, cfg: &Config, work: &Path, log: &mut String) 
         }
         "rom" => {
             if !cfg.tools.rom_ready() {
-                return Res::Unsupported("wla-65816, wlalink, PVSnesLib or loom-emulator missing".into());
+                return Res::Unsupported("wla-65816, wlalink or PVSnesLib missing".into());
             }
             let mut units = Vec::new();
             let flags = rom_flags(t, cfg);
-            let sources: Vec<String> = std::iter::once(file.clone()).chain(t.extra_sources.iter().cloned()).collect();
-            for (n, s) in sources.iter().enumerate() {
-                let asm = work.join(format!("u{}.asm", n));
-                let mut args = flags.clone();
-                // Hand assembly may call back into C: loomcc keeps the frames
-                // of the functions it calls disjoint from its callers'.
-                args.extend(t.asm_sources.iter().map(|a| format!("--asm-callbacks={}", a)));
-                args.extend(["-S".into(), s.clone(), "-o".into(), asm.display().to_string()]);
-                let out = exec::run(lc, &args, dir, timeout(t, 180));
-                rom::log_cmd(log, &out);
-                if !out.ok() {
-                    return Res::Fail(format!("loomcc -S {} failed ({}): {}", s, out.describe(), rom::error_lines(&out.stderr, 3)));
-                }
-                units.push(asm);
+            // One command for the whole program, as loomcc is meant to be used.
+            let asm = work.join("u0.asm");
+            let mut args: Vec<String> = cfg.opt_level.iter().cloned().collect();
+            args.extend(flags.clone());
+            // Hand assembly may call back into C: loomcc keeps the frames
+            // of the functions it calls disjoint from its callers'.
+            args.extend(t.asm_sources.iter().map(|a| format!("--asm-callbacks={}", a)));
+            // The harness's main calls the test's (F46).
+            args.push("--entry=loomcc_test_main".into());
+            args.extend(["-S".into(), file.clone()]);
+            args.extend(t.extra_sources.iter().cloned());
+            args.extend(["-o".into(), asm.display().to_string()]);
+            let out = exec::run(lc, &args, dir, timeout(t, 180));
+            rom::log_cmd(log, &out);
+            if !out.ok() {
+                return Res::Fail(format!("loomcc -S failed ({}): {}", out.describe(), rom::error_lines(&out.stderr, 3)));
             }
+            units.push(asm);
             if let Err(e) = add_tcc_and_asm(t, cfg, dir, work, &flags, &mut units, log) {
                 return Res::Unresolved(e);
             }
             if cfg.tools.tcc.is_none() {
                 return Res::Unsupported("the ROM harness needs 816-tcc for its stdio".into());
             }
-            rom_verdict(rom::link_and_run(&cfg.tools, work, &units, t.max_frames.unwrap_or(300), t.expect_output.as_deref(), log))
+            // Real hardware powers on with garbage in RAM. loomcc clears its
+            // own variables, but PVSnesLib's crt0 clears only one object's
+            // (F46): programs of several objects start from zeroed RAM.
+            let fill = if t.tcc_sources.is_empty() { 0x55 } else { 0 };
+            rom_verdict(rom::link_and_run(&cfg.tools, work, &units, t.max_frames.unwrap_or(300), t.expect_output.as_deref(), fill, log))
         }
         m => Res::Unresolved(format!("unknown mode {}", m)),
     }
@@ -683,7 +692,7 @@ fn run_ref(tool: &str, job: &Job, t: &Test, cfg: &Config, work: &Path, log: &mut
         }
         (Action::Run, "tcc-rom") => {
             if tools.tcc.is_none() || !tools.rom_ready() {
-                return Res::Unsupported("816-tcc, wla, PVSnesLib or loom-emulator missing".into());
+                return Res::Unsupported("816-tcc, wla or PVSnesLib missing".into());
             }
             let flags = rom_flags(t, cfg);
             let mut units = Vec::new();
@@ -698,7 +707,7 @@ fn run_ref(tool: &str, job: &Job, t: &Test, cfg: &Config, work: &Path, log: &mut
             if let Err(e) = add_tcc_and_asm(t, cfg, dir, work, &flags, &mut units, log) {
                 return Res::Fail(e);
             }
-            match rom::link_and_run(tools, work, &units, t.max_frames.unwrap_or(300), t.expect_output.as_deref(), log) {
+            match rom::link_and_run(tools, work, &units, t.max_frames.unwrap_or(300), t.expect_output.as_deref(), 0, log) {
                 RomOutcome::Pass => Res::Pass,
                 RomOutcome::Fail(d) => Res::Fail(d),
                 RomOutcome::Broken(d) => Res::Unresolved(d),

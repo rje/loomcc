@@ -123,3 +123,21 @@ fn frames_stay_apart_through_a_pointer_to_another_unit() {
     };
     assert!((array("main") - array("helper")).abs() >= 8, "overlapping arrays:\n{}", a);
 }
+
+#[test]
+fn the_entry_function_clears_bss() {
+    let a = asm(&["char c; unsigned g; unsigned other(void) { return g; } int main(void) { return other(); }"]);
+    let main: Vec<&str> = a.lines().skip_while(|l| *l != "main:").map(str::trim).take(8).collect();
+    assert_eq!(main, ["main:", "ldx.w #$0", "lcc_clear_t:", "stz.w c,x", "inx", "inx", "cpx.w #$4", "bcc lcc_clear_t"], "{}", a);
+    // One byte and one word: a pad byte rounds the section up.
+    assert!(a.contains("lcc_bsspad_t dsb 1"), "{}", a);
+    // A call from within the program must not clear again.
+    let k = a.find("lcb_main:").unwrap();
+    assert!(a[..k].contains("lcc_clear_t:") && !a[k..].contains("lcc_clear_t"), "{}", a);
+}
+
+#[test]
+fn constants_are_split_over_sections() {
+    let a = asm(&["const char a[20000] = {1}, b[20000] = {2}, c = 3, d = 4; int f(int i) { return a[i] + b[i] + c + d; }"]);
+    assert_eq!(a.matches(".SECTION \"lcc.rodata").count(), 3, "{}", a);
+}

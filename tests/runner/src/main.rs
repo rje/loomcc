@@ -1,6 +1,6 @@
 //! loomcc-tests: runs the loomcc torture suite against a loomcc binary and,
 //! optionally, against the reference tools (clang, clang for a 16-bit-int
-//! target, 816-tcc, and ROMs run in loom-emulator).
+//! target, 816-tcc). ROMs run in the emulator of crates/emu.
 //!
 //! See README.md for the command line and the test format.
 
@@ -31,7 +31,8 @@ usage: loomcc-tests [options] [test paths or directories...]
   --no-loomcc          same as --refs-only
   --modes LIST         loomcc modes to run: E,syntax,S,ir,rom (default: all that apply)
   --xfail-list FILE    extra expected failures: lines `path [mode] # reason`
-  -j N                 parallel jobs (default 2, at most 2; one loom-emulator at a time)
+  -O0, -O1, -O2        loomcc's optimisation level (default: each test's own, else loomcc's)
+  -j N                 parallel jobs (default 2; one loom-emulator at a time)
   -v                   print every result, not only the unexpected ones
   -vv                  also print command lines and tool output for failures
   --json FILE          write every result as JSON lines
@@ -39,7 +40,7 @@ usage: loomcc-tests [options] [test paths or directories...]
   --keep               keep the scratch directory
   --list               list the tests and their modes, run nothing
   --pvsneslib DIR      PVSnesLib root (816-tcc, wla-65816, crt0)
-  --emulator PATH      loom-emulator binary
+  --emulator PATH      run ROMs in this loom-emulator, not the built-in emulator
   --llvm-bin DIR       LLVM bin dir with clang and lli (default $LLVM_BIN, else where lli is on PATH,
                        else /opt/homebrew/opt/llvm/bin)
   --clang PATH         host clang (default clang)
@@ -56,6 +57,8 @@ pub struct Config {
     pub xfail_list: Vec<(String, Option<String>, String)>,
     pub verbose: u8,
     pub work: PathBuf,
+    /// `-O0` to `-O2` for every loomcc run.
+    pub opt_level: Option<String>,
 }
 
 fn main() {
@@ -88,6 +91,7 @@ fn real_main() -> Result<i32, String> {
     let mut verbose = 0u8;
     let mut json = None;
     let mut work = None;
+    let mut opt_level = None;
     let mut keep = false;
     let mut list = false;
     let mut paths: Vec<PathBuf> = Vec::new();
@@ -126,6 +130,7 @@ fn real_main() -> Result<i32, String> {
             "--modes" => modes = Some(val("--modes")?.split(',').map(String::from).collect()),
             "--xfail-list" => xfail_file = Some(PathBuf::from(val("--xfail-list")?)),
             "-j" => jobs = val("-j")?.parse().map_err(|_| "-j needs a number")?,
+            "-O0" | "-O1" | "-O2" => opt_level = Some(a),
             "-v" => verbose = verbose.max(1),
             "-vv" => verbose = 2,
             "--json" => json = Some(PathBuf::from(val("--json")?)),
@@ -141,8 +146,7 @@ fn real_main() -> Result<i32, String> {
             _ => paths.push(a.into()),
         }
     }
-    // The machine runs Loom's ROM suites too: never more than two jobs.
-    let jobs = jobs.clamp(1, 2);
+    let jobs = jobs.clamp(1, std::thread::available_parallelism().map_or(2, |n| n.get()));
     if loomcc.is_none() {
         // The suite lives in tests/ of the loomcc workspace.
         let debug = root.join("../target/debug/loomcc");
@@ -232,7 +236,7 @@ fn real_main() -> Result<i32, String> {
         None => Vec::new(),
     };
     let tools = tools::Tools::discover(&root, loomcc, tool_over);
-    let cfg = Arc::new(Config { root: root.clone(), tools, run_loomcc, refs, modes, xfail_list, verbose, work: work.clone() });
+    let cfg = Arc::new(Config { root: root.clone(), tools, run_loomcc, refs, modes, xfail_list, verbose, work: work.clone(), opt_level });
 
     // Plan the jobs: one per (test, mode).
     let mut jobs_list: Vec<modes::Job> = Vec::new();

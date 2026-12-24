@@ -1,0 +1,266 @@
+//! The command line.
+
+use loomcc_pp::{Define, Options};
+use std::path::PathBuf;
+
+pub const USAGE: &str = "\
+loomcc: a whole-program C compiler for the SNES (65816)
+
+usage: loomcc MODE [options] file.c... [-o out]
+
+Give all the C files of a program in one command.
+
+modes:
+  -S                    compile the program to one WLA-DX assembly file
+  -E                    preprocess
+  -fsyntax-only         check for errors only
+  --run-ir              compile and run main() in the built-in interpreter
+  --emit-ir             print the intermediate representation
+  --print-ast           parse and print back as C
+  --tokens              print one preprocessing token a line
+
+options:
+  -o FILE               write the output to FILE (default: standard output)
+  -I, -iquote, -isystem DIR    add a directory to search for headers
+  -D NAME[=VALUE], -U NAME     define or undefine a macro
+  -nostdinc             leave out loomcc's own standard headers
+  -O0, -O1, -O2         optimisation level (default -O2; -Os and -O3 are -O2)
+  -std=STANDARD         accepted for c89 to c17; loomcc always compiles C17
+  -w                    no warnings
+  -Werror               a warning is an error
+  -Wall, -Wextra, ...   accepted; loomcc's warnings are always on
+  -MMD, -MF FILE        write make dependencies (to the output's name with .d)
+  -F, -H                816-tcc's memory maps: FastROM (the default; also
+                        right for SlowROM), HiROM
+  --entry=NAME          the function the startup code calls (default main)
+  --asm-callbacks=FILE.asm     hand assembly whose jsl targets are C functions
+  --stack-budget=BYTES  hardware stack the program may use (default 7632)
+  --no-target-macros    do not predefine __loomcc__, __65816__, ...
+  --help, --version
+
+https://github.com/rje/loomcc
+";
+
+#[derive(PartialEq, Clone, Copy, Debug)]
+pub enum Mode {
+    Preprocess,
+    Tokens,
+    /// Parse and type-check only.
+    SyntaxOnly,
+    /// Parse and print the AST back as C.
+    PrintAst,
+    /// Whole program to IR, printed.
+    EmitIr,
+    /// Whole program to WLA-DX assembly.
+    Assembly,
+    /// Whole program to IR, then run `main` in the interpreter.
+    Interpret,
+}
+
+#[derive(Debug)]
+pub struct Args {
+    pub inputs: Vec<PathBuf>,
+    pub pp: Options,
+    pub mode: Mode,
+    pub output: Option<PathBuf>,
+    pub opt: u8,
+    pub no_warnings: bool,
+    pub warnings_are_errors: bool,
+    /// Where to write make dependencies.
+    pub depfile: Option<PathBuf>,
+    pub hirom: bool,
+    pub entry: String,
+    /// Hand-written assembly whose `jsl` targets are C functions called back
+    /// while the assembly runs (frames must stay disjoint).
+    pub asm_callbacks: Vec<PathBuf>,
+    /// Hardware stack bytes available (recursion is reported against it).
+    pub stack_budget: u32,
+}
+
+#[derive(Debug)]
+pub enum Command {
+    Compile(Box<Args>),
+    Help,
+    Version,
+}
+
+const STANDARDS: [&str; 17] = [
+    "c89", "c90", "c99", "c11", "c17", "c18", "gnu89", "gnu90", "gnu99", "gnu11", "gnu17", "gnu18", "ansi", "iso9899:1990", "iso9899:1999",
+    "iso9899:2011", "iso9899:2017",
+];
+
+pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> {
+    let mut a = Args {
+        inputs: Vec::new(),
+        pp: Options { target_macros: true, ..Default::default() },
+        mode: Mode::Preprocess,
+        output: None,
+        opt: 2,
+        no_warnings: false,
+        warnings_are_errors: false,
+        depfile: None,
+        hirom: false,
+        entry: "main".into(),
+        asm_callbacks: Vec::new(),
+        stack_budget: 7632,
+    };
+    let mut mode: Option<(Mode, String)> = None;
+    let (mut nostdinc, mut deps, mut depfile) = (false, false, None);
+    let mut it = argv.into_iter();
+    while let Some(arg) = it.next() {
+        // The value of `-Xvalue` or `-X value`.
+        let mut value = |flag: &str| -> Option<Result<String, String>> {
+            let rest = arg.strip_prefix(flag)?;
+            Some(if rest.is_empty() { it.next().ok_or_else(|| format!("{flag} needs a value")) } else { Ok(rest.to_string()) })
+        };
+        if let Some(v) = value("-iquote") {
+            a.pp.quote_dirs.push(v?.into());
+            continue;
+        }
+        if let Some(v) = value("-isystem") {
+            a.pp.system_dirs.push(v?.into());
+            continue;
+        }
+        if let Some(v) = value("-I") {
+            a.pp.include_dirs.push(v?.into());
+            continue;
+        }
+        if let Some(v) = value("-D") {
+            let d = v?;
+            a.pp.defines.push(match d.split_once('=') {
+                Some((n, v)) => Define::Set(n.into(), Some(v.into())),
+                None => Define::Set(d, None),
+            });
+            continue;
+        }
+        if let Some(v) = value("-U") {
+            a.pp.defines.push(Define::Unset(v?));
+            continue;
+        }
+        if let Some(v) = value("-o") {
+            a.output = Some(v?.into());
+            continue;
+        }
+        if let Some(v) = value("-MF") {
+            depfile = Some(PathBuf::from(v?));
+            continue;
+        }
+        if let Some(n) = arg.strip_prefix("--stack-budget=") {
+            a.stack_budget = n.parse().map_err(|_| format!("--stack-budget needs a byte count, not '{n}'"))?;
+            continue;
+        }
+        if let Some(f) = arg.strip_prefix("--asm-callbacks=") {
+            a.asm_callbacks.push(f.into());
+            continue;
+        }
+        if let Some(n) = arg.strip_prefix("--entry=") {
+            a.entry = n.into();
+            continue;
+        }
+        if let Some(s) = arg.strip_prefix("-std=") {
+            if !STANDARDS.contains(&s) {
+                return Err(format!("unknown standard '{s}' (loomcc compiles C17)"));
+            }
+            continue;
+        }
+        let m = match arg.as_str() {
+            "-E" => Mode::Preprocess,
+            "-S" => Mode::Assembly,
+            "-fsyntax-only" => Mode::SyntaxOnly,
+            "--emit-ir" => Mode::EmitIr,
+            "--run-ir" | "--interpret" => Mode::Interpret,
+            "--print-ast" => Mode::PrintAst,
+            "--tokens" => Mode::Tokens,
+            other => {
+                match other {
+                    "--help" | "-h" => return Ok(Command::Help),
+                    "--version" => return Ok(Command::Version),
+                    "-O0" => a.opt = 0,
+                    "-O" | "-O1" => a.opt = 1,
+                    "-O2" | "-O3" | "-Os" => a.opt = 2,
+                    "-nostdinc" => nostdinc = true,
+                    "--no-target-macros" => a.pp.target_macros = false,
+                    "-w" => a.no_warnings = true,
+                    "-Werror" => a.warnings_are_errors = true,
+                    "-MMD" | "-MD" => deps = true,
+                    "-F" | "-ansi" | "-pedantic" => {}
+                    "-H" => a.hirom = true,
+                    "-c" => return Err("loomcc writes assembly, not objects: use -S with all the program's C files, then wla-65816".into()),
+                    o if o.starts_with("-O") => return Err(format!("unknown optimisation level {o} (-O0, -O1 or -O2)")),
+                    o if o.starts_with("-W") => {}
+                    o if o.starts_with('-') && o.len() > 1 => return Err(format!("unknown option {o}")),
+                    file => a.inputs.push(file.into()),
+                }
+                continue;
+            }
+        };
+        if let Some((_, first)) = mode.as_ref().filter(|(old, _)| *old != m) {
+            return Err(format!("{first} and {arg} cannot be combined"));
+        }
+        mode = Some((m, arg));
+    }
+    a.mode = mode.ok_or("say what to do: -S to compile, -E to preprocess, -fsyntax-only to check (see --help)")?.0;
+    if a.inputs.is_empty() {
+        return Err("no input files".into());
+    }
+    if let Some(f) = a.inputs.iter().find(|f| f.extension().is_some_and(|e| matches!(e.to_str(), Some("asm" | "s" | "obj" | "o")))) {
+        return Err(format!("{}: not a C file (assembly and objects go to wla-65816 and wlalink)", f.display()));
+    }
+    if deps || depfile.is_some() {
+        a.depfile = Some(match (depfile, &a.output) {
+            (Some(f), _) => f,
+            (None, Some(o)) => o.with_extension("d"),
+            (None, None) => a.inputs[0].with_extension("d"),
+        });
+    }
+    if !nostdinc {
+        crate::add_builtin_headers(&mut a.pp);
+    }
+    Ok(Command::Compile(Box::new(a)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(s: &str) -> Result<Args, String> {
+        match parse(s.split_whitespace().map(String::from))? {
+            Command::Compile(a) => Ok(*a),
+            c => panic!("{c:?}"),
+        }
+    }
+
+    #[test]
+    fn values_may_be_joined_or_separate() {
+        let a = args("-S -Iinc -I inc2 -DA -D B=2 x.c y.c -o out.asm").unwrap();
+        assert_eq!(a.pp.include_dirs, [PathBuf::from("inc"), "inc2".into()]);
+        assert_eq!(a.pp.defines.len(), 2);
+        assert_eq!(a.inputs.len(), 2);
+        assert_eq!(a.output, Some("out.asm".into()));
+    }
+
+    #[test]
+    fn mistakes_are_errors() {
+        for (cmd, what) in [
+            ("x.c", "say what to do"),
+            ("-S", "no input files"),
+            ("-S -O7 x.c", "unknown optimisation level"),
+            ("-S -E x.c", "cannot be combined"),
+            ("-S --wat x.c", "unknown option"),
+            ("-S -std=c++20 x.c", "unknown standard"),
+            ("-S x.c -o", "needs a value"),
+            ("-c x.c", "not objects"),
+            ("-S x.c y.asm", "not a C file"),
+        ] {
+            let e = args(cmd).unwrap_err();
+            assert!(e.contains(what), "{cmd}: {e}");
+        }
+    }
+
+    #[test]
+    fn dependency_file_names() {
+        assert_eq!(args("-S -MMD x.c -o b/x.asm").unwrap().depfile, Some("b/x.d".into()));
+        assert_eq!(args("-S -MF d x.c").unwrap().depfile, Some("d".into()));
+        assert_eq!(args("-S x.c").unwrap().depfile, None);
+    }
+}

@@ -1,108 +1,11 @@
 //! loomcc: the command-line driver.
 
-use loomcc_pp::{Define, Options, Preprocessor};
-use std::path::PathBuf;
+use loomcc::args::{self, Args, Command, Mode};
+use loomcc::Request;
+use loomcc_pp::{Level, Preprocessor};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-
-struct Args {
-    inputs: Vec<PathBuf>,
-    pp: Options,
-    mode: Mode,
-    output: Option<PathBuf>,
-    nostdinc: bool,
-    opt: u8,
-    /// Hand-written assembly whose `jsl` targets are C functions called back
-    /// while the assembly runs (frames must stay disjoint).
-    asm_callbacks: Vec<PathBuf>,
-    /// Hardware stack bytes available (recursion is reported against it).
-    stack_budget: u32,
-}
-
-#[derive(PartialEq)]
-enum Mode {
-    Preprocess,
-    Tokens,
-    /// Parse (and, once sema exists, type-check) only.
-    SyntaxOnly,
-    /// Parse and print the AST back as C.
-    PrintAst,
-    /// Whole program to IR, printed.
-    EmitIr,
-    /// Whole program to WLA-DX assembly.
-    Assembly,
-    /// Whole program to IR, then run `main` in the interpreter.
-    Interpret,
-}
-
-fn parse_args() -> Result<Args, String> {
-    let mut args = Args { inputs: Vec::new(), pp: Options { target_macros: true, ..Default::default() }, mode: Mode::Preprocess, output: None, nostdinc: false, opt: 2, asm_callbacks: Vec::new(), stack_budget: 7632 };
-    let mut it = std::env::args().skip(1);
-    while let Some(a) = it.next() {
-        let mut value = |flag: &str, rest: &str| -> Result<String, String> {
-            if !rest.is_empty() {
-                Ok(rest.to_string())
-            } else {
-                it.next().ok_or_else(|| format!("{} needs a value", flag))
-            }
-        };
-        if let Some(rest) = a.strip_prefix("-I") {
-            args.pp.include_dirs.push(value("-I", rest)?.into());
-        } else if let Some(rest) = a.strip_prefix("-iquote") {
-            args.pp.quote_dirs.push(value("-iquote", rest)?.into());
-        } else if let Some(rest) = a.strip_prefix("-isystem") {
-            args.pp.system_dirs.push(value("-isystem", rest)?.into());
-        } else if let Some(rest) = a.strip_prefix("-D") {
-            let d = value("-D", rest)?;
-            match d.split_once('=') {
-                Some((n, v)) => args.pp.defines.push(Define::Set(n.into(), Some(v.into()))),
-                None => args.pp.defines.push(Define::Set(d, None)),
-            }
-        } else if let Some(rest) = a.strip_prefix("-U") {
-            args.pp.defines.push(Define::Unset(value("-U", rest)?));
-        } else if a == "-E" {
-            args.mode = Mode::Preprocess;
-        } else if let Some(l) = a.strip_prefix("-O") {
-            args.opt = match l {
-                "" | "1" => 1,
-                "0" => 0,
-                _ => 2,
-            };
-        } else if a == "-fsyntax-only" {
-            args.mode = Mode::SyntaxOnly;
-        } else if a == "--emit-ir" {
-            args.mode = Mode::EmitIr;
-        } else if let Some(n) = a.strip_prefix("--stack-budget=") {
-            args.stack_budget = n.parse().map_err(|_| format!("--stack-budget needs a byte count, not '{}'", n))?;
-        } else if let Some(f) = a.strip_prefix("--asm-callbacks=") {
-            args.asm_callbacks.push(f.into());
-        } else if a == "-S" {
-            args.mode = Mode::Assembly;
-        } else if a == "--interpret" || a == "--run-ir" {
-            args.mode = Mode::Interpret;
-        } else if a == "--print-ast" {
-            args.mode = Mode::PrintAst;
-        } else if a == "--tokens" {
-            args.mode = Mode::Tokens;
-        } else if a == "-nostdinc" {
-            args.nostdinc = true;
-        } else if a == "--no-target-macros" {
-            args.pp.target_macros = false;
-        } else if a == "-o" {
-            args.output = Some(it.next().ok_or("-o needs a value")?.into());
-        } else if a.starts_with('-') {
-            return Err(format!("unknown option {}", a));
-        } else {
-            args.inputs.push(a.into());
-        }
-    }
-    if args.inputs.is_empty() {
-        return Err("no input files".into());
-    }
-    if !args.nostdinc {
-        args.pp.implementation_dirs.push(loomcc::builtin_include_dir());
-    }
-    Ok(args)
-}
 
 fn main() -> ExitCode {
     // Deeply nested programs (thousands of case labels, long else-if
@@ -112,182 +15,215 @@ fn main() -> ExitCode {
 }
 
 fn real_main() -> ExitCode {
-    let args = match parse_args() {
-        Ok(a) => a,
+    let args = match args::parse(std::env::args().skip(1)) {
+        Ok(Command::Compile(a)) => a,
+        Ok(Command::Help) => {
+            print!("{}", args::USAGE);
+            return ExitCode::SUCCESS;
+        }
+        Ok(Command::Version) => {
+            println!("loomcc {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
         Err(e) => {
-            eprintln!("loomcc: {}", e);
+            eprintln!("loomcc: {e}");
             return ExitCode::from(2);
         }
     };
-    let mut failed = false;
-    let mut out = String::new();
-    if matches!(args.mode, Mode::EmitIr | Mode::Assembly | Mode::Interpret) {
-        let tag = args
-            .output
-            .as_ref()
-            .or(args.inputs.first())
-            .and_then(|p| p.file_stem())
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "unit".into());
-        let prefix = if args.mode == Mode::Assembly { format!("{}_", tag) } else { String::new() };
-        let c = loomcc::compile_ir_prefixed(&args.inputs, &args.pp, &prefix, args.opt);
-        eprint!("{}", c.messages);
-        if c.failed {
-            return ExitCode::from(1);
-        }
-        let mut m = c.module.unwrap();
-        match args.mode {
-            Mode::EmitIr => out = loomcc_ir::print_module(&m),
-            Mode::Interpret => {
-                let mut mc = loomcc_ir::interp::Machine::new(&m);
-                let r = mc.run_main("main");
-                print!("{}", r.out);
-                return match r.exit {
-                    Ok(code) => ExitCode::from((code & 0xff) as u8),
-                    Err(e) => {
-                        eprintln!("loomcc: interpreter: {}", e);
-                        ExitCode::from(125)
-                    }
-                };
+    let r = match args.mode {
+        Mode::EmitIr | Mode::Assembly | Mode::Interpret => whole_program(&args),
+        _ => each_file(&args),
+    };
+    match r {
+        Ok(c) => c,
+        Err(e) => {
+            if !e.is_empty() {
+                eprintln!("loomcc: {e}");
             }
-            _ => {
-                let tag = args
-                    .output
-                    .as_ref()
-                    .or(args.inputs.first())
-                    .and_then(|p| p.file_stem())
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "unit".into());
-                let mut callbacks = std::collections::HashSet::new();
-                for f in &args.asm_callbacks {
-                    let text = match std::fs::read_to_string(f) {
-                        Ok(t) => t,
-                        Err(e) => {
-                            eprintln!("loomcc: {}: {}", f.display(), e);
-                            return ExitCode::from(1);
-                        }
-                    };
-                    for line in text.lines() {
-                        let code = line.split(';').next().unwrap_or("").trim();
-                        let mut parts = code.split_whitespace();
-                        if let (Some(op), Some(target)) = (parts.next(), parts.next()) {
-                            if matches!(op.to_ascii_lowercase().as_str(), "jsl" | "jsr.l" | "jml" | "jmp.l") {
-                                callbacks.insert(target.to_string());
-                            }
-                        }
-                    }
-                }
-                let callbacks = if args.asm_callbacks.is_empty() { None } else { Some(callbacks) };
-                let wopts = loomcc_w65816::Options { tag, callbacks, stack_budget: args.stack_budget, ..Default::default() };
-                let mut o = loomcc_w65816::compile_module(&m, &wopts);
-                // A function larger than a ROM bank cannot link (F28): compile
-                // again without inlining into it (inlining is what usually
-                // makes it that big), until nothing overflows or the same
-                // functions are still too big on their own.
-                let mut no_inline: std::collections::HashSet<String> = Default::default();
-                while !o.oversized.is_empty() && o.oversized.iter().any(|(n, _)| !no_inline.contains(n)) {
-                    no_inline.extend(o.oversized.iter().map(|(n, _)| n.clone()));
-                    let c = loomcc::compile_ir_with(&args.inputs, &args.pp, &prefix, args.opt, &no_inline);
-                    if c.failed {
-                        eprint!("{}", c.messages);
-                        return ExitCode::from(1);
-                    }
-                    m = c.module.unwrap();
-                    o = loomcc_w65816::compile_module(&m, &wopts);
-                }
-                // Still too big: the backend placed it in several sections
-                // (or reported an error if a single stretch overflows).
-                for (n, bytes) in &o.oversized {
-                    eprintln!(
-                        "loomcc: warning: function '{}' compiles to {} bytes of code, more than a {}-byte ROM bank, even without inlining into it; it is split across banks (jumps between the parts cost a little)",
-                        loomcc_w65816::c_name(n),
-                        bytes,
-                        loomcc_w65816::BANK_BYTES
-                    );
-                }
-                for w in &o.warnings {
-                    eprintln!("loomcc: warning: {}", w);
-                }
-                for e in &o.errors {
-                    eprintln!("loomcc: error: {}", e);
-                }
-                if !o.errors.is_empty() {
-                    return ExitCode::from(1);
-                }
-                out = o.asm;
-            }
+            ExitCode::from(1)
         }
-        match &args.output {
-            Some(p) => {
-                if let Err(e) = std::fs::write(p, out) {
-                    eprintln!("loomcc: {}: {}", p.display(), e);
-                    return ExitCode::from(1);
-                }
-            }
-            None => print!("{}", out),
-        }
-        return ExitCode::SUCCESS;
     }
+}
+
+fn write_output(args: &Args, text: &str) -> Result<(), String> {
+    match &args.output {
+        Some(p) => std::fs::write(p, text).map_err(|e| format!("{}: {e}", p.display())),
+        None => {
+            use std::io::Write;
+            // A closed pipe (`loomcc -S x.c | head`) is not an error.
+            let _ = std::io::stdout().write_all(text.as_bytes());
+            Ok(())
+        }
+    }
+}
+
+/// Make rules: the output depends on every file read; each header is also a
+/// target, so that deleting one does not stop make.
+fn write_deps(args: &Args, included: &[PathBuf]) -> Result<(), String> {
+    let Some(f) = &args.depfile else { return Ok(()) };
+    let esc = |p: &Path| p.display().to_string().replace(' ', "\\ ");
+    let target = args.output.clone().unwrap_or_else(|| args.inputs[0].with_extension("asm"));
+    let mut seen = HashSet::new();
+    let files: Vec<String> = included.iter().filter(|p| !loomcc::is_builtin_header(p) && seen.insert(p.as_path())).map(|p| esc(p)).collect();
+    let mut t = format!("{}: {}\n", esc(&target), files.join(" \\\n  "));
+    for h in included.iter().filter(|p| !args.inputs.contains(p)).map(|p| esc(p)).filter(|p| files.contains(p)).collect::<std::collections::BTreeSet<_>>() {
+        t.push_str(&format!("{h}:\n"));
+    }
+    std::fs::write(f, t).map_err(|e| format!("{}: {e}", f.display()))
+}
+
+/// The C functions that hand assembly calls.
+fn callback_targets(files: &[PathBuf]) -> Result<Option<HashSet<String>>, String> {
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let mut out = HashSet::new();
+    for f in files {
+        let text = std::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
+        for line in text.lines() {
+            let mut parts = line.split(';').next().unwrap_or("").split_whitespace();
+            if let (Some(op), Some(target)) = (parts.next(), parts.next()) {
+                if matches!(op.to_ascii_lowercase().as_str(), "jsl" | "jsr.l" | "jml" | "jmp.l") {
+                    out.insert(target.to_string());
+                }
+            }
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The modes that lower all the files to one module.
+fn whole_program(args: &Args) -> Result<ExitCode, String> {
+    let stem = args.output.as_ref().or(args.inputs.first()).and_then(|p| p.file_stem());
+    let tag = stem.map_or_else(|| "unit".into(), |s| s.to_string_lossy().to_string());
+    let mut no_inline: HashSet<String> = HashSet::new();
+    let compile = |no_inline: &HashSet<String>| {
+        loomcc::compile_ir(&Request {
+            paths: &args.inputs,
+            pp: &args.pp,
+            prefix: &if args.mode == Mode::Assembly { format!("{tag}_") } else { String::new() },
+            opt_level: args.opt,
+            no_inline_into: no_inline,
+            no_warnings: args.no_warnings,
+        })
+    };
+    let c = compile(&no_inline);
+    eprint!("{}", c.messages);
+    let mut warnings = c.warnings;
+    let Some(mut m) = c.module.filter(|_| !c.failed) else { return Err(String::new()) };
+    let out = match args.mode {
+        Mode::EmitIr => loomcc_ir::print_module(&m),
+        Mode::Interpret => {
+            let r = loomcc_ir::interp::Machine::new(&m).run_main("main");
+            print!("{}", r.out);
+            return match r.exit {
+                Ok(code) => Ok(ExitCode::from((code & 0xff) as u8)),
+                Err(e) => {
+                    eprintln!("loomcc: interpreter: {e}");
+                    Ok(ExitCode::from(125))
+                }
+            };
+        }
+        _ => {
+            let opts = loomcc_w65816::Options {
+                tag: tag.clone(),
+                rom_base: if args.hirom { 0xc0 } else { 0x80 },
+                callbacks: callback_targets(&args.asm_callbacks)?,
+                stack_budget: args.stack_budget,
+                entry: args.entry.clone(),
+            };
+            let mut o = loomcc_w65816::compile_module(&m, &opts);
+            // A function larger than a ROM bank cannot link (F28): compile
+            // again without inlining into it (inlining is what usually
+            // makes it that big), until nothing overflows or the same
+            // functions are still too big on their own.
+            while o.oversized.iter().any(|(n, _)| !no_inline.contains(n)) {
+                no_inline.extend(o.oversized.iter().map(|(n, _)| n.clone()));
+                let c = compile(&no_inline);
+                let Some(again) = c.module.filter(|_| !c.failed) else {
+                    eprint!("{}", c.messages);
+                    return Err(String::new());
+                };
+                m = again;
+                o = loomcc_w65816::compile_module(&m, &opts);
+            }
+            // Still too big: the backend placed it in several sections
+            // (or reported an error if a single stretch overflows).
+            let split = o.oversized.iter().map(|(n, bytes)| {
+                format!(
+                    "function '{}' compiles to {} bytes of code, more than a {}-byte ROM bank, even without inlining into it; it is split across banks (jumps between the parts cost a little)",
+                    loomcc_w65816::c_name(n),
+                    bytes,
+                    loomcc_w65816::BANK_BYTES
+                )
+            });
+            for w in split.chain(o.warnings.iter().cloned()).filter(|_| !args.no_warnings) {
+                eprintln!("loomcc: warning: {w}");
+                warnings += 1;
+            }
+            for e in &o.errors {
+                eprintln!("loomcc: error: {e}");
+            }
+            if !o.errors.is_empty() {
+                return Err(String::new());
+            }
+            o.asm
+        }
+    };
+    if args.warnings_are_errors && warnings > 0 {
+        return Err("warnings are errors (-Werror)".into());
+    }
+    write_output(args, &out)?;
+    write_deps(args, &c.included)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The modes that work on one file at a time.
+fn each_file(args: &Args) -> Result<ExitCode, String> {
+    let mut out = String::new();
+    let mut included = Vec::new();
+    let mut failed = false;
     for input in &args.inputs {
         let mut pp = Preprocessor::new(args.pp.clone());
         let toks = match pp.run_file(input) {
             Ok(t) => t,
             Err(e) => {
-                eprintln!("loomcc: {}", e);
+                eprintln!("loomcc: {e}");
                 failed = true;
                 continue;
             }
         };
-        for d in &pp.diags {
-            eprintln!("{}", pp.sources.render(d));
-        }
-        failed |= pp.has_errors();
-        if matches!(args.mode, Mode::SyntaxOnly | Mode::PrintAst) {
-            if pp.has_errors() {
-                continue;
-            }
-            let (unit, diags) = loomcc_parse::parse(&toks);
-            for d in &diags {
+        let mut report = |pp: &Preprocessor, diags: &[loomcc_pp::Diag]| {
+            for d in loomcc::shown(diags, args.no_warnings) {
                 eprintln!("{}", pp.sources.render(d));
+                failed |= d.level == Level::Error || args.warnings_are_errors && d.level == Level::Warning;
             }
-            failed |= diags.iter().any(|d| d.level == loomcc_pp::Level::Error);
-            if args.mode == Mode::PrintAst {
-                out.push_str(&loomcc_parse::print::print_unit(&unit));
-                continue;
-            }
-            let name = input.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            let (_hir, sdiags) = loomcc_sema::check(&unit, &name, loomcc_sema::types::Layout::snes());
-            for d in &sdiags {
-                eprintln!("{}", pp.sources.render(d));
-            }
-            failed |= sdiags.iter().any(|d| d.level == loomcc_pp::Level::Error);
-            continue;
-        }
+        };
+        report(&pp, &pp.diags);
+        included.extend(pp.included.iter().cloned());
         match args.mode {
-            Mode::SyntaxOnly | Mode::PrintAst | Mode::EmitIr | Mode::Assembly | Mode::Interpret => unreachable!(),
             Mode::Preprocess => out.push_str(&loomcc_pp::print::print_tokens(&toks)),
             Mode::Tokens => {
-                for t in &toks {
-                    if !t.is_eof() {
-                        out.push_str(&t.text);
-                        out.push('\n');
-                    }
+                for t in toks.iter().filter(|t| !t.is_eof()) {
+                    out.push_str(&t.text);
+                    out.push('\n');
                 }
             }
-        }
-    }
-    match &args.output {
-        Some(p) => {
-            if let Err(e) = std::fs::write(p, out) {
-                eprintln!("loomcc: {}: {}", p.display(), e);
-                return ExitCode::from(1);
+            _ if pp.has_errors() => {}
+            _ => {
+                let (unit, diags) = loomcc_parse::parse(&toks);
+                report(&pp, &diags);
+                if args.mode == Mode::PrintAst {
+                    out.push_str(&loomcc_parse::print::print_unit(&unit));
+                    continue;
+                }
+                let name = input.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let (_, diags) = loomcc_sema::check(&unit, &name, loomcc_sema::types::Layout::snes());
+                report(&pp, &diags);
             }
         }
-        None => print!("{}", out),
     }
-    if failed {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
-    }
+    write_output(args, &out)?;
+    write_deps(args, &included)?;
+    Ok(ExitCode::from(failed as u8))
 }

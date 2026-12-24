@@ -24,6 +24,7 @@ pub struct Tools {
     pub wla: Option<PathBuf>,
     pub wlalink: Option<PathBuf>,
     pub pvsneslib: Option<PathBuf>,
+    /// loom-emulator; without it ROMs run in crates/emu.
     pub emulator: Option<PathBuf>,
     /// harness/include: loomcc-test.h and friends, passed as -I to every tool.
     pub harness_include: PathBuf,
@@ -99,7 +100,7 @@ impl Tools {
     }
 
     pub fn rom_ready(&self) -> bool {
-        self.wla.is_some() && self.wlalink.is_some() && self.pvsneslib.is_some() && self.emulator.is_some()
+        self.wla.is_some() && self.wlalink.is_some() && self.pvsneslib.is_some()
     }
 
     pub fn describe(&self) -> String {
@@ -110,7 +111,7 @@ impl Tools {
             f("lli", &self.lli),
             f("816-tcc", &self.tcc),
             f("wla", &self.wla),
-            f("emulator", &self.emulator),
+            format!("emulator {}", if self.emulator.is_some() { "loom-emulator" } else { "built in" }),
         ]
         .join(", ")
     }

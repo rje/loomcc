@@ -471,3 +471,30 @@ of a game with more than one file. Loom registers and defines its handler in
 the same unit.
 
 Fixed in loomcc dcb6439.
+
+### F46. Zero-initialised variables were not zero at power-on (1c79962, rom with garbage in RAM)
+
+Tests: `crates/w65816/src/tests.rs`, and every ROM test, since the built-in
+emulator starts with WRAM full of $55. A console powers on with garbage in
+RAM. PVSnesLib's crt0 clears `SECTIONEND_.bss - SECTIONSTART_.bss` bytes, but
+every object brings its own `.bss` section and the difference is the size of
+one of them: the variables of the others keep their garbage (816-tcc's too).
+
+Fixed for loomcc's own variables: `main`'s 816-tcc entry (or that of
+`--entry=NAME`) clears them before anything else. Those of 816-tcc objects
+and hand assembly still depend on crt0.
+
+### F47. `char s[] = "text"` did not store the terminating zero (1c79962, ir and rom)
+
+Test: `t4-exec/array/char-array-reinit.c`. For an automatic array the zero
+bytes of the string were left out, on the assumption that the array had been
+cleared; it had not when the string is the whole initialiser. `char s[12] =
+"text"` left the whole tail unset. Hidden by RAM that is zero at power-on, but
+not when a declaration is reached twice.
+
+### F48. A program with more than one bank of constants did not link (1c79962, rom)
+
+Test: `t5-snes/data/rom-tables-many-banks.c` compiled as one program. All
+constants went into one section, and wlalink places a section whole in one
+bank. They now go into sections of about 2 KB; a single object larger than a
+bank is an error with its name.

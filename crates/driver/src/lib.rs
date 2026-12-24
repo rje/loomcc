@@ -1,10 +1,45 @@
 //! loomcc's compilation pipeline, shared by the CLI and the tests.
 
+pub mod args;
 pub mod testbed;
 
-/// loomcc's own freestanding headers (stddef.h, stdint.h, stdio.h, ...).
-pub fn builtin_include_dir() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("include")
+/// loomcc's own freestanding headers, part of the program so that it runs
+/// from anywhere. They appear under this name in messages.
+const BUILTIN_DIR: &str = "<loomcc>";
+const BUILTIN_HEADERS: &[(&str, &str)] = &[
+    ("assert.h", include_str!("../include/assert.h")),
+    ("limits.h", include_str!("../include/limits.h")),
+    ("stdarg.h", include_str!("../include/stdarg.h")),
+    ("stdbool.h", include_str!("../include/stdbool.h")),
+    ("stddef.h", include_str!("../include/stddef.h")),
+    ("stdint.h", include_str!("../include/stdint.h")),
+    ("stdio.h", include_str!("../include/stdio.h")),
+    ("stdlib.h", include_str!("../include/stdlib.h")),
+    ("string.h", include_str!("../include/string.h")),
+];
+
+pub fn add_builtin_headers(pp: &mut Options) {
+    let dir = Path::new(BUILTIN_DIR);
+    pp.implementation_dirs.push(dir.into());
+    pp.virtual_files.extend(BUILTIN_HEADERS.iter().map(|(n, text)| (dir.join(n), *text)));
+}
+
+pub fn is_builtin_header(p: &Path) -> bool {
+    p.starts_with(BUILTIN_DIR)
+}
+
+/// The diagnostics to show: without warnings, their notes go too.
+pub fn shown(diags: &[Diag], no_warnings: bool) -> Vec<&Diag> {
+    let mut hidden = false;
+    diags
+        .iter()
+        .filter(|d| {
+            if d.level != Level::Note {
+                hidden = no_warnings && d.level == Level::Warning;
+            }
+            !hidden
+        })
+        .collect()
 }
 
 use loomcc_pp::{Diag, Level, Options, Preprocessor, SourceMap, Token};
@@ -14,6 +49,8 @@ pub struct Preprocessed {
     pub tokens: Vec<Token>,
     pub sources: SourceMap,
     pub diags: Vec<Diag>,
+    /// Every file read.
+    pub included: Vec<std::path::PathBuf>,
 }
 
 impl Preprocessed {
@@ -29,7 +66,7 @@ impl Preprocessed {
 pub fn preprocess(path: &Path, opts: &Options) -> Result<Preprocessed, String> {
     let mut pp = Preprocessor::new(opts.clone());
     let tokens = pp.run_file(path)?;
-    Ok(Preprocessed { tokens, diags: std::mem::take(&mut pp.diags), sources: std::mem::take(&mut pp.sources) })
+    Ok(Preprocessed { tokens, diags: std::mem::take(&mut pp.diags), sources: std::mem::take(&mut pp.sources), included: std::mem::take(&mut pp.included) })
 }
 
 pub struct Parsed {
@@ -73,64 +110,77 @@ pub fn check(path: &Path, opts: &Options) -> Result<Checked, String> {
     Ok(Checked { parsed, unit, diags })
 }
 
-/// Every diagnostic from compiling a set of files.
+/// What to compile, and how.
+pub struct Request<'a> {
+    /// All the translation units of the program.
+    pub paths: &'a [std::path::PathBuf],
+    pub pp: &'a Options,
+    /// Prefix for the names of file-scope statics.
+    pub prefix: &'a str,
+    pub opt_level: u8,
+    /// Functions to inline nothing into.
+    pub no_inline_into: &'a std::collections::HashSet<String>,
+    pub no_warnings: bool,
+}
+
+/// The result of compiling a set of files.
+#[derive(Default)]
 pub struct Compiled {
     pub module: Option<loomcc_ir::Module>,
     pub messages: String,
+    pub warnings: usize,
     pub failed: bool,
+    /// Every file read.
+    pub included: Vec<std::path::PathBuf>,
 }
 
-/// Front end + lowering for a whole program (all translation units at once).
-pub fn compile_ir(paths: &[std::path::PathBuf], opts: &Options) -> Compiled {
-    compile_ir_prefixed(paths, opts, "", 2)
+impl Compiled {
+    fn report(&mut self, sources: &SourceMap, diags: &[Diag], no_warnings: bool) {
+        for d in shown(diags, no_warnings) {
+            self.messages.push_str(&sources.render(d));
+            self.messages.push('\n');
+            self.failed |= d.level == Level::Error;
+            self.warnings += (d.level == Level::Warning) as usize;
+        }
+    }
 }
 
-pub fn compile_ir_prefixed(paths: &[std::path::PathBuf], opts: &Options, prefix: &str, opt_level: u8) -> Compiled {
-    compile_ir_with(paths, opts, prefix, opt_level, &Default::default())
-}
-
-/// compile_ir_prefixed with inlining disabled into the named functions.
-pub fn compile_ir_with(
-    paths: &[std::path::PathBuf],
-    opts: &Options,
-    prefix: &str,
-    opt_level: u8,
-    no_inline_into: &std::collections::HashSet<String>,
-) -> Compiled {
+/// Front end, lowering and the optimiser for a whole program.
+pub fn compile_ir(r: &Request) -> Compiled {
+    let mut out = Compiled::default();
     let mut units = Vec::new();
     let mut sources = Vec::new();
-    let mut messages = String::new();
-    let mut failed = false;
-    for p in paths {
-        match check(p, opts) {
+    for p in r.paths {
+        match check(p, r.pp) {
             Ok(c) => {
-                messages.push_str(&c.render_all());
-                failed |= c.has_errors();
-                sources.push(c.parsed.pre.sources);
+                let pre = c.parsed.pre;
+                for diags in [&pre.diags, &c.parsed.diags, &c.diags] {
+                    out.report(&pre.sources, diags, r.no_warnings);
+                }
+                out.included.extend(pre.included);
+                sources.push(pre.sources);
                 units.push(c.unit);
             }
             Err(e) => {
-                messages.push_str(&format!("loomcc: {}\n", e));
-                failed = true;
+                out.messages.push_str(&format!("loomcc: {e}\n"));
+                out.failed = true;
             }
         }
     }
-    if failed {
-        return Compiled { module: None, messages, failed };
+    if out.failed {
+        return out;
     }
-    let (m, diags) = loomcc_ir::lower::lower_units_prefixed(&units, prefix);
+    let (mut m, diags) = loomcc_ir::lower::lower_units_prefixed(&units, r.prefix);
     for (ui, d) in &diags {
-        messages.push_str(&sources[*ui].render(d));
-        messages.push('\n');
-        failed |= d.level == Level::Error;
+        out.report(&sources[*ui], std::slice::from_ref(d), r.no_warnings);
     }
-    let mut m = m;
-    if !failed {
-        loomcc_opt::optimize_module(&mut m, &loomcc_opt::Options { level: opt_level, inline: true, no_inline_into: no_inline_into.clone() });
+    if !out.failed {
+        loomcc_opt::optimize_module(&mut m, &loomcc_opt::Options { level: r.opt_level, inline: true, no_inline_into: r.no_inline_into.clone() });
     }
     if let Err(e) = loomcc_ir::verify::verify_module(&m) {
-        messages.push_str(&format!("loomcc: internal IR error: {}\n", e));
-        failed = true;
+        out.messages.push_str(&format!("loomcc: internal IR error: {e}\n"));
+        out.failed = true;
     }
-    Compiled { module: Some(m), messages, failed }
+    out.module = Some(m);
+    out
 }

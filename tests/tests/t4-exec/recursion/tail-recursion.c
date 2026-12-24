@@ -1,5 +1,6 @@
 // loomcc-do: run
 // loomcc-int: agnostic
+// loomcc-options: -O2
 // Tail calls to itself become loops: depths that would overflow a stack of
 // real frames run in constant space.
 #include "loomcc-test.h"

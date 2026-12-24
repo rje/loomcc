@@ -39,7 +39,7 @@ EMULATOR = Path(os.environ.get(
 #   $LOOMCC -S [-I dir]... [-D def]... unit.c -o unit.asm
 LOOMCC = os.environ.get("LOOMCC", str(REPO / "target/debug/loomcc"))
 
-NICE = ["taskpolicy", "-b", "nice", "-n", "19"]
+NICE = (["taskpolicy", "-b"] if shutil.which("taskpolicy") else []) + ["nice", "-n", "19"]
 # The emulator runs under plain nice -n 10: in the background QoS band
 # (taskpolicy -b) it gets too little CPU to produce a frame within
 # MesenCore's five-second limit. Compilers and assemblers stay in the band.

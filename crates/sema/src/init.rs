@@ -837,7 +837,16 @@ impl Checker {
         let target = hir::Expr { kind: ExprKind::Local(lid), ty, loc };
         let mut out = Vec::new();
         let scalar_whole = elems.len() == 1 && elems[0].offset == 0 && elems[0].bits.is_none() && self.types.unqual(elems[0].ty) == self.types.unqual(ty);
-        if !scalar_whole {
+        // A string that fills a whole array: storing one or two zero elements
+        // is shorter than clearing the array first (F47).
+        let mut store_zeros = false;
+        if let (true, [InitElem { value: InitValue::Bytes(bytes), .. }]) = (scalar_whole, elems.as_mut_slice()) {
+            let es = self.types.elem(ty).map_or(1, |e| self.types.size(e)) as usize;
+            bytes.resize(self.types.size(ty) as usize, 0);
+            store_zeros = bytes.chunks(es).filter(|c| c.iter().all(|&b| b == 0)).count() <= 2;
+        }
+        let is_string = matches!(elems.as_slice(), [InitElem { value: InitValue::Bytes(_), .. }]);
+        if !scalar_whole || is_string && !store_zeros {
             // Aggregates: zero the whole object, then store the elements.
             out.push(hir::Stmt { kind: StmtKind::Expr(hir::Expr { kind: ExprKind::ZeroInit(Box::new(target.clone())), ty: Types::VOID, loc }), loc });
         }
@@ -852,7 +861,7 @@ impl Checker {
                         for (k, b) in chunk.iter().enumerate() {
                             v |= (*b as i64) << (8 * k);
                         }
-                        if v == 0 {
+                        if v == 0 && !store_zeros {
                             continue;
                         }
                         let lv = self.sub_lvalue(&target, el.offset + (i * es) as u64, elem_ty, loc);

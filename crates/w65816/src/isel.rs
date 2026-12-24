@@ -566,6 +566,7 @@ impl<'a> Gen<'a> {
         if let Some(size) = self.dynf {
             if abi_entry {
                 self.label(f.name.clone());
+                self.clear_bss();
                 self.dyn_abi_entry(&info.body_label);
             }
             self.label(info.body_label.clone());
@@ -573,6 +574,7 @@ impl<'a> Gen<'a> {
         } else {
             if abi_entry {
                 self.label(f.name.clone());
+                self.clear_bss();
                 self.abi_prologue();
             }
             self.label(info.body_label.clone());
@@ -602,6 +604,21 @@ impl<'a> Gen<'a> {
                 }
             }
         }
+    }
+
+    /// In the program's entry function: zeroes the module's `.bss`.
+    fn clear_bss(&mut self) {
+        let mi = self.mi;
+        let Some((_, first, bytes)) = mi.clear_bss.as_ref().filter(|(entry, ..)| *entry == self.f.name) else { return };
+        let top = format!("lcc_clear_{}", mi.tag);
+        self.i("ldx", Mode::Imm(w(0)));
+        self.label(top.clone());
+        self.i("stz", Mode::AbsX(Expr::Sym(first.clone(), 0)));
+        self.i("inx", Mode::Implied);
+        self.i("inx", Mode::Implied);
+        self.i("cpx", Mode::Imm(w(*bytes as i64)));
+        self.i("bcc", Mode::Label(top));
+        self.forget();
     }
 
     fn next_block(&self) -> Option<BlockId> {

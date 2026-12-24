@@ -138,7 +138,15 @@ fn token_equal_to_816_tcc_e() {
                 None => format!("-D{}", n),
             });
         }
-        let out = Command::new(tcc).arg("-E").args(&f).arg(&u.path).output().unwrap();
+        // Aborting loses what it had buffered: glibc's stdbuf stops that.
+        let mut cmd = if cfg!(target_os = "linux") {
+            let mut c = Command::new("stdbuf");
+            c.arg("-oL").arg(tcc);
+            c
+        } else {
+            Command::new(tcc)
+        };
+        let out = cmd.arg("-E").args(&f).arg(&u.path).output().unwrap();
         let text: String = String::from_utf8_lossy(&out.stdout)
             .lines()
             .filter(|l| !l.starts_with("# "))
@@ -149,11 +157,13 @@ fn token_equal_to_816_tcc_e() {
         // it (tcc__r5h). Compare everything else.
         let ours = our_spellings(&u);
         if theirs != ours && !u.path.ends_with("runtime-adapter.c") {
-            diffs.push(u.name());
+            let k = theirs.iter().zip(&ours).take_while(|(a, b)| a == b).count();
+            let from = |v: &[String]| v[k.min(v.len())..(k + 6).min(v.len())].join(" ");
+            diffs.push(format!("{}: `{}`, not `{}`", u.name(), from(&ours), from(&theirs)));
         }
     }
     let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("loomcc-tcc-inc-{}", std::process::id())));
-    assert!(diffs.is_empty(), "differs from 816-tcc -E: {:?}", diffs);
+    assert!(diffs.is_empty(), "differs from 816-tcc -E:\n{}", diffs.join("\n"));
 }
 
 #[test]
