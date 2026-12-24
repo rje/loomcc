@@ -10,8 +10,10 @@ host, tcc, asm (only when unit.asm exists) and loomcc when listed. A bench is
 <outdir>/summary.json and prints the table on stdout.
 """
 import json
+import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HARNESS = Path(__file__).resolve().parent
@@ -30,8 +32,7 @@ def main(argv):
         args = args[2:]
     names = args or sorted(p.name for p in BENCH.iterdir()
                            if (p / "bench.toml").exists() or (p / "bench.json").exists())
-    summary = {}
-    for name in names:
+    def bench_row(name):
         bench = BENCH / name
         row = {}
         for variant in variants:
@@ -48,7 +49,10 @@ def main(argv):
                   file=sys.stderr)
         outs = {v: tuple(r["out"]) for v, r in row.items() if "out" in r}
         row["equal"] = len(set(outs.values())) == 1 and len(outs) == len(row)
-        summary[name] = row
+        return row
+
+    with ThreadPoolExecutor(os.cpu_count() or 2) as pool:
+        summary = dict(zip(names, pool.map(bench_row, names)))
     outdir.mkdir(parents=True, exist_ok=True)
     (outdir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 

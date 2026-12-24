@@ -50,6 +50,11 @@ struct under about 110 bytes (clear of F29's 8-bit stack offsets). The
 campaign reports a link failure for code too big for a bank as known
 (F28/F30) rather than as a suspect.
 
+## Stores
+
+`--stores` writes short functions that compute a value, store it and branch
+on it at once, over boundary values: the shape of F38, F40 and F41.
+
 ## Csmith
 
 `run.py --csmith` generates with Csmith 2.3.0 (`brew install csmith`):

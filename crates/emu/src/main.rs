@@ -17,13 +17,14 @@ loomcc-emu: runs a SNES ROM without a window
       --watch ADDR[,...]   print the words at these addresses at the end
       --pad SCRIPT         joypad 1: FRAME=BUTTONS[,...], e.g. 60=A,90=,120=Right+B
       --ppm FILE           write the last frame as an image
+      --fill BYTE          what RAM holds at power-on (hex, default 55: a program
+                           that needs it to be zero would fail on a console)
+      --shots DIR@N        write every Nth frame as DIR/NNNNN.ppm
+      --vram FILE          write video memory at the end (64 KB)
       --hash               print a hash of every different frame
       --stats              print instructions, clocks, interrupts and DMA
       --allow-faults       faults (a write to ROM, BRK, running data) are
                            printed but do not make the exit status 1
-
-  RAM starts out filled with $55: a program that only works when it is zero
-  would fail on a console.
 
   loomcc-emu trace --rom ROM --script FILE --out DIR --watches NAME:ADDR:SIZE[,...]
                    [--profile SYM --profile-from FRAME --profile-to FRAME]
@@ -107,9 +108,9 @@ fn frame_hash(s: &Snes) -> u64 {
 }
 
 fn run(args: &[String]) -> Result<ExitCode, String> {
-    let a = Args::parse(args, &["frames", "until", "watch", "pad", "ppm"], &["hash", "stats", "allow-faults"])?;
+    let a = Args::parse(args, &["frames", "until", "watch", "pad", "ppm", "fill", "shots", "vram"], &["hash", "stats", "allow-faults"])?;
     let [rom] = &a.rest[..] else { return Err("run takes one ROM".into()) };
-    let mut s = load(Path::new(rom), 0x55)?;
+    let mut s = load(Path::new(rom), hex(a.get("fill").unwrap_or("55"))? as u8)?;
     let frames = a.number("frames", 600)?;
     let until = match a.get("until") {
         Some(u) => {
@@ -123,13 +124,27 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         let (f, b) = p.split_once('=').ok_or("--pad takes FRAME=BUTTONS")?;
         pads.insert(f.parse::<u64>().map_err(|_| format!("`{f}` is not a frame"))?, buttons(b.split('+'))?);
     }
+    let shots = match a.get("shots") {
+        Some(v) => {
+            let (dir, n) = v.split_once('@').ok_or("--shots takes DIR@N")?;
+            Some((dir, n.parse::<u64>().ok().filter(|n| *n > 0).ok_or("--shots takes DIR@N")?))
+        }
+        None => None,
+    };
     let mut last = None;
     let mut reached = until.is_none();
     while s.frame < frames && !s.cpu.stopped {
         if let Some(b) = pads.get(&s.frame) {
             s.pads[0] = *b;
         }
+        // Every picture is needed for hashes, else only those written.
+        let shot = shots.is_some_and(|(_, n)| (s.frame + 1) % n == 0);
+        s.draw = a.get("hash").is_some() || shot || a.get("ppm").is_some() && (until.is_some() || s.frame + 1 == frames);
         s.run_frame();
+        if let Some((dir, _)) = shots.filter(|(_, n)| s.frame % n == 0) {
+            let f = format!("{dir}/{:05}.ppm", s.frame);
+            std::fs::write(&f, ppm(&s)).map_err(|e| format!("{f}: {e}"))?;
+        }
         if a.get("hash").is_some() {
             let h = frame_hash(&s);
             if last != Some(h) {
@@ -147,6 +162,10 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     if let Some(f) = a.get("ppm") {
         std::fs::write(f, ppm(&s)).map_err(|e| format!("{f}: {e}"))?;
     }
+    if let Some(f) = a.get("vram") {
+        let bytes: Vec<u8> = s.ppu.vram.iter().flat_map(|w| w.to_le_bytes()).collect();
+        std::fs::write(f, bytes).map_err(|e| format!("{f}: {e}"))?;
+    }
     for w in a.get("watch").unwrap_or("").split(',').filter(|w| !w.is_empty()) {
         println!("{w} {:04x}", s.peek16(hex(w)?));
     }
@@ -156,6 +175,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             "{} frames, {} master clocks, {} instructions, {} NMIs, {} IRQs, {} DMAs ({} bytes)",
             s.frame, s.clock, t.instructions, t.nmis, t.irqs, t.dmas, t.dma_bytes
         );
+        if s.ppu.lost_writes > 0 {
+            println!("{} bytes written to video memory while the picture was being drawn: a console ignores them", s.ppu.lost_writes);
+        }
     }
     for f in &s.faults {
         eprintln!("fault: ${:02x}:{:04x} {}", f.pc >> 16, f.pc & 0xffff, f.what);

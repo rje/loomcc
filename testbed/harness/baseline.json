@@ -1,0 +1,130 @@
+{
+ "actor_body_step": {
+  "bytes": 1973,
+  "instructions": 2728
+ },
+ "animation_pass": {
+  "bytes": 194,
+  "instructions": 2264
+ },
+ "board_drop": {
+  "bytes": 1537,
+  "instructions": 4446
+ },
+ "board_fill": {
+  "bytes": 972,
+  "instructions": 3144
+ },
+ "board_fit": {
+  "bytes": 318,
+  "instructions": 4714
+ },
+ "board_paint": {
+  "bytes": 1184,
+  "instructions": 3170
+ },
+ "body_probe_x": {
+  "bytes": 425,
+  "instructions": 2906
+ },
+ "body_scan_ceiling": {
+  "bytes": 215,
+  "instructions": 2275
+ },
+ "body_scan_floor": {
+  "bytes": 512,
+  "instructions": 3779
+ },
+ "camera_follow": {
+  "bytes": 2149,
+  "instructions": 3330
+ },
+ "contact_scan": {
+  "bytes": 305,
+  "instructions": 2255
+ },
+ "display_block": {
+  "bytes": 354,
+  "instructions": 1582
+ },
+ "layer_scroll": {
+  "bytes": 765,
+  "instructions": 2461
+ },
+ "micro_calls": {
+  "bytes": 498,
+  "instructions": 959
+ },
+ "micro_index": {
+  "bytes": 369,
+  "instructions": 2356
+ },
+ "micro_loops": {
+  "bytes": 265,
+  "instructions": 2322
+ },
+ "micro_math": {
+  "bytes": 705,
+  "instructions": 2505
+ },
+ "micro_muldiv": {
+  "bytes": 591,
+  "instructions": 2137
+ },
+ "micro_recursion": {
+  "bytes": 1100,
+  "instructions": 5197
+ },
+ "micro_struct": {
+  "bytes": 746,
+  "instructions": 1543
+ },
+ "micro_switch": {
+  "bytes": 484,
+  "instructions": 1828
+ },
+ "movement_box_blocked": {
+  "bytes": 284,
+  "instructions": 3175
+ },
+ "oam_batch": {
+  "bytes": 1009,
+  "instructions": 3045
+ },
+ "oam_finish": {
+  "bytes": 223,
+  "instructions": 1590
+ },
+ "oam_stage": {
+  "bytes": 502,
+  "instructions": 2596
+ },
+ "player2_position": {
+  "bytes": 83,
+  "instructions": 213
+ },
+ "player_sprite": {
+  "bytes": 269,
+  "instructions": 1003
+ },
+ "player_tick": {
+  "bytes": 5177,
+  "instructions": 3705
+ },
+ "scene_trigger_scan": {
+  "bytes": 173,
+  "instructions": 2508
+ },
+ "solid_actor_query": {
+  "bytes": 680,
+  "instructions": 2746
+ },
+ "surface_flush": {
+  "bytes": 859,
+  "instructions": 2853
+ },
+ "witness_hash": {
+  "bytes": 143,
+  "instructions": 2366
+ }
+}

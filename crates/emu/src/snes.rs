@@ -35,6 +35,9 @@ pub struct Stats {
 pub struct Snes {
     pub cpu: Cpu,
     pub wram: Vec<u8>,
+    /// Draw the picture (without, `ppu.frame` stays as it is; programs
+    /// cannot tell).
+    pub draw: bool,
     pub cart: Cart,
     pub ppu: Ppu,
     pub apu: Apu,
@@ -89,6 +92,7 @@ impl Snes {
         let ppu = Ppu::new(cart.pal);
         let mut s = Snes {
             cpu: Cpu::default(),
+            draw: true,
             wram: vec![fill; 0x20000],
             cart,
             ppu,
@@ -172,7 +176,9 @@ impl Snes {
         if !self.hdma_done && self.h >= 1104 {
             self.hdma_done = true;
             if self.v > 0 && self.v < self.vblank_line() {
-                self.ppu.render_line(self.v);
+                if self.draw {
+                    self.ppu.render_line(self.v);
+                }
             }
             if self.v < self.vblank_line() && self.hdmaen != 0 {
                 self.hdma_line();

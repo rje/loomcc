@@ -22,6 +22,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Low priority, where the system has a way to ask for it.
+LOW = (["taskpolicy", "-b"] if shutil.which("taskpolicy") else []) + ["nice", "-n", "19"]
+
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "external/fetched/gcc/gcc/testsuite/gcc.dg/cpp"
 OUT = ROOT / "external/fetched/gcc-cpp-wrapped"
@@ -127,7 +130,7 @@ def main():
         w.write_text("// loomcc-do: preprocess\n// loomcc-ref: clang\n"
                      f"// loomcc-source: GCC gcc/testsuite/gcc.dg/cpp/{src.name} (GPL-3.0-or-later; fetched, not vendored)\n"
                      + "\n".join(directives) + ("\n" if directives else "") + f'#include "{src}"\n')
-        r = subprocess.run(["taskpolicy", "-b", "nice", "-n", "19", "clang", "-E", "-P", "-std=c17", "-w", w.name], cwd=OUT, capture_output=True, text=True)
+        r = subprocess.run([*LOW, "clang", "-E", "-P", "-std=c17", "-w", w.name], cwd=OUT, capture_output=True, text=True)
         if not has_diags:
             if r.returncode:
                 rejected[src.name] = "clang rejects it"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Differential testing with generated programs (T7).
 
-    tests/t7-random/run.py --seeds 1-100 [--dir DIR] [--stmts N] [--narrow] [--shapes [--no-foreign] [--small]] [--recursion] [--loom] [--csmith] [runner options...]
+    tests/t7-random/run.py --seeds 1-100 [--dir DIR] [--stmts N] [--narrow] [--shapes [--no-foreign] [--small]] [--recursion] [--loom] [--widen] [--stores] [--csmith] [runner options...]
 
 --csmith generates with Csmith (brew install csmith) instead of gen.py, using
 tests/t7-random/csmith/csmith.h (16-bit-int limits, Csmith's safe math, a
@@ -24,7 +24,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+# Low priority, where the system has a way to ask for it.
+LOW = (["taskpolicy", "-b"] if shutil.which("taskpolicy") else []) + ["nice", "-n", "19"]
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -50,7 +54,7 @@ def host16_checksum(src, work, extra=(), init=None, more=()):
     lls = []
     for n, s in enumerate([src, *more]):
         ll = work / (src.stem + (f".m{n}" if n else "") + ".ll")
-        r = subprocess.run(["taskpolicy", "-b", "nice", "-n", "19", str(LLVM / "clang"), "--target=msp430-none-elf", "-fsigned-char", "-std=c17", "-O0",
+        r = subprocess.run([*LOW, str(LLVM / "clang"), "--target=msp430-none-elf", "-fsigned-char", "-std=c17", "-O0",
                             "-w", "-S", "-emit-llvm", "-DLOOMCC_T7_PRINT=1", f"-I{HARNESS}", *extra,
                             *([f"-ftrivial-auto-var-init={init}"] if init else []), str(s), "-o", str(ll)],
                            capture_output=True, text=True)
@@ -67,12 +71,12 @@ def host16_checksum(src, work, extra=(), init=None, more=()):
     pre = work / (src.stem + ".pre.ll")
     subprocess.run([sys.executable, str(fix), "pre", str(ll), str(pre)], check=True)
     opt = work / (src.stem + ".opt.ll")
-    r = subprocess.run(["taskpolicy", "-b", "nice", "-n", "19", str(LLVM / "opt"), "-S", "-passes=instcombine<no-verify-fixpoint>", str(pre), "-o", str(opt)],
+    r = subprocess.run([*LOW, str(LLVM / "opt"), "-S", "-passes=instcombine<no-verify-fixpoint>", str(pre), "-o", str(opt)],
                        capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError("opt: " + r.stderr[-500:])
     subprocess.run([sys.executable, str(fix), "post", str(opt), str(opt)], check=True)
-    r = subprocess.run(["taskpolicy", "-b", "nice", "-n", "19", str(LLVM / "lli"), "-force-interpreter", str(opt)], capture_output=True, text=True, timeout=120)
+    r = subprocess.run([*LOW, str(LLVM / "lli"), "-force-interpreter", str(opt)], capture_output=True, text=True, timeout=20)
     if r.returncode:
         raise RuntimeError(f"lli exit {r.returncode}: " + r.stderr[-300:])
     last = r.stdout.split()[-1]
@@ -113,6 +117,9 @@ def main(argv):
     recursion = "--recursion" in args  # recursive functions (gen.py)
     if recursion:
         args.remove("--recursion")
+    stores = "--stores" in args  # compute, store, test at once (gen.py)
+    if stores:
+        args.remove("--stores")
     use_csmith = "--csmith" in args
     if use_csmith:
         args.remove("--csmith")
@@ -120,13 +127,13 @@ def main(argv):
     out.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="loomcc-t7-work-"))
     made = []
-    for s in seeds:
+    def prepare(s):
         aux = {}
         if use_csmith:
             tmp = work / f"csmith-{s}.c"
             # Csmith writes platform.info into its working directory: keep it
             # in the scratch directory.
-            subprocess.run(["taskpolicy", "-b", "nice", "-n", "19", "csmith", "--seed", str(s), *CSMITH_FLAGS, "-o", str(tmp)], check=True,
+            subprocess.run([*LOW, "csmith", "--seed", str(s), *CSMITH_FLAGS, "-o", str(tmp)], check=True,
                            capture_output=True, cwd=work)
             prog = tmp.read_text()
             extra = [f"-I{CSMITH_DIR}"]
@@ -136,9 +143,9 @@ def main(argv):
             # then reads past the elements. host16 cannot model that program.
             if re.search(r"union U\d+ \{[^}]*\*", prog):
                 print(f"seed {s}: a union with a pointer member (host16 cannot model it); skipped")
-                continue
+                return
         else:
-            prog = subprocess.run([sys.executable, str(HERE / "gen.py"), str(s), "--stmts", stmts] + (["--narrow"] if narrow else []) + (["--shapes"] if shapes else []) + (["--small"] if small else []) + (["--recursion"] if recursion else []) + (["--loom"] if loom else []) + (["--widen"] if widen else []),
+            prog = subprocess.run([sys.executable, str(HERE / "gen.py"), str(s), "--stmts", stmts] + (["--narrow"] if narrow else []) + (["--shapes"] if shapes else []) + (["--small"] if small else []) + (["--recursion"] if recursion else []) + (["--loom"] if loom else []) + (["--widen"] if widen else []) + (["--stores"] if stores else []),
                                   capture_output=True, text=True, check=True).stdout
             # A bundle: the main file, then `//@@FILE <suffix>` parts (a second
             # module, hand assembly), written beside the test.
@@ -161,10 +168,10 @@ def main(argv):
             # different checksum from run to run: not a reference.
             if use_csmith and host16_checksum(tmp, work, extra, "pattern") != ck:
                 print(f"seed {s}: host16 is not deterministic on it (reads memory it does not model); skipped")
-                continue
+                return
         except Exception as e:  # a generator bug or a program host16 rejects: report, skip
             print(f"seed {s}: host16 failed ({str(e)[:200]}); skipped")
-            continue
+            return
         if use_csmith:
             test = out / f"csmith-{s}.c"
             test.write_text("// loomcc-do: run\n// loomcc-int: 16\n"
@@ -190,6 +197,9 @@ def main(argv):
                             f"// loomcc-note: generated by tests/t7-random/gen.py {s} --stmts {stmts}{' --narrow' if narrow else ''}; checksum from host16\n"
                             f"// loomcc-ref: {'host16' if widen else 'tcc-rom'}\n" + prog)
         made.append(test)
+
+    with ThreadPoolExecutor(os.cpu_count() or 2) as pool:
+        list(pool.map(prepare, seeds))
     print(f"{len(made)} programs in {out}")
     js = work / "results.json"
     # 816-tcc times out on --widen programs (and cannot build --shapes).

@@ -1,0 +1,54 @@
+name: Fuzz
+
+# Random programs, compiled, run as ROMs and compared with clang.
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      first:
+        description: First seed (default from the run number)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: ${{ matrix.kind }} ${{ matrix.opt }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [--stores, --narrow, --stmts 20, --loom, --recursion, --widen, --shapes, --csmith]
+        opt: [-O0, -O2]
+    env:
+      PVSNESLIB_HOME: ${{ github.workspace }}/.pvsneslib
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y csmith clang llvm
+      - uses: actions/cache@v4
+        id: pvsneslib
+        with:
+          path: .pvsneslib
+          key: pvsneslib-${{ runner.os }}-${{ hashFiles('testbed/pvsneslib/build.sh') }}
+      - if: steps.pvsneslib.outputs.cache-hit != 'true'
+        run: testbed/pvsneslib/build.sh "$PVSNESLIB_HOME"
+      - run: cargo build --release --workspace
+      - name: 200 programs
+        env:
+          FIRST: ${{ inputs.first }}
+          KIND: ${{ matrix.kind }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          first=${FIRST:-$((100000 + GITHUB_RUN_NUMBER * 200))}
+          LLVM_BIN=$(dirname "$(readlink -f "$(command -v lli)")") \
+            python3 tests/tests/t7-random/run.py $KIND --seeds "$first-$((first + 199))" -j 4 "$OPT" --dir fuzz-out
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz${{ matrix.kind }}${{ matrix.opt }}
+          path: fuzz-out

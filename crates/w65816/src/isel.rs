@@ -3305,9 +3305,10 @@ impl<'a> Gen<'a> {
                 self.i("sbc", Mode::Imm(w(min)));
             }
             self.i("cmp", Mode::Imm(w(span)));
-            self.i("bcc", Mode::Label(format!("{}_in", ld)));
+            let inside = self.fresh();
+            self.i("bcc", Mode::Label(inside.clone()));
             self.i("brl", Mode::Label(ld.clone()));
-            self.label(format!("{}_in", ld));
+            self.label(inside);
             let table = self.fresh();
             self.i("asl", Mode::Acc);
             self.i("tax", Mode::Implied);

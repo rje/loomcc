@@ -22,7 +22,7 @@ const USAGE: &str = "\
 usage: loomcc-tests [options] [test paths or directories...]
 
   --loomcc PATH        loomcc binary (default: $LOOMCC, else the workspace's
-                       target/debug/loomcc, else target/release/loomcc)
+                       target/release/loomcc, else target/debug/loomcc)
   --tier LIST          tiers to run, comma separated: t1,t2,...,t7 or all (default all)
   --filter TEXT        only tests whose path contains TEXT
   --refs [LIST]        also run the reference tools (default list: the
@@ -151,7 +151,7 @@ fn real_main() -> Result<i32, String> {
         // The suite lives in tests/ of the loomcc workspace.
         let debug = root.join("../target/debug/loomcc");
         let release = root.join("../target/release/loomcc");
-        let guess = if !debug.exists() && release.exists() { release } else { debug };
+        let guess = if release.exists() { release } else { debug };
         loomcc = Some(guess.canonicalize().unwrap_or(guess));
     }
     let loomcc = loomcc.unwrap();

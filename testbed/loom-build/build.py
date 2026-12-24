@@ -42,7 +42,7 @@ WLA = PVS / "devkitsnes/bin/wla-65816"
 LINK = PVS / "devkitsnes/bin/wlalink"
 LIB = PVS / "pvsneslib/lib/LoROM_FastROM"
 LOOMCC = Path(os.environ.get("LOOMCC", Path(__file__).resolve().parents[2] / "target/debug/loomcc"))
-BG = ["taskpolicy", "-b", "nice", "-n", "19"]
+BG = (["taskpolicy", "-b"] if shutil.which("taskpolicy") else []) + ["nice", "-n", "19"]
 DEFS = ["-DNDEBUG=1", "-DLOOM_TARGET_PVSNESLIB=1", "-DLOOM_GENERATED_POOLS=1"]
 
 

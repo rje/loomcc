@@ -17,6 +17,8 @@ struct Bg {
 
 pub struct Ppu {
     pub vram: Vec<u16>,
+    /// Writes to video memory outside blanking, which a console ignores.
+    pub lost_writes: u64,
     pub cgram: [u16; 256],
     pub oam: [u8; 544],
     /// 15-bit colours, `WIDTH` per line, brightness applied.
@@ -58,6 +60,7 @@ impl Ppu {
     pub fn new(pal: bool) -> Ppu {
         Ppu {
             vram: vec![0; 0x8000],
+            lost_writes: 0,
             cgram: [0; 256],
             oam: [0; 544],
             frame: vec![0; WIDTH * 239],
@@ -189,6 +192,7 @@ impl Ppu {
             }
             0x18 | 0x19 => {
                 let hi = r == 0x19;
+                self.lost_writes += !vram_ok as u64;
                 if vram_ok {
                     let a = self.vmap();
                     let w = &mut self.vram[a];

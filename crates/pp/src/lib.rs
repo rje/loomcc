@@ -118,6 +118,8 @@ pub struct Options {
     pub defines: Vec<Define>,
     /// Predefine the loomcc target macros (`__loomcc__`, `__65816__`, ...).
     pub target_macros: bool,
+    /// `long long` has 64 bits, not 32.
+    pub long_long_64: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -238,13 +240,11 @@ impl Preprocessor {
                  #define __SIZEOF_SHORT__ 2\n\
                  #define __SIZEOF_INT__ 2\n\
                  #define __SIZEOF_LONG__ 4\n\
-                 #define __SIZEOF_LONG_LONG__ 8\n\
                  #define __SIZEOF_POINTER__ 4\n\
                  #define __INT_MAX__ 32767\n\
                  #define __SCHAR_MAX__ 127\n\
                  #define __SHRT_MAX__ 32767\n\
                  #define __LONG_MAX__ 2147483647L\n\
-                 #define __LONG_LONG_MAX__ 9223372036854775807LL\n\
                  #define __SIZE_TYPE__ unsigned int\n\
                  #define __PTRDIFF_TYPE__ int\n\
                  #define __WCHAR_TYPE__ unsigned short\n\
@@ -252,6 +252,11 @@ impl Preprocessor {
                  #define __ORDER_BIG_ENDIAN__ 4321\n\
                  #define __BYTE_ORDER__ __ORDER_LITTLE_ENDIAN__\n",
             );
+            text.push_str(if self.opts.long_long_64 {
+                "#define __SIZEOF_LONG_LONG__ 8\n#define __LONG_LONG_MAX__ 9223372036854775807LL\n"
+            } else {
+                "#define __SIZEOF_LONG_LONG__ 4\n#define __LONG_LONG_MAX__ 2147483647LL\n"
+            });
         }
         for d in self.opts.defines.clone() {
             match d {

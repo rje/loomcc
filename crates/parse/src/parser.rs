@@ -248,7 +248,23 @@ impl<'a> Parser<'a> {
             return Ok(vec![]);
         }
         let loc = self.loc();
-        let specs = self.decl_specs(true)?;
+        let specs = if self.at_untyped_function() {
+            // C89's implicit int, which 816-tcc takes.
+            self.diags.push(Diag::warning(loc, format!("'{}' has no return type: int assumed", self.peek().text)));
+            DeclSpecs {
+                storage: None,
+                thread_local: false,
+                inline: false,
+                noreturn: false,
+                quals: Default::default(),
+                ty: TypeSpec::Keywords(BaseKeywords { int: 1, ..Default::default() }),
+                align: Vec::new(),
+                attrs: Vec::new(),
+                loc,
+            }
+        } else {
+            self.decl_specs(true)?
+        };
         if self.eat(Punct::Semi) {
             return Ok(vec![ExternalDecl::Decl(Declaration { specs, declarators: vec![], loc })]);
         }
@@ -284,6 +300,28 @@ impl<'a> Parser<'a> {
         }
         let decl = self.finish_declaration(specs, first, loc)?;
         Ok(vec![ExternalDecl::Decl(decl)])
+    }
+
+    /// At `name(...) {`, a function definition without a type?
+    fn at_untyped_function(&self) -> bool {
+        let t = self.peek();
+        if t.kind != TokenKind::Ident || is_keyword(&t.text) || self.is_typedef_name(&t.text) || !self.peek_n(1).is_punct(Punct::LParen) {
+            return false;
+        }
+        let (mut depth, mut k) = (0, 1);
+        loop {
+            let t = self.peek_n(k);
+            match &t.kind {
+                TokenKind::Punct(Punct::LParen) => depth += 1,
+                TokenKind::Punct(Punct::RParen) => depth -= 1,
+                _ if t.is_eof() || t.is_punct(Punct::Semi) || t.is_punct(Punct::LBrace) => return false,
+                _ => {}
+            }
+            k += 1;
+            if depth == 0 {
+                return self.peek_n(k).is_punct(Punct::LBrace);
+            }
+        }
     }
 
     /// Declares the parameter names of a function declarator in the current
@@ -1382,7 +1420,8 @@ impl<'a> Parser<'a> {
         }
         if t.is_punct(Punct::PlusPlus) || t.is_punct(Punct::MinusMinus) {
             self.next();
-            let e = self.unary_expr()?;
+            // `++(u8)x` is not C, but 816-tcc takes it (sema checks the type).
+            let e = if self.is_p(Punct::LParen) { self.cast_expr()? } else { self.unary_expr()? };
             let op = if t.is_punct(Punct::PlusPlus) { UnaryOp::PreInc } else { UnaryOp::PreDec };
             return Ok(Expr { kind: ExprKind::Unary(op, Box::new(e)), loc });
         }

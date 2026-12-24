@@ -16,6 +16,7 @@ compares tick by tick: the witness at the end of the first frame in which
 logical_tick_count reaches each tick (all bytes but tick_started at 106),
 and the screenshots keyed by (logical_tick_count, frame within that tick).
 """
+import shutil
 import csv
 import hashlib
 import json
@@ -29,7 +30,7 @@ EMU = os.environ.get(
     "LOOM_EMULATOR",
     str(Path(os.environ.get("LOOM_REPO", Path(__file__).resolve().parents[3] / "loom"))
         / "target/debug/loom-emulator"))
-BG = ["taskpolicy", "-b", "nice", "-n", "19"]
+BG = (["taskpolicy", "-b"] if shutil.which("taskpolicy") else []) + ["nice", "-n", "19"]
 # The emulator runs under plain nice -n 10: in the background QoS band
 # (taskpolicy -b) it gets too little CPU to produce a frame within
 # MesenCore's five-second limit. Compilers and assemblers stay in the band.

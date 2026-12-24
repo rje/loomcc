@@ -33,6 +33,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Low priority, where the system has a way to ask for it.
+LOW = (["taskpolicy", "-b"] if shutil.which("taskpolicy") else []) + ["nice", "-n", "19"]
+
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "external/fetched/gcc/gcc/testsuite/gcc.dg"
 OUT = ROOT / "external/fetched/gcc-dg-errors-wrapped"
@@ -128,7 +131,7 @@ def main():
             rejected[src.name] = "dg-error form not converted (target selector, xfail or line spec)"
             continue
         lines = {int(d.rsplit(":", 1)[1]) for d in ds}
-        r = subprocess.run(["taskpolicy", "-b", "nice", "-n", "19", "clang", "--target=msp430-none-elf", "-fsigned-char", "-std=c17",
+        r = subprocess.run([*LOW, "clang", "--target=msp430-none-elf", "-fsigned-char", "-std=c17",
                             "-pedantic-errors", "-Werror=vla", "-fsyntax-only", "-fno-caret-diagnostics", str(src)],
                            capture_output=True, text=True, cwd=OUT)
         stray = [int(m.group(1)) for m in re.finditer(re.escape(src.name) + r":(\d+):\d+: error:", r.stderr)

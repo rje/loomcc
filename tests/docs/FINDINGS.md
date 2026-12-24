@@ -498,3 +498,27 @@ Test: `t5-snes/data/rom-tables-many-banks.c` compiled as one program. All
 constants went into one section, and wlalink places a section whole in one
 bank. They now go into sections of about 2 KB; a single object larger than a
 bank is an error with its name.
+
+### F49. Two switches with one default gave a label twice (1c79962)
+
+Test: `t4-exec/stmt/two-switches-one-default.c`. The label after a jump
+table's range check was named after the default block, so two dense switches
+in one function that leave to the same block did not assemble. Found by
+building PVSnesLib's `audio/musicHiROM`. It is now a fresh label.
+
+### F50. `long long` was 64 bits, PVSnesLib's `u32` is one (1c79962)
+
+Test: `t5-snes/interop/long-long-is-u32.c`. 816-tcc's `long long` has four
+bytes and 32-bit arithmetic, and `<snes.h>` defines `u32` as `unsigned long
+long`. loomcc refused arithmetic on it and laid out a structure holding one
+differently. `long long` now has 32 bits for the SNES; `--long-long=64`
+brings back C's for `-fsyntax-only` and `--run-ir`, and the suite uses it
+there.
+
+### Extensions taken from 816-tcc
+
+PVSnesLib's examples, and so the games that started from them, use three
+things that are not C. loomcc takes them with a warning: `&(array + 1)` for
+`array + 1`, `++(u8)x` where `x` is a `u8`, and a function defined without a
+return type. Test: `t3-sema/pvsneslib/tcc-extensions.c`.
+

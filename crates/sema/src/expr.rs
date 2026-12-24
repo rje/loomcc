@@ -162,7 +162,15 @@ impl Checker {
             if self.types.is_ptr(fu) {
                 let (pt, pf) = (self.types.pointee(tu).unwrap(), self.types.pointee(fu).unwrap());
                 let void_either = self.types.is_void(pt) || self.types.is_void(pf);
-                if !void_either && !self.types.compatible_unqual(pt, pf) {
+                let int_size = |t: &Types, p| t.is_integer(p).then(|| t.size(p));
+                if !void_either && !self.types.compatible_unqual(pt, pf) && int_size(&self.types, pt).is_some() && int_size(&self.types, pt) == int_size(&self.types, pf) {
+                    self.warn(loc, format!(
+                        "pointer types in {} differ in signedness ('{}' from '{}') [-Wpointer-sign]",
+                        what,
+                        self.types.display(tu),
+                        self.types.display(fu)
+                    ));
+                } else if !void_either && !self.types.compatible_unqual(pt, pf) {
                     self.warn(loc, format!(
                         "incompatible pointer types in {} ('{}' from '{}')",
                         what,
@@ -710,6 +718,12 @@ impl Checker {
                 if let ExprKind::BitField(..) = x.kind {
                     self.error(loc, "cannot take the address of a bit-field");
                 }
+                if let ExprKind::PtrAdd(p, ..) = &x.kind {
+                    if matches!(&p.kind, ExprKind::AddrOf(o) if matches!(self.types.kind(o.ty), TyKind::Array(..))) {
+                        self.warn(loc, "'&' before 'array + index' is not C; ignored, as 816-tcc does");
+                        return x;
+                    }
+                }
                 if !x.is_lvalue() && !self.types.is_func(x.ty) {
                     self.error(loc, "cannot take the address of an rvalue");
                     return x;
@@ -782,7 +796,13 @@ impl Checker {
                 mk(ExprKind::Unary(UnOp::Not, Box::new(x)), Types::INT, loc)
             }
             UnaryOp::PreInc | UnaryOp::PreDec | UnaryOp::PostInc | UnaryOp::PostDec => {
-                let x = self.expr(a);
+                let mut x = self.expr(a);
+                if let ExprKind::Cast(inner) = &x.kind {
+                    if inner.is_lvalue() && self.types.unqual(inner.ty) == self.types.unqual(x.ty) {
+                        self.warn(loc, "a cast is not an lvalue in C; ignored, as 816-tcc does");
+                        x = (**inner).clone();
+                    }
+                }
                 self.check_modifiable(&x, loc);
                 let step = if let Some(p) = self.types.pointee(x.ty) {
                     if self.types.is_void(p) { 1 } else { self.types.size(p) }

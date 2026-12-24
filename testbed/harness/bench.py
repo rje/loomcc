@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""loomcc testbed: build one benchmark ROM in one variant, run it in
-loom-emulator, and report code bytes, instructions and master clocks.
+"""loomcc testbed: build one benchmark ROM in one variant, run it in an
+emulator, and report code bytes, instructions and master clocks.
 
     bench.py <bench-dir> <variant> <outdir>     variant: tcc | asm | loomcc | host
 
@@ -31,13 +31,12 @@ OPT = PVS / "devkitsnes/tools/816-opt"
 LIBDIR = PVS / "pvsneslib/lib/LoROM_FastROM"
 LIBS = ["crt0_snes.obj", "libc.obj", "libm.obj", "libtcc.obj"]
 SYS_INCLUDES = [PVS / "pvsneslib/include", PVS / "devkitsnes/include"]
-# loom-emulator, from a Loom checkout ($LOOM_REPO) built with --features mesen-core.
-EMULATOR = Path(os.environ.get(
-    "LOOM_EMULATOR",
-    Path(os.environ.get("LOOM_REPO", REPO.parent / "loom")) / "target/debug/loom-emulator"))
+# $LOOM_EMULATOR (a loom-emulator built with --features mesen-core), or this
+# repository's emulator, whose `trace` command takes the same options.
+EMULATOR = Path(os.environ.get("LOOM_EMULATOR", REPO / "target/release/loomcc-emu"))
 # The loomcc variant compiles unit.c with this command:
 #   $LOOMCC -S [-I dir]... [-D def]... unit.c -o unit.asm
-LOOMCC = os.environ.get("LOOMCC", str(REPO / "target/debug/loomcc"))
+LOOMCC = os.environ.get("LOOMCC", str(REPO / "target/release/loomcc"))
 
 NICE = (["taskpolicy", "-b"] if shutil.which("taskpolicy") else []) + ["nice", "-n", "19"]
 # The emulator runs under plain nice -n 10: in the background QoS band

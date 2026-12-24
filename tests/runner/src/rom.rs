@@ -180,6 +180,7 @@ fn run_builtin(rom: &Path, symbols: [u32; 5], max_frames: u32, fill: u8) -> Resu
     let [done, status, result, outlen, diff] = symbols;
     let bytes = std::fs::read(rom).map_err(|e| e.to_string())?;
     let mut s = loomcc_emu::Snes::new(bytes, fill)?;
+    s.draw = false;
     // Until crt0 and the harness have run, `done` holds garbage.
     s.run_frame();
     while s.frame < max_frames as u64 && s.peek16(done) != 1 && s.faults.is_empty() {

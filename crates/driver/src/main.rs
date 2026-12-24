@@ -104,7 +104,7 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
             prefix: &if args.mode == Mode::Assembly { format!("{tag}_") } else { String::new() },
             opt_level: args.opt,
             no_inline_into: no_inline,
-            no_warnings: args.no_warnings,
+            quiet: args.quiet,
         })
     };
     let c = compile(&no_inline);
@@ -157,7 +157,7 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
                     loomcc_w65816::BANK_BYTES
                 )
             });
-            for w in split.chain(o.warnings.iter().cloned()).filter(|_| !args.no_warnings) {
+            for w in split.chain(o.warnings.iter().cloned()).filter(|_| !args.quiet.all) {
                 eprintln!("loomcc: warning: {w}");
                 warnings += 1;
             }
@@ -194,7 +194,7 @@ fn each_file(args: &Args) -> Result<ExitCode, String> {
             }
         };
         let mut report = |pp: &Preprocessor, diags: &[loomcc_pp::Diag]| {
-            for d in loomcc::shown(diags, args.no_warnings) {
+            for d in loomcc::shown(diags, args.quiet) {
                 eprintln!("{}", pp.sources.render(d));
                 failed |= d.level == Level::Error || args.warnings_are_errors && d.level == Level::Warning;
             }
@@ -218,7 +218,7 @@ fn each_file(args: &Args) -> Result<ExitCode, String> {
                     continue;
                 }
                 let name = input.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                let (_, diags) = loomcc_sema::check(&unit, &name, loomcc_sema::types::Layout::snes());
+                let (_, diags) = loomcc_sema::check(&unit, &name, loomcc::layout(&args.pp));
                 report(&pp, &diags);
             }
         }

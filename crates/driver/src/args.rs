@@ -27,6 +27,7 @@ options:
   -O0, -O1, -O2         optimisation level (default -O2; -Os and -O3 are -O2)
   -std=STANDARD         accepted for c89 to c17; loomcc always compiles C17
   -w                    no warnings
+  -Wno-pointer-sign     no warnings for char * given as unsigned char * and so on
   -Werror               a warning is an error
   -Wall, -Wextra, ...   accepted; loomcc's warnings are always on
   -MMD, -MF FILE        write make dependencies (to the output's name with .d)
@@ -35,6 +36,8 @@ options:
   --entry=NAME          the function the startup code calls (default main)
   --asm-callbacks=FILE.asm     hand assembly whose jsl targets are C functions
   --stack-budget=BYTES  hardware stack the program may use (default 7632)
+  --long-long=64        standard C's long long, for -fsyntax-only and --run-ir;
+                        by default it has 32 bits, as in 816-tcc
   --no-target-macros    do not predefine __loomcc__, __65816__, ...
   --help, --version
 
@@ -64,7 +67,7 @@ pub struct Args {
     pub mode: Mode,
     pub output: Option<PathBuf>,
     pub opt: u8,
-    pub no_warnings: bool,
+    pub quiet: crate::Quiet,
     pub warnings_are_errors: bool,
     /// Where to write make dependencies.
     pub depfile: Option<PathBuf>,
@@ -96,7 +99,7 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
         mode: Mode::Preprocess,
         output: None,
         opt: 2,
-        no_warnings: false,
+        quiet: Default::default(),
         warnings_are_errors: false,
         depfile: None,
         hirom: false,
@@ -180,13 +183,16 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     "-O2" | "-O3" | "-Os" => a.opt = 2,
                     "-nostdinc" => nostdinc = true,
                     "--no-target-macros" => a.pp.target_macros = false,
-                    "-w" => a.no_warnings = true,
+                    "--long-long=32" => a.pp.long_long_64 = false,
+                    "--long-long=64" => a.pp.long_long_64 = true,
+                    "-w" => a.quiet.all = true,
                     "-Werror" => a.warnings_are_errors = true,
                     "-MMD" | "-MD" => deps = true,
                     "-F" | "-ansi" | "-pedantic" => {}
                     "-H" => a.hirom = true,
                     "-c" => return Err("loomcc writes assembly, not objects: use -S with all the program's C files, then wla-65816".into()),
                     o if o.starts_with("-O") => return Err(format!("unknown optimisation level {o} (-O0, -O1 or -O2)")),
+                    "-Wno-pointer-sign" => a.quiet.pointer_sign = true,
                     o if o.starts_with("-W") => {}
                     o if o.starts_with('-') && o.len() > 1 => return Err(format!("unknown option {o}")),
                     file => a.inputs.push(file.into()),

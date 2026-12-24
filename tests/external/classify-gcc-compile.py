@@ -14,8 +14,12 @@ GPL-3.0-or-later: never copied into this repository.
 import importlib.util
 import subprocess
 import sys
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+# Low priority, where the system has a way to ask for it.
+LOW = (["taskpolicy", "-b"] if shutil.which("taskpolicy") else []) + ["nice", "-n", "19"]
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "external/fetched/gcc/gcc/testsuite/gcc.c-torture/compile"
@@ -26,7 +30,7 @@ spec.loader.exec_module(cg)
 
 
 def clang16(p):
-    r = subprocess.run(["taskpolicy", "-b", "nice", "-n", "19", "clang", "--target=msp430-none-elf", "-fsigned-char", "-std=c17", "-pedantic-errors", "-Werror=vla", "-fsyntax-only",
+    r = subprocess.run([*LOW, "clang", "--target=msp430-none-elf", "-fsigned-char", "-std=c17", "-pedantic-errors", "-Werror=vla", "-fsyntax-only",
                         "-D__builtin_abort=abort", "-D__attribute__(x)=", str(p)], capture_output=True, text=True)
     return None if r.returncode == 0 else "clang (16-bit int) rejects it: " + (r.stderr.strip().splitlines() or ["?"])[0][-100:]
 

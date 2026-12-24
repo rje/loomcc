@@ -6,8 +6,10 @@ typedef short int16_t;
 typedef unsigned short uint16_t;
 typedef long int32_t;
 typedef unsigned long uint32_t;
+#if __SIZEOF_LONG_LONG__ == 8
 typedef long long int64_t;
 typedef unsigned long long uint64_t;
+#endif
 typedef int intptr_t;
 typedef unsigned int uintptr_t;
 typedef long intmax_t;

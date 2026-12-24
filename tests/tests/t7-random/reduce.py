@@ -32,6 +32,9 @@ ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 from run import host16_checksum, CSMITH_DIR  # noqa: E402
 
+# Low priority, where the system has a way to ask for it.
+LOW = (["taskpolicy", "-b"] if shutil.which("taskpolicy") else []) + ["nice", "-n", "19"]
+
 UB_WARNINGS = ["-Werror=uninitialized", "-Werror=sometimes-uninitialized", "-Werror=return-type",
                "-Werror=implicit-function-declaration", "-Werror=implicit-int", "-Werror=array-bounds",
                "-Werror=division-by-zero", "-Werror=shift-count-overflow", "-Werror=shift-count-negative",
@@ -104,7 +107,7 @@ sys.exit(0 if bad else 1)
     if first.returncode != 0:
         print("the program is not interesting to begin with (loomcc agrees with host16, or host16 rejects it)")
         return 1
-    subprocess.run(["taskpolicy", "-b", "nice", "-n", "19", "creduce", "--n", "1" if mode == "rom" else "2", str(check), "prog.c"], cwd=work)
+    subprocess.run([*LOW, "creduce", "--n", "1" if mode == "rom" else "2", str(check), "prog.c"], cwd=work)
     ck = host16_checksum(work / "prog.c", work, extra)
     header = (f"// loomcc-do: run\n// loomcc-int: 16\n// loomcc-options: -DEXPECTED={ck}u"
               + (" -I%ROOT%/tests/t7-random/csmith" if csmith else "")

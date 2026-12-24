@@ -659,12 +659,79 @@ class Gen:
         return f"{pad}{{ u16 w, a = (u16)({self.expr('u16', env, 1)}); for (w = 0; w < {n}u; w++) a = shared_mix(a, w); {t} = ({tt})(({tt}){t} + ({tt})a); }}"
 
 
+STORES_HEAD = """struct Pair { u8 x; i16 y; } pair, *pp = &pair;
+u16 arr[16] = {0, 1, 2, 256, 65535u, 128, 32768u, 7, 0, 0, 9, 4, 3, 2, 1, 0};
+u16 ga, gb, gn, hv;
+u8 gc;
+u32 gw;
+"""
+
+
+def stores_program(seed):
+    """Short functions that compute a value, store it and test it at once
+    (what F38, F40 and F41 got wrong), over small and boundary values."""
+    r = random.Random(seed)
+
+    def ex(d=0):
+        if d > 1 or r.random() < 0.25:
+            return r.choice(["ga", "gb", "gn", "gc", "gw", str(r.choice([0, 1, 2, 7, 8, 15, 128, 255, 256, 32767])),
+                             "arr[gn]", "pp->x", "pp->y"])
+        op = r.choice(["<<", ">>", "<<", ">>", "+", "-", "&", "|", "^", "*", "/", "%", "<", "==", "!"])
+        x, y = ex(d + 1), ex(d + 1)
+        if op in ("<<", ">>"):
+            return f"((u16){x} {op} ({r.choice(['gn', 'gn', 'gb', '3'])} & {r.choice([7, 15])}))"
+        if op in ("/", "%"):
+            return f"((u16){x} {op} ((u16){y} | 1u))"
+        if op in ("*", "+", "-"):
+            return f"((u16){x} {op} (u16){y})"
+        return f"(!{x})" if op == "!" else f"({x} {op} {y})"
+
+    types = [r.choice(list(TYPES)) for _ in range(4)]
+    o = ['#include "loomcc-test.h"', STORES_HEAD]
+    o += [f"{r.choice(['', '', 'static '])}{types[i]} g{i};" for i in range(3)]
+    o.append(f"static u16 f(void) {{\n  {types[3]} l = 0;\n  u16 k = 0;")
+    for i in range(r.randint(2, 5)):
+        g, e = r.choice(["g0", "g1", "g2", "l", "pair.x", "pair.y", "arr[gn]"]), ex()
+        c = r.choice([g, f"!{g}", f"{g} == 0", f"{g} != 0", f"(i16){g} < 0", f"{g} > {r.choice([0, 1, 127])}"])
+        o.append(r.choice([
+            f"  {g} = {e}; if ({c}) k += {r.randint(1, 99)}; else k ^= {r.randint(1, 999)};",
+            f"  if (({g} = {e}) != 0) k = (u16)(k * 3u + {i + 1});",
+            f"  {g} = {e}; k = ({c}) ? k + 5u : k * 7u + 1u;",
+            f"  {g} = {e}; while ({c}) {{ k++; if (k & 3) break; {g} = 0; }}",
+            f"  l = {e}; {g} = l; if (l) k += 11; k ^= (u16){g};",
+        ]))
+    o.append("""  return k;
+}
+#ifdef LOOMCC_T7_PRINT
+int printf(const char *, ...);
+#endif
+int main(void) {
+  u16 i, h = 0;
+  for (i = 0; i < 12; i++) {
+    gn = i; ga = i * 4099u; gb = arr[i]; gc = (u8)(i * 37u); gw = (u32)ga * gb; pair.x = (u8)i; pair.y = 5 - (i16)i;
+    hv = f();
+    h = (u16)(h * 5u + hv);
+  }
+#ifdef LOOMCC_T7_PRINT
+  printf("%u\\n", (unsigned)h);
+  return 0;
+#else
+  return h != EXPECTED;
+#endif
+}
+""")
+    return "\n".join(o)
+
+
 def main(argv):
     if len(argv) < 2:
         print(__doc__, file=sys.stderr)
         return 2
     seed = int(argv[1])
     stmts = int(argv[argv.index("--stmts") + 1]) if "--stmts" in argv else 12
+    if "--stores" in argv:
+        sys.stdout.write(stores_program(seed))
+        return 0
     g = Gen(seed, stmts, narrow="--narrow" in argv, shapes="--shapes" in argv, recursion="--recursion" in argv, loom="--loom" in argv, widen="--widen" in argv)
     g.small = "--small" in argv
     sys.stdout.write(g.program())

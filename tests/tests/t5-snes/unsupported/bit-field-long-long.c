@@ -1,4 +1,5 @@
 // loomcc-do: compile
+// loomcc-options: --long-long=64
 // loomcc-ref:
 // 64-bit types are not supported by the 65816 backend: a long long
 // bit-field wider than 32 bits is an error, not a shift-count underflow

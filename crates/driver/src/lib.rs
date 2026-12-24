@@ -28,14 +28,21 @@ pub fn is_builtin_header(p: &Path) -> bool {
     p.starts_with(BUILTIN_DIR)
 }
 
-/// The diagnostics to show: without warnings, their notes go too.
-pub fn shown(diags: &[Diag], no_warnings: bool) -> Vec<&Diag> {
+/// Which warnings to leave out.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Quiet {
+    pub all: bool,
+    pub pointer_sign: bool,
+}
+
+/// The diagnostics to show; the notes of a warning left out go too.
+pub fn shown(diags: &[Diag], quiet: Quiet) -> Vec<&Diag> {
     let mut hidden = false;
     diags
         .iter()
         .filter(|d| {
             if d.level != Level::Note {
-                hidden = no_warnings && d.level == Level::Warning;
+                hidden = d.level == Level::Warning && (quiet.all || quiet.pointer_sign && d.msg.ends_with("[-Wpointer-sign]"));
             }
             !hidden
         })
@@ -43,6 +50,7 @@ pub fn shown(diags: &[Diag], no_warnings: bool) -> Vec<&Diag> {
 }
 
 use loomcc_pp::{Diag, Level, Options, Preprocessor, SourceMap, Token};
+use loomcc_sema::types::Layout;
 use std::path::Path;
 
 pub struct Preprocessed {
@@ -103,10 +111,18 @@ impl Checked {
     }
 }
 
+pub fn layout(opts: &Options) -> Layout {
+    if opts.long_long_64 {
+        Layout::long_long_64()
+    } else {
+        Layout::snes()
+    }
+}
+
 pub fn check(path: &Path, opts: &Options) -> Result<Checked, String> {
     let parsed = parse(path, opts)?;
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let (unit, diags) = loomcc_sema::check(&parsed.unit, &name, loomcc_sema::types::Layout::snes());
+    let (unit, diags) = loomcc_sema::check(&parsed.unit, &name, layout(opts));
     Ok(Checked { parsed, unit, diags })
 }
 
@@ -120,7 +136,7 @@ pub struct Request<'a> {
     pub opt_level: u8,
     /// Functions to inline nothing into.
     pub no_inline_into: &'a std::collections::HashSet<String>,
-    pub no_warnings: bool,
+    pub quiet: Quiet,
 }
 
 /// The result of compiling a set of files.
@@ -135,8 +151,8 @@ pub struct Compiled {
 }
 
 impl Compiled {
-    fn report(&mut self, sources: &SourceMap, diags: &[Diag], no_warnings: bool) {
-        for d in shown(diags, no_warnings) {
+    fn report(&mut self, sources: &SourceMap, diags: &[Diag], quiet: Quiet) {
+        for d in shown(diags, quiet) {
             self.messages.push_str(&sources.render(d));
             self.messages.push('\n');
             self.failed |= d.level == Level::Error;
@@ -155,7 +171,7 @@ pub fn compile_ir(r: &Request) -> Compiled {
             Ok(c) => {
                 let pre = c.parsed.pre;
                 for diags in [&pre.diags, &c.parsed.diags, &c.diags] {
-                    out.report(&pre.sources, diags, r.no_warnings);
+                    out.report(&pre.sources, diags, r.quiet);
                 }
                 out.included.extend(pre.included);
                 sources.push(pre.sources);
@@ -172,7 +188,7 @@ pub fn compile_ir(r: &Request) -> Compiled {
     }
     let (mut m, diags) = loomcc_ir::lower::lower_units_prefixed(&units, r.prefix);
     for (ui, d) in &diags {
-        out.report(&sources[*ui], std::slice::from_ref(d), r.no_warnings);
+        out.report(&sources[*ui], std::slice::from_ref(d), r.quiet);
     }
     if !out.failed {
         loomcc_opt::optimize_module(&mut m, &loomcc_opt::Options { level: r.opt_level, inline: true, no_inline_into: r.no_inline_into.clone() });

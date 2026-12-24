@@ -1,0 +1,46 @@
+# Builds a PVSnesLib project's C with loomcc.
+#
+# In the project's Makefile, replace
+#     include ${PVSNESLIB_HOME}/devkitsnes/snes_rules
+# with
+#     include /path/to/loomcc/pvsneslib/loomcc_rules
+#
+# Everything else (assembly, graphics, sound, linking) is done by PVSnesLib's
+# own rules. loomcc compiles all the C files together into one object, so
+# every C file of the project is compiled again when one changes.
+#
+#     LOOMCC       the compiler (default: loomcc on the PATH)
+#     LOOMCCFLAGS  more options for it, such as -O1 -Wno-pointer-sign (the default)
+
+LOOMCC ?= loomcc
+# PVSnesLib's functions take u8 *, and its own examples pass them char *.
+LOOMCCFLAGS ?= -Wno-pointer-sign
+
+ifeq ($(origin SRC), undefined)
+    SRC := src
+endif
+loomcc_sources := $(wildcard *.c $(SRC)/*.c $(SRC)/*/*.c $(SRC)/*/*/*.c)
+
+# snes_rules builds and links an object for each name in CFILES. Give it one,
+# in a folder that its search for .asm files leaves out.
+loomcc_dir := .loomcc
+ifneq ($(loomcc_sources),)
+    override CFILES := $(loomcc_dir)/$(ROMNAME).c
+else
+    override CFILES :=
+endif
+
+include $(PVSNESLIB_HOME)/devkitsnes/snes_rules
+
+$(loomcc_dir)/$(ROMNAME).asm: $(loomcc_sources)
+	@echo Compiling with loomcc ... $(notdir $(loomcc_sources))
+	@mkdir -p $(loomcc_dir)
+	$(LOOMCC) $(CFLAGS) $(if $(filter 1,$(HIROM)),-H) $(LOOMCCFLAGS) -S -MMD $(loomcc_sources) -o $@
+
+.SECONDARY: $(loomcc_dir)/$(ROMNAME).asm
+-include $(loomcc_dir)/$(ROMNAME).d
+
+.PHONY: cleanLoomcc
+cleanBuildRes: cleanLoomcc
+cleanLoomcc:
+	@rm -rf $(loomcc_dir)

@@ -120,19 +120,27 @@ pub struct EnumInfo {
 }
 
 /// Target data model. `Layout::snes()` is 816-tcc's (pointers four bytes,
-/// aligned to four inside structs) with a 32-bit `long`.
+/// aligned to four inside structs; `long long` 32 bits, which PVSnesLib's
+/// `u32` depends on) with a 32-bit `long`.
 #[derive(Clone, Debug)]
 pub struct Layout {
     pub ptr_size: u64,
     pub ptr_align: u64,
     pub long_size: u64,
     pub long_align: u64,
+    pub llong_size: u64,
     pub llong_align: u64,
 }
 
 impl Layout {
     pub fn snes() -> Layout {
-        Layout { ptr_size: 4, ptr_align: 4, long_size: 4, long_align: 4, llong_align: 4 }
+        Layout { ptr_size: 4, ptr_align: 4, long_size: 4, long_align: 4, llong_size: 4, llong_align: 4 }
+    }
+
+    /// With standard C's 64-bit `long long`, which only the front end and the
+    /// IR interpreter have.
+    pub fn long_long_64() -> Layout {
+        Layout { llong_size: 8, ..Layout::snes() }
     }
 
     /// Natural 65816 layout (pointers aligned to two) — for experiments on
@@ -352,7 +360,7 @@ impl Types {
                 IntKind::Char | IntKind::SChar | IntKind::UChar => 1,
                 IntKind::Short | IntKind::UShort | IntKind::Int | IntKind::UInt => 2,
                 IntKind::Long | IntKind::ULong => self.layout.long_size,
-                IntKind::LongLong | IntKind::ULongLong => 8,
+                IntKind::LongLong | IntKind::ULongLong => self.layout.llong_size,
             },
             TyKind::Float(FloatKind::Float) => 4,
             TyKind::Float(_) => 8,

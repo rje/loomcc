@@ -14,7 +14,11 @@ import re
 import subprocess
 import sys
 import tempfile
+import shutil
 from pathlib import Path
+
+# Low priority, where the system has a way to ask for it.
+LOW = (["taskpolicy", "-b"] if shutil.which("taskpolicy") else []) + ["nice", "-n", "19"]
 
 PVS = Path(os.environ.get("PVSNESLIB_HOME", Path.home() / "Library/Loom/Toolchains/v0/artifacts/pvsneslib"))
 TCC = PVS / "devkitsnes/bin/816-tcc"
@@ -33,7 +37,7 @@ def main(argv):
         src.write_text("#include <stddef.h>\n" + prelude + "\nconst unsigned short probe[] = {\n"
                        + ",\n".join(f"  (unsigned short)({e})" for e in exprs) + "\n};\n")
         out = Path(d) / "probe.ps"
-        r = subprocess.run(["taskpolicy", "-b", "nice", "-n", "19", str(TCC), f"-I{PVS / 'devkitsnes/include'}", f"-I{HARNESS}",
+        r = subprocess.run([*LOW, str(TCC), f"-I{PVS / 'devkitsnes/include'}", f"-I{HARNESS}",
                             "-c", str(src), "-o", str(out)], capture_output=True, text=True)
         if r.returncode != 0:
             print(r.stdout + r.stderr, file=sys.stderr)

@@ -355,7 +355,7 @@ fn run_loomcc(job: &Job, t: &Test, cfg: &Config, work: &Path, log: &mut String) 
     match job.mode.as_str() {
         "E" => {
             let mut args = t.options.clone();
-            args.push("-E".into());
+            args.extend(["--long-long=64".into(), "-E".into()]);
             args.push(file.clone());
             let out = exec::run(lc, &args, dir, timeout(t, 120));
             rom::log_cmd(log, &out);
@@ -375,7 +375,7 @@ fn run_loomcc(job: &Job, t: &Test, cfg: &Config, work: &Path, log: &mut String) 
         "syntax" => {
             let mut args = vec![harness_inc(cfg)];
             args.extend(t.options.clone());
-            args.push("-fsyntax-only".into());
+            args.extend(["--long-long=64".into(), "-fsyntax-only".into()]);
             args.push(file.clone());
             let out = exec::run(lc, &args, dir, timeout(t, 120));
             rom::log_cmd(log, &out);
@@ -415,7 +415,8 @@ fn run_loomcc(job: &Job, t: &Test, cfg: &Config, work: &Path, log: &mut String) 
             let mut args = vec![harness_inc(cfg)];
             args.extend(cfg.opt_level.clone());
             args.extend(t.options.clone());
-            args.push("--run-ir".into());
+            // The tests expect C's long long; in ROMs it has 32 bits.
+            args.extend(["--long-long=64".into(), "--run-ir".into()]);
             args.push(file.clone());
             for s in t.extra_sources.iter().chain(t.tcc_sources.iter()) {
                 args.push(s.clone());
