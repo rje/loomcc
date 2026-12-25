@@ -41,6 +41,11 @@ fn count(lines: &[&str], what: &str) -> usize {
     lines.iter().filter(|l| **l == what).count()
 }
 
+/// Calls of `func`, at the end of a function as a jump.
+fn calls(lines: &[&str], func: &str) -> usize {
+    count(lines, &format!("jsl {func}")) + count(lines, &format!("jml {func}"))
+}
+
 #[test]
 fn a_reload_whose_flags_are_tested_stays() {
     let a = asm(&["unsigned g; int f(unsigned n) { g = 1u << n; if (g) return 7; return 9; }"]);
@@ -87,8 +92,8 @@ fn interrupt_code_calls_its_own_copy_through_a_pointer() {
         "{HELPER} void nmiSet(void (*)(void)); unsigned d[4]; void (*hook)(unsigned *) = helper;
          void on_nmi(void) {{ hook(d); }} int main(void) {{ nmiSet(on_nmi); for (;;) hook(d); }}"
     )]);
-    assert_eq!(count(&body(&a, "on_nmi"), "jsl lcb_helper__nmi"), 1, "{}", a);
-    assert_eq!(count(&body(&a, "main"), "jsl lcb_helper__nmi"), 0, "{}", a);
+    assert_eq!(calls(&body(&a, "on_nmi"), "lcb_helper__nmi"), 1, "{}", a);
+    assert_eq!(calls(&body(&a, "main"), "lcb_helper__nmi"), 0, "{}", a);
 }
 
 #[test]
@@ -98,8 +103,8 @@ fn a_handler_defined_in_another_unit_is_an_interrupt_root() {
                 int main(void) { nmiSet(on_nmi); for (;;) helper(e); }";
     for units in [[main, &handler[..]], [&handler[..], main]] {
         let a = asm(&units);
-        assert_eq!(count(&body(&a, "on_nmi"), "jsl lcb_helper__nmi"), 1, "{}", a);
-        assert_eq!(count(&body(&a, "main"), "jsl lcb_helper"), 1, "{}", a);
+        assert_eq!(calls(&body(&a, "on_nmi"), "lcb_helper__nmi"), 1, "{}", a);
+        assert_eq!(calls(&body(&a, "main"), "lcb_helper"), 1, "{}", a);
     }
 }
 
@@ -109,8 +114,8 @@ fn main_line_code_calls_its_own_copy_of_a_handler() {
         "{HELPER} void nmiSet(void (*)(void)); unsigned d[4]; void on_nmi(void) {{ helper(d); }}
          int main(void) {{ on_nmi(); nmiSet(on_nmi); for (;;) ; }}"
     )]);
-    assert_eq!(count(&body(&a, "main"), "jsl lcb_on_nmi__main"), 1, "{}", a);
-    assert_eq!(count(&body(&a, "on_nmi__main"), "jsl lcb_helper"), 1, "{}", a);
+    assert_eq!(calls(&body(&a, "main"), "lcb_on_nmi__main"), 1, "{}", a);
+    assert_eq!(calls(&body(&a, "on_nmi__main"), "lcb_helper"), 1, "{}", a);
 }
 
 #[test]
@@ -175,4 +180,12 @@ fn the_entry_assembly_calls_knows_an_interrupt() {
     // Nothing the interrupt calls can come back: no copies.
     let a = asm_with(&[&src.replace("hook(); }", "library(); }")], names(&["hook", "back"]));
     assert!(!a.contains("back__nmi"), "{}", a);
+}
+
+#[test]
+fn a_last_call_is_a_jump() {
+    let a = asm(&["void g(void); void h(unsigned); void f(void) { g(); g(); } void k(void) { h(1); }"]);
+    assert_eq!(body(&a, "f")[1..], ["jsl g", "jml g"], "{}", a);
+    // The argument has to be taken off the stack first.
+    assert_eq!(count(&body(&a, "k"), "jsl h"), 1, "{}", a);
 }

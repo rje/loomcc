@@ -957,6 +957,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         let mut lines = g.lines;
         peephole(&mut lines, &volatile_symbols(f, &mi.frame_symbol(&f.name)));
         let unsplit = lines.clone();
+        tail_calls(&mut lines);
         relax_branches(&mut lines, &mut fresh);
         let bytes = code_bytes(&lines);
         // A function larger than a ROM bank goes into several sections
@@ -1272,6 +1273,24 @@ fn flags_dead(rest: &[Line]) -> bool {
         }
     }
     false
+}
+
+/// A call right before the return: the callee returns to our caller itself.
+/// Nothing of ours is on the stack there, nor any argument.
+fn tail_calls(lines: &mut Vec<Line>) {
+    for k in 1..lines.len() {
+        if matches!(lines[k], Line::Inst { mnem: "rtl", .. }) {
+            if let Line::Inst { mnem: mnem @ "jsl", .. } = &mut lines[k - 1] {
+                *mnem = "jml";
+            }
+        }
+    }
+    let mut after_jump = false;
+    lines.retain(|l| {
+        let dead = after_jump && matches!(l, Line::Inst { mnem: "rtl", .. });
+        after_jump = matches!(l, Line::Inst { mnem: "jml", .. });
+        !dead
+    });
 }
 
 /// Small clean-ups on the emitted lines. `volatile`: symbols whose every
