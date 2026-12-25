@@ -232,7 +232,9 @@ pub fn compile_ir(r: &Request) -> Compiled {
         out.messages.push_str(&format!("loomcc: warning: {w}\n"));
         out.warnings += 1;
     }
-    if let Some(public) = r.public {
+    let mut public = r.public.cloned();
+    if let Some(public) = &mut public {
+        public.extend(m.asm_names().map(String::from));
         for f in &mut m.funcs {
             f.exported &= public.contains(&f.name);
         }
@@ -240,10 +242,7 @@ pub fn compile_ir(r: &Request) -> Compiled {
     if !out.failed {
         // For loomcc's own tests: check the IR after each pass.
         let check = cfg!(debug_assertions) || std::env::var_os("LOOMCC_CHECK_IR").is_some();
-        loomcc_opt::optimize_module(
-            &mut m,
-            &loomcc_opt::Options { level: r.opt_level, inline: true, no_inline_into: r.no_inline_into.clone(), public: r.public.cloned(), check },
-        );
+        loomcc_opt::optimize_module(&mut m, &loomcc_opt::Options { level: r.opt_level, inline: true, no_inline_into: r.no_inline_into.clone(), public, check });
     }
     if let Err(e) = loomcc_ir::verify::verify_module(&m) {
         out.messages.push_str(&format!("loomcc: internal IR error: {e}\n"));

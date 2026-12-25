@@ -835,6 +835,9 @@ pub struct Module {
     /// Variables defined elsewhere that are known to be in the bank of the
     /// program's own ($7E, or its mirror at the start of bank 0).
     pub near_externs: std::collections::BTreeSet<String>,
+    /// Assembly between the C: routines (called as external functions), by
+    /// name, and what stands outside functions, without one.
+    pub asm: Vec<(Option<String>, String)>,
 }
 
 impl Module {
@@ -844,6 +847,11 @@ impl Module {
 
     pub fn global(&self, name: &str) -> Option<&Global> {
         self.globals.iter().find(|g| g.name == name)
+    }
+
+    /// Every name in the assembly between the C.
+    pub fn asm_names(&self) -> impl Iterator<Item = &str> {
+        self.asm.iter().flat_map(|(_, t)| t.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')).filter(|w| !w.is_empty())
     }
 
     /// The variables that the data bank register reaches.
@@ -1041,6 +1049,9 @@ pub fn print_module(m: &Module) -> String {
     }
     for (name, _, _, _) in &m.extern_funcs {
         let _ = writeln!(s, "declare {}", name);
+    }
+    for (name, text) in &m.asm {
+        let _ = writeln!(s, "asm {} {:?}", name.as_deref().unwrap_or("-"), text);
     }
     for f in &m.funcs {
         s.push('\n');

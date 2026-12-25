@@ -39,6 +39,7 @@ pub struct Checker {
     pub(crate) static_local_count: u32,
     pub unit_name: String,
     pub interrupt_roots: HashSet<String>,
+    pub asm: Vec<hir::Assembly>,
     /// The unit names handlers itself (`#pragma loomcc interrupt`).
     pub(crate) interrupt_pragma: bool,
     pub(crate) kr_names: Vec<String>,
@@ -73,6 +74,7 @@ impl Checker {
             static_local_count: 0,
             unit_name: unit_name.to_string(),
             interrupt_roots: HashSet::new(),
+            asm: vec![],
             interrupt_pragma: false,
             kr_names: Vec::new(),
             param_tags: HashMap::new(),
@@ -154,6 +156,14 @@ impl Checker {
                 ast::ExternalDecl::Decl(d) => self.declaration(d, &mut Vec::new()),
                 ast::ExternalDecl::StaticAssert(s) => self.static_assert(s),
                 ast::ExternalDecl::Pragma(p, loc) => self.pragma(p, *loc),
+                ast::ExternalDecl::Asm(..) => {}
+            }
+        }
+        // (It may name what comes after it.)
+        for item in &tu.items {
+            if let ast::ExternalDecl::Asm(text, loc) = item {
+                let a = self.assembly(text, *loc);
+                self.asm.push(a);
             }
         }
         let incomplete = |g: &&hir::Global| !g.is_func && g.defined && self.types.is_record(g.ty) && !self.types.is_complete(g.ty);
@@ -1201,16 +1211,59 @@ impl Checker {
                     }
                 }
             }
-            ast::StmtKind::Asm(_) => {
-                self.error(loc, "inline assembly is not supported");
-                StmtKind::Empty
-            }
+            ast::StmtKind::Asm(text) => StmtKind::Asm(self.assembly(text, loc)),
             ast::StmtKind::Pragma(p) => {
                 self.pragma(p, loc);
                 StmtKind::Empty
             }
         };
         hir::Stmt { kind, loc }
+    }
+
+    /// Finds what the operands of assembly name: static variables and
+    /// functions, which have symbols of their own, and enumeration constants.
+    fn assembly(&mut self, text: &str, loc: Loc) -> hir::Assembly {
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let mut out = vec![];
+        let mut plain = String::new();
+        for line in text.split_inclusive('\n') {
+            let code = line.find(';').unwrap_or(line.len());
+            // The first word is an instruction, a directive or a label.
+            let mut k = line.len() - line.trim_start().len();
+            k += line[k..].find(char::is_whitespace).unwrap_or(line.len() - k);
+            plain.push_str(&line[..k]);
+            while k < line.len() {
+                let rest = &line[k..];
+                let c = rest.chars().next().unwrap();
+                if k >= code {
+                    plain.push_str(rest);
+                    break;
+                }
+                let n = if c == '"' {
+                    rest[1..].find('"').map_or(rest.len(), |e| e + 2)
+                } else if word(c) || c == '$' || c == '.' {
+                    1 + rest[1..].find(|c| !word(c)).unwrap_or(rest.len() - 1)
+                } else {
+                    c.len_utf8()
+                };
+                let name = &rest[..n];
+                k += n;
+                let register = matches!(name, "a" | "x" | "y" | "s" | "A" | "X" | "Y" | "S");
+                match self.lookup(name).filter(|_| !register) {
+                    Some(Sym::Global(g)) if self.globals[g.0 as usize].linkage != hir::Linkage::External => {
+                        out.push(hir::AsmPart::Text(std::mem::take(&mut plain)));
+                        out.push(hir::AsmPart::Symbol(g));
+                    }
+                    Some(Sym::EnumConst(v)) => plain.push_str(&v.to_string()),
+                    Some(Sym::Local(_)) => {
+                        self.error(loc, format!("assembly cannot use '{name}', which has no fixed address: make it static or global"));
+                    }
+                    _ => plain.push_str(name),
+                }
+            }
+        }
+        out.push(hir::AsmPart::Text(plain));
+        out
     }
 
     fn scoped_stmt(&mut self, s: &ast::Stmt) -> hir::Stmt {

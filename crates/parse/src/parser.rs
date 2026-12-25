@@ -314,11 +314,8 @@ impl<'a> Parser<'a> {
             return Ok(vec![ExternalDecl::StaticAssert(self.static_assert()?)]);
         }
         if self.is_kw("asm") || self.is_kw("__asm__") || self.is_kw("__asm") {
-            let t = self.next();
-            self.diags.push(Diag::error(t.loc, "inline assembly is not supported: put it in an .asm file"));
-            self.skip_parens()?;
-            self.expect(Punct::Semi)?;
-            return Ok(vec![]);
+            let loc = self.loc();
+            return Ok(vec![ExternalDecl::Asm(self.assembly()?, loc)]);
         }
         let loc = self.loc();
         let specs = if self.at_untyped_function() {
@@ -487,6 +484,59 @@ impl<'a> Parser<'a> {
             }
             out.push(t.text.to_string());
         }
+    }
+
+    /// `asm volatile ("lines" "of assembly");`: the text.
+    fn assembly(&mut self) -> PResult<String> {
+        let loc = self.next().loc;
+        let _ = self.type_qualifiers()?;
+        while self.eat_kw("inline") || self.eat_kw("goto") {}
+        self.expect(Punct::LParen)?;
+        let mut text = vec![];
+        while self.peek().kind == TokenKind::Str {
+            let t = self.next();
+            let inner = t.text.trim_start_matches("u8");
+            match inner.strip_prefix('"').and_then(|i| i.strip_suffix('"')).map(|i| loomcc_pp::expr::decode_escapes(i, false)) {
+                Some(Ok(bytes)) => text.extend(bytes.into_iter().map(|b| b as u8)),
+                Some(Err(e)) => self.error(t.loc, e),
+                None => self.error(t.loc, "assembly must be an ordinary string"),
+            }
+        }
+        if text.is_empty() {
+            self.error(loc, "expected a string with assembly");
+        }
+        // `: : : "memory"` says what holds for all assembly here.
+        let mut part = 0;
+        while !self.is_p(Punct::RParen) {
+            let t = self.next();
+            if t.is_eof() {
+                self.error(t.loc, "unbalanced parentheses");
+                return Err(());
+            } else if t.is_punct(Punct::Colon) {
+                part += 1;
+            } else if part != 3 {
+                self.error(t.loc, "operands of inline assembly are not supported: use variables that are global or static, by name");
+                self.skip_to_paren()?;
+                break;
+            }
+        }
+        self.expect(Punct::RParen)?;
+        self.expect(Punct::Semi)?;
+        Ok(String::from_utf8_lossy(&text).into_owned())
+    }
+
+    /// Goes to the `)` that closes the one that is open.
+    fn skip_to_paren(&mut self) -> PResult<()> {
+        let mut depth = 0;
+        while depth > 0 || !self.is_p(Punct::RParen) {
+            let t = self.next();
+            if t.is_eof() {
+                self.error(t.loc, "unbalanced parentheses");
+                return Err(());
+            }
+            depth += t.is_punct(Punct::LParen) as i32 - t.is_punct(Punct::RParen) as i32;
+        }
+        Ok(())
     }
 
     /// Skips GNU `__attribute__((...))`, `asm("label")` and C23 `[[...]]`,
@@ -1284,12 +1334,8 @@ impl<'a> Parser<'a> {
                     }
                 }
                 "asm" | "__asm__" | "__asm" => {
-                    self.next();
-                    let _ = self.type_qualifiers()?;
-                    while self.eat_kw("goto") || self.eat_kw("inline") {}
-                    let toks = self.skip_parens()?;
-                    self.expect(Punct::Semi)?;
-                    StmtKind::Asm(toks.join(" "))
+                    let text = self.assembly()?;
+                    StmtKind::Asm(text)
                 }
                 name if self.peek_n(1).is_punct(Punct::Colon) && !is_keyword(name) => {
                     self.next();

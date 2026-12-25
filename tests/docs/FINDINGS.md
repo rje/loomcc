@@ -565,7 +565,8 @@ was evaluated once for the copy and again for the value: `p` moved twice.
 
 Test: `t5-snes/unsupported/inline-asm.c`. `asm("...");` at file scope and
 `int f(void) asm("name")` were accepted and ignored. Both are errors now, as
-inside functions; 816-tcc has no inline assembly either.
+inside functions; 816-tcc has no inline assembly either. (Later loomcc learned it:
+`t5-snes/asm/inline.c`.)
 
 ### F53. A handler stored in nmi_handler was not known to be one (1c79962, rom)
 

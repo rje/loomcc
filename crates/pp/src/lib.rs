@@ -177,6 +177,17 @@ enum GuardState {
     NoGuard,
 }
 
+/// What follows the file's name in `#embed`.
+struct Embed {
+    limit: usize,
+    offset: usize,
+    /// Numbers of 16 bits, low byte first: tile maps, for example.
+    words: bool,
+    prefix: Vec<Token>,
+    suffix: Vec<Token>,
+    if_empty: Vec<Token>,
+}
+
 /// The end-of-included-file marker's spelling (an `Eof` token with this text).
 const END_OF_INCLUDE: &str = "\u{0}end-of-include";
 
@@ -233,7 +244,10 @@ impl Preprocessor {
              #define __STDC_NO_ATOMICS__ 1\n\
              #define __STDC_NO_COMPLEX__ 1\n\
              #define __STDC_NO_THREADS__ 1\n\
-             #define __STDC_NO_VLA__ 1\n",
+             #define __STDC_NO_VLA__ 1\n\
+             #define __STDC_EMBED_NOT_FOUND__ 0\n\
+             #define __STDC_EMBED_FOUND__ 1\n\
+             #define __STDC_EMBED_EMPTY__ 2\n",
         );
         if self.opts.target_macros {
             text.push_str(
@@ -326,7 +340,7 @@ impl Preprocessor {
     }
 
     pub fn is_defined(&self, name: &str) -> bool {
-        self.macros.contains_key(name)
+        self.macros.contains_key(name) || matches!(name, "__has_include" | "__has_include_next" | "__has_embed")
     }
 
     fn push_tokens(&mut self, mut toks: Vec<Token>) {
@@ -835,6 +849,7 @@ impl Preprocessor {
                 self.no_extra(&line, 1, "undef");
             }
             "include" | "include_next" | "import" => self.include(&name),
+            "embed" => self.embed(&name),
             "if" => {
                 let line = self.read_line();
                 let v = self.eval_if(&line, &name);
@@ -850,9 +865,7 @@ impl Preprocessor {
                 let what = name.text.to_string();
                 self.no_extra(&line, 1, &what);
                 let (defined, guard) = match line.first() {
-                    Some(t) if t.kind == TokenKind::Ident => {
-                        (self.macros.contains_key(&*t.text) || matches!(&*t.text, "__has_include" | "__has_include_next"), Some(t.text.clone()))
-                    }
+                    Some(t) if t.kind == TokenKind::Ident => (self.is_defined(&t.text), Some(t.text.clone())),
                     _ => {
                         self.error(name.loc, "macro name missing");
                         (false, None)
@@ -884,8 +897,8 @@ impl Preprocessor {
                 } else {
                     let v = match &*name.text {
                         "elif" => self.eval_if(&line, &name),
-                        "elifdef" => line.first().is_some_and(|t| self.macros.contains_key(&*t.text)),
-                        _ => !line.first().is_some_and(|t| self.macros.contains_key(&*t.text)),
+                        "elifdef" => line.first().is_some_and(|t| self.is_defined(&t.text)),
+                        _ => !line.first().is_some_and(|t| self.is_defined(&t.text)),
                     };
                     if v {
                         self.conds.last_mut().unwrap().taken = true;
@@ -1276,54 +1289,150 @@ impl Preprocessor {
         self.macros.insert(name.text.clone(), Rc::new(m));
     }
 
-    fn include(&mut self, directive: &Token) {
-        let mut line = self.read_line();
-        if line.is_empty() {
-            self.error(directive.loc, "#include expects \"FILENAME\" or <FILENAME>");
-            return;
-        }
-        if line[0].kind == TokenKind::Str && line.len() > 1 {
-            let loc = line[1].loc;
-            self.error(loc, "extra tokens at end of #include directive");
-            line.truncate(1);
-        }
-        if line[0].is_punct(Punct::Lt) && !line.iter().any(|t| t.is_punct(Punct::Gt)) {
-            self.error(directive.loc, "missing terminating '>' character");
-            return;
-        }
-        if !(line[0].kind == TokenKind::Str && line.len() == 1) {
-            // Computed include: expand the line.
-            let expanded = self.expand_list(&line);
-            if expanded.first().is_some_and(|t| t.is_punct(Punct::Lt)) {
-                let mut s = String::from("<");
-                for t in &expanded[1..] {
-                    if t.is_punct(Punct::Gt) {
-                        break;
+    /// The name after `#include` or `#embed`, whether it stands in `<>`, and what follows it.
+    fn file_name(&mut self, directive: &Token, mut line: Vec<Token>) -> Option<(String, bool, Vec<Token>)> {
+        if line.first().is_none_or(|t| t.kind != TokenKind::Str) {
+            // A macro names the file.
+            line = self.expand_list(&line);
+            if line.first().is_some_and(|t| t.is_punct(Punct::Lt)) {
+                let end = line.iter().position(|t| t.is_punct(Punct::Gt));
+                let Some(end) = end else {
+                    self.error(directive.loc, "missing terminating '>' character");
+                    return None;
+                };
+                let mut name = String::new();
+                for t in &line[1..end] {
+                    if t.space && !name.is_empty() {
+                        name.push(' ');
                     }
-                    if t.space && s.len() > 1 {
-                        s.push(' ');
-                    }
-                    s.push_str(&t.text);
+                    name.push_str(&t.text);
                 }
-                s.push('>');
-                line = vec![Token::new(TokenKind::Str, s, directive.loc)];
-            } else {
-                line = expanded;
+                return Some((name, true, line.split_off(end + 1)));
             }
         }
-        let Some(first) = line.first() else {
-            self.error(directive.loc, "#include expects \"FILENAME\" or <FILENAME>");
+        let spelled = line.first().map_or("", |t| &*t.text);
+        let inner = |open: char, close: char| Some(spelled.strip_prefix(open)?.strip_suffix(close)?.to_string());
+        let (name, angled) = match (inner('<', '>'), inner('"', '"')) {
+            (Some(n), _) => (n, true),
+            (_, Some(n)) => (n, false),
+            _ => {
+                self.error(directive.loc, format!("#{} expects \"FILENAME\" or <FILENAME>", directive.text));
+                return None;
+            }
+        };
+        Some((name, angled, line.split_off(1)))
+    }
+
+    /// `#embed "file"`: the file's bytes as a list of numbers, as in C23.
+    fn embed(&mut self, directive: &Token) {
+        let line = self.read_line();
+        let Some((name, angled, rest)) = self.file_name(directive, line) else { return };
+        let Some((path, _)) = self.find_include(&name, angled, false) else {
+            self.error(directive.loc, format!("'{}' file not found", name));
             return;
         };
-        let spelled = first.text.to_string();
-        let (angled, name) = if spelled.starts_with('<') && spelled.ends_with('>') {
-            (true, spelled[1..spelled.len() - 1].to_string())
-        } else if spelled.starts_with('"') && spelled.ends_with('"') && spelled.len() >= 2 {
-            (false, spelled[1..spelled.len() - 1].to_string())
+        let how = match self.embed_parameters(&rest) {
+            Ok(h) => h,
+            Err((loc, e)) => return self.error(loc, e),
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => return self.error(directive.loc, format!("{}: {}", path.display(), e)),
+        };
+        self.included.push(std::fs::canonicalize(&path).unwrap_or(path));
+        let from = how.offset.min(bytes.len());
+        let bytes = &bytes[from..bytes.len().min(from.saturating_add(how.limit))];
+        let mut out = vec![];
+        if bytes.is_empty() {
+            out = how.if_empty;
         } else {
-            self.error(directive.loc, "#include expects \"FILENAME\" or <FILENAME>");
-            return;
-        };
+            if how.words && bytes.len() % 2 == 1 {
+                self.error(directive.loc, format!("'{}' has an odd number of bytes", name));
+            }
+            let mut spelled: HashMap<u16, Rc<str>> = HashMap::new();
+            let mut comma: Token = Token::new(TokenKind::Punct(Punct::Comma), ",", directive.loc);
+            comma.expanded = true;
+            out.extend(how.prefix);
+            for (k, v) in bytes.chunks(1 + how.words as usize).enumerate() {
+                if k > 0 {
+                    out.push(comma.clone());
+                }
+                let v = v.iter().rev().fold(0, |n, b| n << 8 | *b as u16);
+                let text = spelled.entry(v).or_insert_with(|| v.to_string().into()).clone();
+                let mut t = Token::new(TokenKind::Number, "", directive.loc);
+                (t.text, t.expanded, t.space) = (text, true, true);
+                out.push(t);
+            }
+            out.extend(how.suffix);
+        }
+        self.input.extend(out.into_iter().rev());
+    }
+
+    fn embed_parameters(&mut self, line: &[Token]) -> Result<Embed, (Loc, String)> {
+        let mut how = Embed { limit: usize::MAX, offset: 0, words: false, prefix: vec![], suffix: vec![], if_empty: vec![] };
+        let mut k = 0;
+        while k < line.len() {
+            let t = &line[k];
+            let mut name = t.text.trim_matches('_').to_string();
+            k += 1;
+            let colon = |k: usize| line.get(k).is_some_and(|t| t.is_punct(Punct::Colon));
+            if colon(k) && colon(k + 1) && line.len() > k + 2 {
+                name = format!("{}::{}", name, line[k + 2].text.trim_matches('_'));
+                k += 3;
+            }
+            let mut inside = vec![];
+            if line.get(k).is_some_and(|t| t.is_punct(Punct::LParen)) {
+                let mut depth = 0;
+                loop {
+                    let Some(t) = line.get(k) else { return Err((t.loc, format!("missing ')' after '{}'", name))) };
+                    k += 1;
+                    match t.kind {
+                        TokenKind::Punct(Punct::LParen) => depth += 1,
+                        TokenKind::Punct(Punct::RParen) => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 {
+                        break;
+                    }
+                    inside.push(t.clone());
+                }
+                inside.remove(0);
+            }
+            let mut number = || {
+                let v = expr::eval(&self.expand_list(&inside)).map_err(|e| (t.loc, format!("{}: {}", name, e)))?;
+                usize::try_from(v).map_err(|_| (t.loc, format!("'{}' cannot be negative", name)))
+            };
+            match &*name {
+                "limit" => how.limit = number()?,
+                "gnu::offset" | "clang::offset" | "loomcc::offset" => how.offset = number()?,
+                "loomcc::words" => how.words = true,
+                "prefix" => how.prefix = inside,
+                "suffix" => how.suffix = inside,
+                "if_empty" => how.if_empty = inside,
+                _ => return Err((t.loc, format!("unknown parameter '{}' of #embed", name))),
+            }
+        }
+        Ok(how)
+    }
+
+    /// What `__has_embed(...)` is: 0 not found, 1 found, 2 empty.
+    fn has_embed(&mut self, inside: &[Token]) -> u32 {
+        let before = self.diags.len();
+        let nowhere = Token::new(TokenKind::Ident, "embed", self.directive_loc);
+        let named = self.file_name(&nowhere, inside.to_vec());
+        let found = named.and_then(|(n, a, rest)| Some((self.find_include(&n, a, false)?.0, self.embed_parameters(&rest).ok()?)));
+        self.diags.truncate(before);
+        let Some((path, how)) = found else { return 0 };
+        let size = std::fs::metadata(path).map_or(0, |m| m.len() as usize);
+        1 + (size.saturating_sub(how.offset).min(how.limit) == 0) as u32
+    }
+
+    fn include(&mut self, directive: &Token) {
+        let line = self.read_line();
+        let Some((name, angled, rest)) = self.file_name(directive, line) else { return };
+        if let Some(t) = rest.first() {
+            self.error(t.loc, "extra tokens at end of #include directive");
+        }
         let next = &*directive.text == "include_next";
         let Some((path, search_index)) = self.find_include(&name, angled, next) else {
             self.error(directive.loc, format!("'{}' file not found", name));
@@ -1436,7 +1545,7 @@ impl Preprocessor {
             let t = &line[i];
             if t.is_ident("defined") {
                 if line.get(i + 1).is_some_and(|n| n.kind == TokenKind::Ident) {
-                    let v = self.macros.contains_key(&*line[i + 1].text);
+                    let v = self.is_defined(&line[i + 1].text);
                     out.push(one(t, v));
                     i += 2;
                     continue;
@@ -1445,7 +1554,7 @@ impl Preprocessor {
                     && line.get(i + 2).is_some_and(|n| n.kind == TokenKind::Ident)
                     && line.get(i + 3).is_some_and(|n| n.is_punct(Punct::RParen))
                 {
-                    let v = self.macros.contains_key(&*line[i + 2].text);
+                    let v = self.is_defined(&line[i + 2].text);
                     out.push(one(t, v));
                     i += 4;
                     continue;
@@ -1478,6 +1587,23 @@ impl Preprocessor {
                 };
                 out.push(one(t, found));
                 i = j + 1;
+                continue;
+            }
+            if t.is_ident("__has_embed") && line.get(i + 1).is_some_and(|n| n.is_punct(Punct::LParen)) {
+                let mut depth = 0;
+                let end = line[i + 1..].iter().position(|t| {
+                    depth += t.is_punct(Punct::LParen) as i32 - t.is_punct(Punct::RParen) as i32;
+                    depth == 0
+                });
+                let Some(end) = end else {
+                    self.error(t.loc, "missing ')' after '__has_embed'");
+                    break;
+                };
+                let v = self.has_embed(&line[i + 2..i + 1 + end]);
+                let mut n = one(t, true);
+                n.text = v.to_string().into();
+                out.push(n);
+                i += end + 2;
                 continue;
             }
             if (t.is_ident("__has_attribute")

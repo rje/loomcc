@@ -13,6 +13,8 @@ pub enum ExternalDecl {
     Decl(Declaration),
     StaticAssert(StaticAssert),
     Pragma(String, Loc),
+    /// `asm("...");` outside functions.
+    Asm(String, Loc),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -315,7 +317,7 @@ pub enum StmtKind {
     Continue,
     Break,
     Return(Option<Expr>),
-    /// `asm("...")` statement, kept as text.
+    /// `asm("...");`, the text without quotes and escapes.
     Asm(String),
     Pragma(String),
 }

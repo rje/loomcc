@@ -238,6 +238,28 @@ pub struct Options {
     pub copies: bool,
 }
 
+/// Warnings about assembly between C that reads or writes a variable with a
+/// 16-bit address though it is not in the bank that those go to.
+fn out_of_reach(m: &Module, text: &str) -> Vec<String> {
+    let near: HashSet<&str> = m.near_globals().map(|g| g.name.as_str()).collect();
+    let far = |l: &str| {
+        let mut words = l.split(';').next()?.split_whitespace().skip_while(|w| w.ends_with(':'));
+        let (op, at) = (words.next()?, words.next()?);
+        let name = at.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next()?;
+        let global = m.global(name).filter(|_| !near.contains(name))?;
+        let long = op.ends_with(".l") || at.contains(".l") || op.starts_with(['j', 'J', '.', 'p', 'P', 'b', 'B']) && !op.starts_with("bi");
+        // (Only a definition says where it is.)
+        let place = match global.section {
+            _ if long || global.init.is_none() => return None,
+            Section::Rodata => "in ROM",
+            _ => "in bank $7F, as it has an initial value",
+        };
+        let c = c_name(name);
+        Some(format!("assembly: '{op} {c}' reaches bank $7E only, and '{c}' is {place}: use '{}.l'", op.split('.').next()?))
+    };
+    text.lines().filter_map(far).collect()
+}
+
 /// Which functions code outside the module (hand assembly, PVSnesLib) may
 /// call while one of our functions is active.
 #[derive(Clone, Debug, Default)]
@@ -565,35 +587,37 @@ fn split_function(lines: Vec<Line>, fresh: &mut u32) -> Result<Vec<Vec<Line>>, S
 /// Library functions that never call back into the program: calls to them
 /// need no protection against re-entry.
 pub fn may_call_back(name: &str) -> bool {
-    !matches!(
-        name,
-        "printf"
-            | "sprintf"
-            | "snprintf"
-            | "fprintf"
-            | "puts"
-            | "putchar"
-            | "memcpy"
-            | "memmove"
-            | "memset"
-            | "memcmp"
-            | "strlen"
-            | "strcpy"
-            | "strncpy"
-            | "strcat"
-            | "strcmp"
-            | "strncmp"
-            | "strchr"
-            | "abs"
-            | "atoi"
-            | "malloc"
-            | "free"
-            | "calloc"
-            | "exit"
-            | "abort"
-            | "rand"
-            | "srand"
-    )
+    name.starts_with("lcc_asm_calls_")
+        || !name.starts_with("lcc_asm_")
+            && !matches!(
+                name,
+                "printf"
+                    | "sprintf"
+                    | "snprintf"
+                    | "fprintf"
+                    | "puts"
+                    | "putchar"
+                    | "memcpy"
+                    | "memmove"
+                    | "memset"
+                    | "memcmp"
+                    | "strlen"
+                    | "strcpy"
+                    | "strncpy"
+                    | "strcat"
+                    | "strcmp"
+                    | "strncmp"
+                    | "strchr"
+                    | "abs"
+                    | "atoi"
+                    | "malloc"
+                    | "free"
+                    | "calloc"
+                    | "exit"
+                    | "abort"
+                    | "rand"
+                    | "srand"
+            )
 }
 
 pub(crate) fn interp_add(base: u32, delta: i64) -> u32 {
@@ -1137,6 +1161,11 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
             out.push_str(".ENDS\n");
         }
     }
+    warnings.extend(m.asm.iter().flat_map(|(_, t)| out_of_reach(m, t)));
+    for (name, text) in m.asm.iter().filter_map(|(n, t)| Some((n.as_ref()?, t))) {
+        // Whatever the widths were at its end.
+        let _ = writeln!(out, "\n.SECTION \"lcc.{name}\" SUPERFREE\n{name}:\n{}\n  rep #$30\n  rtl\n.ENDS", text.trim_end());
+    }
     for h in &helpers {
         out.push_str(&helper_text(*h, &mi.helper_name(*h), &mi));
     }
@@ -1212,6 +1241,9 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         out.push_str(".ENDS\n");
     }
     let _ = writeln!(out, ".BASE ${:02X}", opts.rom_base);
+    for (_, text) in m.asm.iter().filter(|(n, _)| n.is_none()) {
+        let _ = writeln!(out, "{text}");
+    }
     let list = |v: &[&Global]| v.iter().map(|g| (c_name(&g.name).to_string(), g.size)).collect();
     (sizes.constants, sizes.initialised, sizes.zeroed) = (list(&rodata), list(&data), list(&bss));
     Output { asm: out, errors, warnings, cstack_bytes, oversized, sizes }

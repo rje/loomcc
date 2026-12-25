@@ -61,6 +61,10 @@ impl Printer {
                 self.w(p);
                 self.w("\n");
             }
+            ExternalDecl::Asm(text, _) => {
+                self.asm(text);
+                self.w("\n");
+            }
         }
     }
 
@@ -363,6 +367,19 @@ impl Printer {
         self.w("}");
     }
 
+    fn asm(&mut self, text: &str) {
+        let mut out = String::new();
+        for c in text.chars() {
+            match c {
+                '\n' => out.push_str("\\n"),
+                '\t' => out.push_str("\\t"),
+                '"' | '\\' => out.extend(['\\', c]),
+                _ => out.push(c),
+            }
+        }
+        self.w(&format!("__asm__(\"{out}\");"));
+    }
+
     fn stmt(&mut self, s: &Stmt) {
         match &s.kind {
             StmtKind::Compound(b) => self.block(b),
@@ -462,9 +479,7 @@ impl Printer {
                 self.w(";");
             }
             StmtKind::Asm(text) => {
-                self.w("__asm__(");
-                self.w(text);
-                self.w(");");
+                self.asm(text);
             }
             StmtKind::Pragma(p) => {
                 self.w("\n#pragma ");

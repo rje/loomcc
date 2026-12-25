@@ -59,6 +59,10 @@ pub fn lower_units_prefixed(units: &[hir::Unit], prefix: &str) -> (Module, Vec<(
         }
     }
     m.extern_funcs = ext;
+    // What assembly names is not private any more.
+    let named: std::collections::HashSet<String> = m.asm_names().map(String::from).collect();
+    m.globals.iter_mut().filter(|g| named.contains(&g.name)).for_each(|g| g.exported = true);
+    m.funcs.iter_mut().filter(|f| named.contains(&f.name)).for_each(|f| f.exported = true);
     // A unit may take the address of a function another unit defines, or make
     // it an interrupt handler: the definition must know, since call-graph
     // analyses (frames, recursion, interrupt copies) read it there.
@@ -142,7 +146,9 @@ fn lower_unit(u: &hir::Unit, ui: usize, m: &mut Module, diags: &mut Vec<Diag>) {
         let Some(func) = &g.func else { continue };
         let gid = GlobalId(i as u32);
         let mut l = Lowerer::new(u, ui, gid, func, m);
+        l.asm = std::mem::take(&mut m.asm);
         l.lower_function();
+        m.asm = std::mem::take(&mut l.asm);
         let (f, externs, ds) = l.finish();
         diags.extend(ds);
         for e in externs {
@@ -152,6 +158,29 @@ fn lower_unit(u: &hir::Unit, ui: usize, m: &mut Module, diags: &mut Vec<Diag>) {
         }
         m.funcs.push(f);
     }
+    for a in &u.asm {
+        m.asm.push((None, assembly(u, ui, a)));
+    }
+}
+
+/// Whether assembly may go to code elsewhere, or uses a macro that might.
+fn may_call(text: &str) -> bool {
+    const STAYS: &str = "adc and asl bcc bcs beq bit bmi bne bpl bra brl bvc bvs clc cld cli clv cmp cpx cpy dec dex dey eor inc
+        inx iny lda ldx ldy lsr mvn mvp nop ora pea pei per pha phb phd phk php phx phy pla plb pld plp plx ply rep rol ror sbc
+        sec sed sei sep sta stp stx sty stz tax tay tcd tcs tdc trb tsb tsc tsx txa txs txy tya tyx wai xba xce";
+    text.lines().any(|l| {
+        let l = l.split(';').next().unwrap().to_ascii_lowercase();
+        let mut words = l.split_whitespace().filter(|w| !w.ends_with(':') && !w.chars().all(|c| "+-_".contains(c)));
+        words.next().is_some_and(|w| !w.starts_with('.') && !STAYS.split_whitespace().any(|s| w.split('.').next() == Some(s)))
+    })
+}
+
+fn assembly(u: &hir::Unit, ui: usize, a: &hir::Assembly) -> String {
+    let part = |p: &hir::AsmPart| match p {
+        hir::AsmPart::Text(t) => t.clone(),
+        hir::AsmPart::Symbol(g) => symbol_name(u, ui, *g),
+    };
+    a.iter().map(part).collect()
 }
 
 #[derive(Clone, Debug)]
@@ -187,6 +216,8 @@ struct Lowerer<'a> {
     cases: Vec<Vec<BlockId>>,
     labels: HashMap<String, BlockId>,
     externs: Vec<(String, Vec<ParamKind>, Option<IrTy>, bool)>,
+    /// The module's `asm`.
+    asm: Vec<(Option<String>, String)>,
     diags: Vec<Diag>,
     ret_ty: Ty,
     /// In a variadic function, a pointer to the first variable argument.
@@ -231,6 +262,7 @@ impl<'a> Lowerer<'a> {
             cases: vec![],
             labels: HashMap::new(),
             externs: vec![],
+            asm: vec![],
             diags: vec![],
             ret_ty: sig.ret,
             va_first: None,
@@ -554,6 +586,26 @@ impl<'a> Lowerer<'a> {
             StmtKind::Label(l) => {
                 let b = self.label_block(l);
                 self.switch_to(b);
+            }
+            StmtKind::Asm(a) => {
+                let text = assembly(self.u, self.ui, a);
+                let there = self.asm.iter().find(|(n, t)| n.is_some() && *t == text).and_then(|(n, _)| n.clone());
+                let name = there.unwrap_or_else(|| {
+                    let kind = if may_call(&text) { "lcc_asm_calls" } else { "lcc_asm" };
+                    let name = format!("{kind}_{}{}", PREFIX.with(|p| p.borrow().clone()), self.asm.len());
+                    self.externs.push((name.clone(), vec![], None, false));
+                    self.asm.push((Some(name.clone()), text));
+                    name
+                });
+                self.emit(Inst::Call {
+                    dst: None,
+                    callee: Callee::Direct(name),
+                    args: vec![],
+                    arg_tys: vec![],
+                    arg_kinds: vec![],
+                    sret: None,
+                    place: self.place,
+                });
             }
             StmtKind::Goto(l) => {
                 let b = self.label_block(l);

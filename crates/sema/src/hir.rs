@@ -112,7 +112,18 @@ pub enum StmtKind {
     Break,
     Continue,
     Return(Option<Expr>),
+    Asm(Assembly),
     Empty,
+}
+
+/// Assembly between C: its text, with the unit's private names apart, which
+/// have other symbols.
+pub type Assembly = Vec<AsmPart>;
+
+#[derive(Clone, Debug)]
+pub enum AsmPart {
+    Text(String),
+    Symbol(GlobalId),
 }
 
 #[derive(Clone, Debug)]
@@ -238,6 +249,8 @@ pub struct Unit {
     /// Functions this unit makes interrupt handlers (passed to nmiSet, or
     /// named by `#pragma loomcc interrupt`); another unit may define them.
     pub interrupt_roots: Vec<String>,
+    /// Assembly outside functions.
+    pub asm: Vec<Assembly>,
     /// The names of its source files, by the number in a `Loc`; empty if
     /// the code need not know where it comes from.
     pub files: Vec<String>,

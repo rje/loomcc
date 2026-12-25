@@ -52,7 +52,9 @@ first target; a toolchain of its own is the longer-term aim.
   internal calls use their own convention (only entry points follow
   816-tcc's). Struct layout matches 816-tcc, and `long long` has its 32 bits.
 - Not supported: floating point, 64-bit integers, variable-length arrays,
-  inline assembly and most GNU extensions. Each gives an error.
+  and most GNU extensions. Each gives an error.
+- `asm("...")` puts assembly between the C, and `#embed` a file's bytes into an
+  array; 816-tcc has neither.
 - Known open issues are listed in
   [tests/docs/FINDINGS.md](tests/docs/FINDINGS.md).
 

@@ -81,8 +81,7 @@ loomcc is stricter: it reports code that is not valid C. Three habits of
 816-tcc code are accepted with a warning: `&(array + 1)`, `++(u8)x` where `x` is
 a `u8` already, and a function without a return type.
 
-**Not supported**, with an error: `float` and `double`, variable-length arrays,
-inline assembly (816-tcc has none either; use an `.asm` file).
+**Not supported**, with an error: `float`, `double` and variable-length arrays.
 
 ## Interrupts
 
@@ -119,6 +118,49 @@ their C names, except `static` ones.
 - Assembly may call back into C; `loomcc_rules` tells loomcc which functions.
 - Assembly must not count on the value of `tcc__r0` to `tcc__r10` across a call
   to C, as with 816-tcc.
+
+### Between the C
+
+```c
+static u16 ticks;
+
+void wait_a_frame(void)
+{
+    asm("inc ticks\n"
+        "wai");
+}
+```
+
+(816-tcc has no inline assembly: this is for programs that only loomcc compiles.)
+
+- A, X and Y have 16 bits at the start. The assembly may change them, their widths
+  and any variable. The data bank, the direct page and the stack must be as before at
+  its end.
+- It is a routine of its own that the C calls: 14 cycles more, and nothing else on the stack
+  has a known place.
+- It names global and `static` variables, functions and enumeration constants as C
+  does. Local variables have no fixed address, so it cannot use them; copy
+  them to a `static` one.
+- Variables with an initial value are in bank `$7f` and constants in ROM: `lda.l`,
+  not `lda` (loomcc warns).
+- Outside functions, `asm("...");` is copied to the output as it is, so it needs its
+  own `.SECTION`.
+
+## Files as data
+
+```c
+const u8 tiles[] = {
+#embed "tiles.pic"
+};
+const u16 map[] = {
+#embed "level.map" loomcc::words
+};
+```
+
+`#embed` is C23's: the file's bytes, separated by commas. `limit(N)`, `prefix(...)`,
+`suffix(...)` and `if_empty(...)` are the standard's; `gnu::offset(N)` skips N bytes, and
+`loomcc::words` makes 16-bit numbers, low byte first. The size is `sizeof tiles`,
+and `-MMD` lists the file, so `make` notices when it changes.
 
 ## Size and memory
 

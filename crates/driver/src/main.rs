@@ -150,7 +150,7 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
         public = Some(names);
     }
     // The startup code's own call is no callback.
-    let callbacks =
+    let mut callbacks =
         match (&public.as_ref().map(|p| p.iter().filter(|n| **n != args.entry).cloned().collect::<HashSet<_>>()), callback_targets(&args.asm_callbacks)?) {
             (_, Some(named)) => loomcc_w65816::Callbacks::Named(named),
             (Some(names), None) => loomcc_w65816::Callbacks::Assembly(names.clone()),
@@ -179,6 +179,9 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
     eprint!("{}", c.messages);
     let mut warnings = c.warnings;
     let Some(mut m) = c.module.filter(|_| !c.failed) else { return Err(String::new()) };
+    if let loomcc_w65816::Callbacks::Named(names) | loomcc_w65816::Callbacks::Assembly(names) = &mut callbacks {
+        names.extend(m.asm_names().map(String::from));
+    }
     let out = match args.mode {
         Mode::EmitIr => loomcc_ir::print_module(&m),
         Mode::Interpret => {
