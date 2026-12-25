@@ -1,0 +1,8 @@
+{
+  "header": "mossrun.h",
+  "state": ["player", "enemies", "sparks", "level", "table", "camera", "points", "coins", "time_left", "mode", "stage", "mode_time", "seed", "oamMemory"],
+  "plays": {
+    "run": ["40", "3 start", "20", "monkey 1500 7 right+b*6 right*5 right+y*3 right+y+b*5 left*1 left+b*1 up*2 up+b*1 right+up*2 none*1"],
+    "wander": ["10", "3 start", "monkey 1200 21 right+b*4 right*3 left*2 left+b*2 up*2 down*2 b*2 right+up*2 start*1 none*2"]
+  }
+}

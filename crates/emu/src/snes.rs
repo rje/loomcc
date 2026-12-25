@@ -50,6 +50,8 @@ pub struct Snes {
     pub frame: u64,
     pub stats: Stats,
     pub faults: Vec<Fault>,
+    /// The first write that `ppu.lost_writes` counts: frame, line, PC.
+    pub first_lost: Option<(u64, u32, u32)>,
     /// The buttons held on each pad, in $4218 order (B Y Select Start Up
     /// Down Left Right A X L R, from bit 15 down).
     pub pads: [u16; 4],
@@ -109,6 +111,7 @@ impl Snes {
             pads: [0; 4],
             open: 0,
             inst: 0,
+            first_lost: None,
             h: 0,
             v: 0,
             refreshed: false,
@@ -406,7 +409,11 @@ impl Snes {
         match r {
             0x00..=0x33 => {
                 let blank = self.v >= self.vblank_line();
+                let lost = self.ppu.lost_writes;
                 self.ppu.write(r, v, blank);
+                if self.ppu.lost_writes != lost && self.first_lost.is_none() {
+                    self.first_lost = Some((self.frame, self.v, self.inst));
+                }
             }
             0x40..=0x7f => self.apu.write_port(r & 3, v),
             0x80 => {

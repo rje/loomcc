@@ -26,6 +26,22 @@ loomcc-emu: runs a SNES ROM without a window
       --allow-faults       faults (a write to ROM, BRK, running data) are
                            printed but do not make the exit status 1
 
+  loomcc-emu ticks ROM --clock ADDR --ticks N [options]
+      Compares builds of one game by the game's own time: it has a 16-bit
+      counter at ADDR, which it adds one to as the last thing in each tick.
+      Prints a line for each tick: its number, the frame it ended in, the
+      master clocks it worked (waiting for an interrupt left out), a hash of the
+      first picture that shows it and the CRC-32 of each region of --state. A last
+      line says how many writes to video memory came too late for vertical
+      blanking, and where the first was, if any did.
+      --state ADDR:SIZE[,...]  memory to hash (hex address, decimal size)
+      --pad SCRIPT         as for run, but TICK=BUTTONS
+      --pictures N         only the pictures of every Nth tick (0 for the others)
+      --dump TICK[,...]    also print the bytes of each region after these ticks
+      --shots DIR@N        write the picture of every Nth tick as DIR/NNNNN.ppm
+      --frames N           give up after N frames (default: 8 for each tick)
+      --fill BYTE          as for run (default 0)
+
   loomcc-emu trace --rom ROM --script FILE --out DIR --watches NAME:ADDR:SIZE[,...]
                    [--profile SYM --profile-from FRAME --profile-to FRAME]
       loom-emulator's `trace` command (RAM starts out zero): a row of watched values for each
@@ -101,8 +117,34 @@ fn ppm(s: &Snes) -> Vec<u8> {
     out
 }
 
+/// FNV-1a.
+fn fnv(it: impl Iterator<Item = u64>) -> u64 {
+    it.fold(0xcbf2_9ce4_8422_2325, |h, c| (h ^ c).wrapping_mul(0x100_0000_01b3))
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(!0, |c, &b| (0..8).fold(c ^ b as u32, |c, _| if c & 1 != 0 { c >> 1 ^ 0xedb8_8320 } else { c >> 1 }))
+}
+
 fn frame_hash(s: &Snes) -> u64 {
-    s.ppu.frame.iter().fold(0xcbf2_9ce4_8422_2325, |h, &c| (h ^ c as u64).wrapping_mul(0x100_0000_01b3))
+    fnv(s.ppu.frame.iter().map(|&c| c as u64))
+}
+
+/// `--pad`: the buttons held from each frame (or tick) on.
+fn pad_script(a: &Args) -> Result<BTreeMap<u64, u16>, String> {
+    let mut pads = BTreeMap::new();
+    for p in a.get("pad").unwrap_or("").split(',').filter(|p| !p.is_empty()) {
+        let (f, b) = p.split_once('=').ok_or("--pad takes NUMBER=BUTTONS")?;
+        pads.insert(f.parse::<u64>().map_err(|_| format!("`{f}` is not a number"))?, buttons(b.split('+'))?);
+    }
+    Ok(pads)
+}
+
+/// `--shots DIR@N`.
+fn shots(a: &Args) -> Result<Option<(&str, u64)>, String> {
+    let Some(v) = a.get("shots") else { return Ok(None) };
+    let (dir, n) = v.split_once('@').ok_or("--shots takes DIR@N")?;
+    Ok(Some((dir, n.parse::<u64>().ok().filter(|n| *n > 0).ok_or("--shots takes DIR@N")?)))
 }
 
 fn run(args: &[String]) -> Result<ExitCode, String> {
@@ -117,18 +159,8 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         }
         None => None,
     };
-    let mut pads = BTreeMap::new();
-    for p in a.get("pad").unwrap_or("").split(',').filter(|p| !p.is_empty()) {
-        let (f, b) = p.split_once('=').ok_or("--pad takes FRAME=BUTTONS")?;
-        pads.insert(f.parse::<u64>().map_err(|_| format!("`{f}` is not a frame"))?, buttons(b.split('+'))?);
-    }
-    let shots = match a.get("shots") {
-        Some(v) => {
-            let (dir, n) = v.split_once('@').ok_or("--shots takes DIR@N")?;
-            Some((dir, n.parse::<u64>().ok().filter(|n| *n > 0).ok_or("--shots takes DIR@N")?))
-        }
-        None => None,
-    };
+    let pads = pad_script(&a)?;
+    let shots = shots(&a)?;
     let mut last = None;
     let mut reached = until.is_none();
     while s.frame < frames && !s.cpu.stopped {
@@ -184,6 +216,92 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         eprintln!("--until was not reached in {} frames", s.frame);
     }
     let bad = !reached || !s.faults.is_empty() && a.get("allow-faults").is_none();
+    Ok(ExitCode::from(bad as u8))
+}
+
+struct Tick {
+    frame: u64,
+    clocks: u64,
+    picture: u64,
+    state: Vec<u32>,
+}
+
+fn ticks(args: &[String]) -> Result<ExitCode, String> {
+    let a = Args::parse(args, &["clock", "ticks", "state", "pad", "dump", "shots", "frames", "fill", "pictures"], &["allow-faults"])?;
+    let [rom] = &a.rest[..] else { return Err("ticks takes one ROM".into()) };
+    let mut s = load(Path::new(rom), hex(a.get("fill").unwrap_or("0"))? as u8)?;
+    let clock = hex(a.get("clock").ok_or("ticks needs --clock")?)?;
+    let count = a.number("ticks", 600)? as usize;
+    let every = a.number("pictures", 1)?.max(1);
+    let frames = a.number("frames", 8 * count as u64 + 600)?;
+    let mut regions = Vec::new();
+    for r in a.get("state").unwrap_or("").split(',').filter(|r| !r.is_empty()) {
+        let (at, n) = r.split_once(':').ok_or("--state takes ADDR:SIZE")?;
+        regions.push((hex(at)?, n.parse::<u32>().map_err(|_| format!("`{n}` is not a size"))?));
+    }
+    let dump: Vec<&str> = a.get("dump").unwrap_or("").split(',').collect();
+    let (pads, shots) = (pad_script(&a)?, shots(&a)?);
+    let mut rows: Vec<Tick> = Vec::new();
+    // Ticks whose picture is still to come: first the NMI that ends the
+    // game's wait (one can come between the end of a tick and the wait), then
+    // the whole frame after it.
+    let (mut before_nmi, mut drawing) = (None, None);
+    let mut now = s.peek16(clock);
+    let mut busy = 0;
+    s.pads[0] = pads.get(&0).copied().unwrap_or(0);
+    while s.frame < frames && !s.cpu.stopped && (rows.len() < count || before_nmi.is_some() || drawing.is_some()) {
+        let (frame, nmis, start, waiting) = (s.frame, s.stats.nmis, s.clock, s.cpu.waiting);
+        s.step();
+        if !waiting {
+            busy += s.clock - start;
+        }
+        if s.frame != frame {
+            if let Some(t) = drawing.take() {
+                rows[t as usize].picture = frame_hash(&s);
+                if let Some((dir, _)) = shots.filter(|(_, n)| (t + 1) % n == 0) {
+                    let f = format!("{dir}/{:05}.ppm", t + 1);
+                    std::fs::write(&f, ppm(&s)).map_err(|e| format!("{f}: {e}"))?;
+                }
+            }
+        }
+        if waiting && s.stats.nmis != nmis {
+            drawing = before_nmi.take().filter(|t| (t + 1) % every == 0);
+            s.draw = drawing.is_some();
+        }
+        if s.peek16(clock) != now {
+            now = s.peek16(clock);
+            if let Some(b) = pads.get(&(now as u64)) {
+                s.pads[0] = *b;
+            }
+            if rows.len() < count {
+                let mut state = Vec::new();
+                for &(at, n) in &regions {
+                    let bytes: Vec<u8> = (0..n).map(|i| s.peek(at + i)).collect();
+                    state.push(crc32(&bytes));
+                    if dump.contains(&now.to_string().as_str()) {
+                        println!("dump {now} {at:06x} {}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
+                    }
+                }
+                before_nmi = Some(rows.len() as u64);
+                rows.push(Tick { frame: s.frame, clocks: std::mem::take(&mut busy), picture: 0, state });
+            }
+        }
+    }
+    for (i, t) in rows.iter().enumerate() {
+        let state: String = t.state.iter().map(|h| format!(" {h:08x}")).collect();
+        println!("tick {} {} {} {:016x}{state}", i + 1, t.frame, t.clocks, t.picture);
+    }
+    for f in &s.faults {
+        eprintln!("fault: ${:02x}:{:04x} {}", f.pc >> 16, f.pc & 0xffff, f.what);
+    }
+    if s.ppu.lost_writes > 0 {
+        let (frame, line, pc) = s.first_lost.unwrap_or_default();
+        println!("lost {} from frame {frame}, line {line}, at {:02x}:{:04x}", s.ppu.lost_writes, pc >> 16, pc & 0xffff);
+    }
+    if rows.len() < count {
+        eprintln!("only {} of {count} ticks in {} frames", rows.len(), s.frame);
+    }
+    let bad = rows.len() < count || !s.faults.is_empty() && a.get("allow-faults").is_none();
     Ok(ExitCode::from(bad as u8))
 }
 
@@ -320,6 +438,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let r = match args.first().map(|s| s.as_str()) {
         Some("run") => run(&args[1..]),
+        Some("ticks") => ticks(&args[1..]),
         Some("trace") => trace(&args[1..]),
         Some("--help" | "-h" | "help") => {
             print!("{USAGE}");

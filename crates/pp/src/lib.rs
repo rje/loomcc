@@ -1270,7 +1270,7 @@ impl Preprocessor {
         let m = Macro { name: name.text.clone(), params, variadic, body, builtin: None };
         if let Some(old) = self.macros.get(&*name.text) {
             if !same_definition(old, &m) {
-                self.error(name.loc, format!("\"{}\" redefined with a different replacement list", name.text));
+                self.diags.push(Diag::warning(name.loc, format!("\"{}\" redefined with a different replacement list", name.text)));
             }
         }
         self.macros.insert(name.text.clone(), Rc::new(m));
