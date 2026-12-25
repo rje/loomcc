@@ -32,6 +32,7 @@ options:
   -std=STANDARD         accepted for c89 to c17; loomcc always compiles C17
   -g                    label the code with the C lines it comes from, for a
                         debugger or loomcc-emu's --profile; the code stays the same
+  --asm=FILE            for a ROM: write the assembly it is made of, too
   --report=FILE         write how many bytes of ROM and RAM each function, table
                         and variable takes
   -w                    no warnings
@@ -96,6 +97,8 @@ pub struct Args {
     pub places: bool,
     /// Where to write what takes how many bytes.
     pub report: Option<PathBuf>,
+    /// Where to write the assembly of a ROM.
+    pub listing: Option<PathBuf>,
     pub warnings_are_errors: bool,
     /// Where to write make dependencies.
     pub depfile: Option<PathBuf>,
@@ -156,6 +159,7 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
         quiet: Default::default(),
         places: false,
         report: None,
+        listing: None,
         warnings_are_errors: false,
         depfile: None,
         hirom: false,
@@ -231,6 +235,10 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
         }
         if let Some(n) = arg.strip_prefix("--entry=") {
             a.entry = n.into();
+            continue;
+        }
+        if let Some(f) = arg.strip_prefix("--asm=") {
+            a.listing = Some(f.into());
             continue;
         }
         if let Some(f) = arg.strip_prefix("--report=") {

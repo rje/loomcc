@@ -257,6 +257,9 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
     }
     match &library {
         Some(l) => {
+            if let Some(f) = &args.listing {
+                std::fs::write(f, loomcc_pp::source_bytes(&out)).map_err(|e| format!("{}: {e}", f.display()))?;
+            }
             let r = rom::build(args, l, &tag, &out)?;
             let f = args.output.as_ref().unwrap();
             let put = |f: &Path, bytes: &[u8]| std::fs::write(f, bytes).map_err(|e| format!("{}: {e}", f.display()));

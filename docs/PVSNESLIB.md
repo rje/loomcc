@@ -200,7 +200,8 @@ BITS is 2, 4 or 8: the bits of a pixel, as the layer's mode has them (sprites ha
 picture whose tiles or colours do not go to the start: `loomcc::map(4, 256, 2)`.
 
 - **A picture with a palette** (indexed) keeps its colours' numbers. With 4 bits, numbers 0 to
-  15 are palette 0, 16 to 31 palette 1, and so on; a tile can only have colours of one.
+  15 are palette 0, 16 to 31 palette 1, and so on; a tile can only have colours of one. If the
+  file's palette ends with the same colour again and again, `loomcc::palette` leaves those out.
 - **An RGB picture** gets palettes made for it, up to 8. Colour 0, which one sees through, stands for
   its transparent pixels, or, if it has none, for the colour of the pixel in its upper left corner.
 - What does not fit is an error that says which tile it is about. Colours lose their lowest three
@@ -215,6 +216,7 @@ picture whose tiles or colours do not go to the start: `loomcc::map(4, 256, 2)`.
 - A function larger than a bank is split, with a warning. Only one that has
   more than a bank of code without a branch is an error.
 
+`--asm=game.asm` writes the assembly that a ROM of loomcc's own linker is made of.
 `--report=sizes.txt` (in `LOOMCCFLAGS`) writes how many bytes each function,
 table and variable takes, the largest first.
 

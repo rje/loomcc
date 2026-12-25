@@ -128,7 +128,8 @@ pub fn check(path: &Path, opts: &Options) -> Result<Checked, String> {
 }
 
 /// The variables in the headers of PVSnesLib (4.6.0 and 4.8.0) that it keeps in
-/// the first 8 KB of bank 0 or in bank $7E, where all of the program's are.
+/// the first 8 KB of bank 0 or in bank $7E, where all of the program's are; and
+/// those of runtime/start.asm.
 const LIBRARY_VARIABLES: &str = "
 HDMATable16 bg0gfxaddr bg1gfxaddr bg2gfxaddr bg3gfxaddr bg_L1 lag_frame_counter mapheight mapupdbuf
 mapwidth mirrorINIDISP mouseButton mouseConnect mousePressed mousePreviousPressed
@@ -138,6 +139,7 @@ scope_centerh scope_centerv scope_down scope_held scope_holddelay scope_last sco
 scope_repdelay scope_shoth scope_shothraw scope_shotv scope_shotvraw scope_sinceshot scr_txt_dirty
 scr_txt_font_map snes_50hz snes_fps snes_frame_count snes_mouse snes_mplay5 snes_sscope
 snes_vblank_count vblank_flag videoMode videoModeSub x_pos y_pos
+lcc_in_interrupt lcc_line_handler lcc_music lcc_text lcc_text_map lcc_text_rows
 ";
 
 /// What to compile, and how.

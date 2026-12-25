@@ -1,4 +1,4 @@
-/* A text screen: snes_console, snes_at, and the putchar behind printf. */
+/* A text screen: snes_text, snes_console, snes_at, and the putchar behind printf. */
 #include <snesio.h>
 #include <stdio.h>
 #include <string.h>
@@ -103,26 +103,49 @@ static const uint8_t font[95 * 8] = {
 };
 
 enum { COLUMNS = 32, ROWS = 28, TILES = 0x1000, MAP = 0x0400 };
-/* The screen; the interrupt (start.asm) copies it to MAP when it changed. */
+/* The screen; the interrupt (start.asm) copies the rows that changed. */
 static uint16_t screen[COLUMNS * ROWS];
+/* Of the character ' '. */
+static uint16_t space;
 static uint8_t column, row, on;
-extern uint16_t lcc_text, lcc_text_changed;
+/* The first row that changed, and + 256 * the one after the last; 0: none. */
+extern volatile uint16_t lcc_text_rows;
+extern uint16_t lcc_text, lcc_text_map;
 
-void snes_console(void) {
-  static const uint16_t colors[2] = {SNES_RGB(0, 0, 0), SNES_RGB(31, 31, 31)};
+static void changed(uint8_t first, uint8_t end) {
+  uint16_t rows = lcc_text_rows;
+  uint8_t before = rows, after = rows >> 8;
+  if (after) {
+    if (before < first)
+      first = before;
+    if (after > end)
+      end = after;
+  }
+  /* (If the interrupt has just copied some, it does so once more.) */
+  lcc_text_rows = first | end << 8;
+}
+
+void snes_text(uint16_t map, uint16_t characters, uint16_t attributes) {
   uint16_t i;
-  INIDISP = 0x80;
   VMAIN = 0x80;
-  VMADD = TILES;
+  VMADD = characters;
   for (i = 0; i < sizeof font; i++)
     VMDATA = font[i];
-  snes_to_cgram(0, colors, sizeof colors);
+  space = attributes + (characters >> 3 & 0x1ff);
   for (i = 0; i < COLUMNS * ROWS; i++)
-    screen[i] = 0;
+    screen[i] = space;
   column = row = 0;
   on = 1;
   lcc_text = (uint16_t)(uint32_t)screen;
-  lcc_text_changed = 1;
+  lcc_text_map = map;
+  changed(0, ROWS);
+}
+
+void snes_console(void) {
+  static const uint16_t colors[2] = {SNES_RGB(0, 0, 0), SNES_RGB(31, 31, 31)};
+  INIDISP = 0x80;
+  snes_text(MAP, TILES, 0);
+  snes_to_cgram(0, colors, sizeof colors);
   /* Mode 0, layer 1: a map at MAP, characters from TILES. */
   BGMODE = 0;
   BG1SC = MAP >> 8;
@@ -152,11 +175,14 @@ int putchar(int c) {
   }
   if (row >= ROWS) {
     memmove(screen, screen + COLUMNS, sizeof screen - 2 * COLUMNS);
-    memset(screen + COLUMNS * (ROWS - 1), 0, 2 * COLUMNS);
+    for (row = 0; row < COLUMNS; row++)
+      screen[COLUMNS * (ROWS - 1) + row] = space;
     row = ROWS - 1;
+    changed(0, ROWS);
   }
-  if (ch >= ' ' && ch <= '~')
-    screen[row * COLUMNS + column++] = ch - ' ';
-  lcc_text_changed = 1;
+  if (ch >= ' ' && ch <= '~') {
+    screen[row * COLUMNS + column++] = space + (uint8_t)(ch - ' ');
+    changed(row, row + 1);
+  }
   return ch;
 }

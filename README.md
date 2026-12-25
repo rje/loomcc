@@ -52,7 +52,9 @@ int main(void) {
 loomcc --standalone hello.c -o hello.sfc
 ```
 
-[docs/STANDALONE.md](docs/STANDALONE.md) says what is in it.
+It has copies to video memory, functions at lines of the screen, and music and sounds, too:
+[docs/STANDALONE.md](docs/STANDALONE.md) says what is in it, and [examples/game](examples/game/game.c)
+is a small game made with it.
 
 ## Status
 

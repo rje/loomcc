@@ -35,9 +35,11 @@ lcc_direct_interrupt dsb 48
 lcc_handler dsb 4
 lcc_line_handler dsb 4
 lcc_in_interrupt dsb 2
-; The text screen (console.c): where, and whether it changed.
+; The text screen (console.c): where it is here and in video memory, and which
+; rows changed.
 lcc_text dsb 2
-lcc_text_changed dsb 2
+lcc_text_map dsb 2
+lcc_text_rows dsb 2
 ; What plays the music (sound.c).
 lcc_music dsb 4
 .ENDS
@@ -225,9 +227,8 @@ lcc_vblank:
   inc.w lcc_in_interrupt
   lda.w #lcc_direct_interrupt
   tcd
-  lda.w lcc_text_changed
+  lda.w lcc_text_rows
   beq +
-  stz.w lcc_text_changed
   jsl lcc_show_text
 +:
   lda.w lcc_handler
@@ -302,14 +303,35 @@ lcc_call_line_handler:
 
 ; 28 rows of 32 characters to $0400 of video memory, with channel 7.
 lcc_show_text:
-  lda.w #$400
+  ; A: the first row, and + 256 * the one after the last; 32 words each.
+  stz.w lcc_text_rows
+  sta.b $00
+  and.w #$ff
+  sta.b $02
+  xba
+  lsr a
+  lsr a
+  lsr a
+  sta.b $04
+  clc
+  adc.w lcc_text_map
   sta.l $002116
+  lda.b $04
+  asl a
+  clc
+  adc.w lcc_text
+  sta.l $004372
+  lda.b $00
+  xba
+  and.w #$ff
+  sec
+  sbc.b $02
+  xba
+  lsr a
+  lsr a
+  sta.l $004375
   lda.w #$1801
   sta.l $004370
-  lda.w lcc_text
-  sta.l $004372
-  lda.w #$700
-  sta.l $004375
   sep #$20
   lda.b #$80
   sta.l $002115

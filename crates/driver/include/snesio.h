@@ -44,6 +44,13 @@ void snes_on_line(uint8_t line, void (*handler)(void));
    Then printf, puts and putchar write there (at the next vertical blanking);
    a program with a putchar of its own has them write where it wants. */
 void snes_console(void);
+/* The same for a layer of the program's own, for example the third one of mode
+   1: puts the characters and the map at these words of video memory (while the
+   screen is off), and leaves the rest to the program. Characters are of color
+   1. `attributes` go into each word of the map: + 0x2000 in front, + 0x400 *
+   the palette. The layer finds the characters if its tiles begin at a multiple of
+   0x1000 words. */
+void snes_text(uint16_t map, uint16_t characters, uint16_t attributes);
 void snes_at(uint8_t column, uint8_t row);
 
 /* Sounds, from WAV files or from a MOD file:

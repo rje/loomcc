@@ -104,7 +104,15 @@ impl Drawing {
                     }
                     tiles.push((std::array::from_fn(|p| number(p).map_or(0, |n| (n % one) as u8)), palette as u16));
                 }
-                Ok(Drawing { width, height, tiles, colors: colors.iter().map(|c| color(*c)).collect() })
+                // Many programs fill the palette up to 256 colours: copied
+                // to the SNES, those would wipe out all the others.
+                let mut colors: Vec<u16> = colors.iter().map(|c| color(*c)).collect();
+                let used = tiles.iter().map(|t| t.1 as usize + 1).max().unwrap_or(1) * one;
+                let filling = colors.iter().rev().take_while(|c| Some(*c) == colors.last()).count();
+                if filling > 1 {
+                    colors.truncate((colors.len() - filling).max(used));
+                }
+                Ok(Drawing { width, height, tiles, colors })
             }
             Pixels::Colors(pixels) => {
                 // Color 0 is what one can see through: the picture's transparent

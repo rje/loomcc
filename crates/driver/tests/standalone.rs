@@ -144,3 +144,49 @@ fn music_and_sounds_are_heard() {
         }
     }
 }
+
+/// Runs to the right and jumps over what it sees in the level.
+#[test]
+fn a_game_can_be_won() {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/game/game.c")).unwrap();
+    let from = text.find("level[ROWS][COLUMNS + 1] = {").unwrap();
+    let level: Vec<&[u8]> = text[from..].lines().skip(1).take(13).map(|l| &l.as_bytes()[3..99]).collect();
+    let solid = |x: usize, y: usize| b"ge=".contains(&level[y.min(12)][x.min(95)]);
+    let mut seen = vec![];
+    for (n, options) in [BUILDS[0], BUILDS[2], BUILDS[5]].into_iter().enumerate() {
+        let (mut s, symbols) = build(&format!("game{n}"), "examples/game/game.c", options);
+        let line = |l: &&str| l.split(' ').nth(1).is_some_and(|n| n == "fox" || n.ends_with("_fox"));
+        let fox = symbols.lines().find(line).unwrap().split(' ').next().unwrap().replace(':', "");
+        let fox = u32::from_str_radix(&fox, 16).unwrap();
+        let bar = |s: &Snes, y: usize| (0..32).map(|x| (s.ppu.vram[0xc00 + 32 * y + x] as u8 + b' ') as char).collect::<String>();
+        let mut frame = 0;
+        // (Loading takes its time.)
+        while !bar(&s, 1).contains("Press Start") {
+            s.run_frame();
+            frame += 1;
+            assert!(frame < 300, "{options:?}");
+        }
+        s.pads[0] = 0x1000;
+        while !bar(&s, 1).contains("TIME") {
+            s.run_frame();
+        }
+        let begin = s.frame;
+        while !bar(&s, 0).contains("HOME") {
+            let (x, y) = (s.peek16(fox) as usize >> 4, (s.peek16(fox + 2) as usize >> 4) - 16);
+            let (ahead, feet) = ((x + 22) / 16, (y + 8) / 16);
+            let trouble = solid(ahead, feet) || level[(feet + 1).min(12)][ahead.min(95)] == b'^';
+            let press = trouble && s.pads[0] & 0x8000 == 0;
+            s.pads[0] = 0x100 | if press || (s.peek16(fox + 6) as i16) < 0 { 0x8000 } else { 0 };
+            s.run_frame();
+            assert!(s.frame < begin + 3000, "{options:?}: still at {x}, {y}: {}", bar(&s, 1));
+        }
+        assert!(s.faults.is_empty(), "{options:?}: {}", s.faults[0].what);
+        assert_eq!(s.ppu.lost_writes, 0, "{options:?}: writes to video memory outside of vertical blanking");
+        (0..3).for_each(|_| s.run_frame());
+        seen.push((bar(&s, 0), s.frame - begin));
+    }
+    let (first, frames) = &seen[0];
+    let seconds: u64 = first.split(' ').rev().find_map(|w| w.parse().ok()).unwrap();
+    assert!(seconds.abs_diff(frames / 60) <= 1, "{first}, in {frames} frames");
+    assert!(seen.iter().all(|s| s.0 == *first), "{seen:?}");
+}

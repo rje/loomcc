@@ -8,13 +8,15 @@ loomcc --standalone game.c -o game.sfc
 
 It has start-up code, the parts of the C library that make sense on a SNES, and
 `<snesio.h>`. What a program does not use of them is not in its ROM. Compared with
-PVSnesLib there is no sound and no map or sprite engine: the
-program works with the hardware, or brings its own.
+PVSnesLib there is no map or sprite engine: the program works with the hardware, or brings its
+own.
 
 [examples/hello](../examples/hello/hello.c) is a first program;
 [examples/picture](../examples/picture/picture.c) shows a picture and a sprite from PNG files,
 which `#embed` converts: see [Pictures](PVSNESLIB.md#pictures).
-[examples/sound](../examples/sound/sound.c) plays music and a sound.
+[examples/sound](../examples/sound/sound.c) plays music and a sound, and
+[examples/game](../examples/game/game.c) is a small game: a level that scrolls in front of hills, sprites, a status
+bar, music and sounds. It takes a quarter of the CPU's time.
 
 ## Start and end
 
@@ -40,6 +42,7 @@ The options for the ROM are those of [PVSnesLib projects](PVSNESLIB.md#without-t
 | `snes_sounds(s, n)`, `snes_sound(k, l, r)` | brings sounds to the sound unit; plays number `k`, so loud on the left and on the right |
 | `snes_music(song)`, `snes_music_volume` | plays a song |
 | `snes_console()`, `snes_at(x, y)` | a text screen for `printf`, 32 characters by 28 |
+| `snes_text(map, characters, attributes)` | the same on a layer of a game, for its status bar: only the rows that change are copied |
 
 A loop for a game:
 
