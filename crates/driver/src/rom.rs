@@ -157,7 +157,7 @@ cop EmptyHandler
 brk EmptyHandler
 abort EmptyHandler
 nmi VBlank
-irq EmptyHandler
+irq {}
 .endnativevector
 .snesemuvector
 cop EmptyHandler
@@ -175,6 +175,7 @@ irqbrk EmptyHandler
         if h.sram > 0 { 2 } else { 0 },
         if h.sram > 0 { h.sram.next_power_of_two().ilog2() } else { 0 },
         if h.pal { 2 } else { 1 },
+        if args.standalone { "LineHandler" } else { "EmptyHandler" },
     )
 }
 

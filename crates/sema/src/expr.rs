@@ -1368,12 +1368,16 @@ impl Checker {
             };
             out.push(x);
         }
-        // SNES: a function passed to nmiSet runs in interrupt context.
+        // SNES: a function passed to nmiSet, or to <snesio.h>'s snes_on_line,
+        // runs in interrupt context.
         if let ExprKind::Global(g) = &fptr.kind {
-            if self.globals[g.0 as usize].name == "nmiSet" {
-                if let Some(a) = out.first() {
-                    self.registers_interrupt_handler(a, loc);
-                }
+            let handler = match &*self.globals[g.0 as usize].name {
+                "nmiSet" => out.first(),
+                "snes_on_line" => out.get(1),
+                _ => None,
+            };
+            if let Some(a) = handler {
+                self.registers_interrupt_handler(a, loc);
             }
         }
         mk(ExprKind::Call(Box::new(fptr), out), sig.ret, loc)

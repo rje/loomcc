@@ -34,6 +34,12 @@ void snes_wait(void);
 void nmiSet(void (*handler)(void));
 #define snes_on_vblank(handler) nmiSet(handler)
 
+/* Calls a function in each frame when the beam is about to draw a line of the
+   picture, 0 to 223 (0 for the function: no more). What it writes to the
+   registers at once, five bytes or so, shows from that line on. It may call
+   snes_on_line for the next line; from the last one, for the first. */
+void snes_on_line(uint8_t line, void (*handler)(void));
+
 /* A text screen: white on black, 32 characters by 28, on layer 1 in mode 0.
    Then printf, puts and putchar write there (at the next vertical blanking);
    a program with a putchar of its own has them write where it wants. */

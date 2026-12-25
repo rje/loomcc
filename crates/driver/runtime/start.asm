@@ -33,6 +33,7 @@ lcc_direct_interrupt dsb 48
 .ENDS
 .RAMSECTION "lcc.interrupt" BANK $7E SLOT 2 KEEP
 lcc_handler dsb 4
+lcc_line_handler dsb 4
 lcc_in_interrupt dsb 2
 ; The text screen (console.c): where, and whether it changed.
 lcc_text dsb 2
@@ -59,6 +60,8 @@ tcc__start:
   jml lcc_start
 VBlank:
   jml lcc_vblank
+LineHandler:
+  jml lcc_line
 EmptyHandler:
   rti
 .ENDS
@@ -248,6 +251,49 @@ lcc_call_handler:
   pha
   rep #$20
   lda.w lcc_handler
+  dec a
+  pha
+  rtl
+
+; The beam is at the line of snes_on_line. This cannot come while the one above
+; is at work: an interrupt masks this kind. The other way round, it finds
+; lcc_in_interrupt.
+lcc_line:
+  rep #$38
+  pha
+  phx
+  phy
+  phd
+  phb
+  sep #$20
+  lda.b #$7e
+  pha
+  plb
+  lda.l $004211
+  rep #$20
+  inc.w lcc_in_interrupt
+  lda.w #lcc_direct_interrupt
+  tcd
+  lda.w lcc_line_handler
+  ora.w lcc_line_handler+2
+  beq +
+  jsl lcc_call_line_handler
+  rep #$30
++:
+  dec.w lcc_in_interrupt
+  plb
+  pld
+  ply
+  plx
+  pla
+  rti
+
+lcc_call_line_handler:
+  sep #$20
+  lda.w lcc_line_handler+2
+  pha
+  rep #$20
+  lda.w lcc_line_handler
   dec a
   pha
   rtl

@@ -333,6 +333,9 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
             return Err("--standalone is without PVSnesLib: leave out --pvsneslib".into());
         }
         a.pp.defines.insert(0, Define::Set("__LOOMCC_STANDALONE__".into(), None));
+        if a.header.slow {
+            a.pp.defines.insert(0, Define::Set("__LOOMCC_SLOWROM__".into(), None));
+        }
         crate::rom::add_own_library(&mut a.pp);
     }
     if !nostdinc {

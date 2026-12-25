@@ -42,6 +42,26 @@ void snes_to_oam(const void *from) {
   lcc_in_interrupt--;
 }
 
+extern void (*volatile lcc_line_handler)(void);
+
+/* The dot of the line above at which start.asm has to begin for the handler to
+   start when the beam has left the picture, at dot 274 (tests/standalone/beam.c
+   measures it). */
+#ifdef __LOOMCC_SLOWROM__
+#define DOT 26
+#else
+#define DOT 60
+#endif
+
+void snes_on_line(uint8_t line, void (*handler)(void)) {
+  NMITIMEN = 0x81; /* not while the address is half-written */
+  lcc_line_handler = handler;
+  HTIME = DOT;
+  VTIME = line;
+  if (handler)
+    NMITIMEN = 0xb1;
+}
+
 void snes_fill_vram(uint16_t word_address, uint16_t value, uint16_t words) {
   lcc_in_interrupt++;
   VMAIN = 0x80;

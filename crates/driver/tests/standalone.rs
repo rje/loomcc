@@ -70,3 +70,39 @@ fn pictures_are_on_the_screen() {
     // It flies to the right.
     assert_eq!(at(30, 0x0100, 78, 105), rgb(248, 200, 64));
 }
+
+const BUILDS: [&[&str]; 6] = [&["-O2"], &["-O0"], &["-Os"], &["-H"], &["--slowrom"], &["-O0", "-H", "--slowrom"]];
+
+#[test]
+fn functions_run_at_lines_of_the_screen() {
+    for (n, options) in BUILDS.into_iter().enumerate() {
+        let (mut s, symbols) = build(&format!("lines{n}"), "tests/standalone/lines.c", options);
+        s.draw = true;
+        let of = |name| address(&symbols, name);
+        (0..60).for_each(|_| s.run_frame());
+        assert!(s.faults.is_empty(), "{options:?}: {}", s.faults[0].what);
+        let row = |y: usize| s.ppu.frame[y * loomcc_emu::ppu::WIDTH] & 0x7fff;
+        let rows: Vec<u16> = [0, 39, 40, 99, 100, 179, 180, 223].map(row).to_vec();
+        assert_eq!(rows, [0, 0, 31, 31, 31 << 5, 31 << 5, 31 << 10, 31 << 10], "{options:?}");
+        assert_eq!(s.peek16(of("wrong")), 0, "{options:?}: the program under it goes wrong");
+        assert!(s.peek16(of("rounds")) > 20 && s.peek16(of("calls")) > 50, "{options:?}");
+    }
+}
+
+#[test]
+fn they_run_while_the_beam_is_out_of_the_picture() {
+    for (n, options) in BUILDS.into_iter().enumerate() {
+        let (mut s, symbols) = build(&format!("beam{n}"), "tests/standalone/beam.c", options);
+        let calls = address(&symbols, "calls");
+        for _ in 0..900 {
+            s.run_frame();
+            if s.peek16(calls) & 0x8000 != 0 {
+                break;
+            }
+        }
+        assert!(s.peek16(calls) > 0x8000 + 20, "{options:?}");
+        let [first, last, done] = ["first", "last", "done"].map(|n| s.peek16(address(&symbols, n)));
+        // The picture ends at dot 274, and the next line of it starts at 340 + 22.
+        assert!(first >= 274 && last < 310 && done < 362, "{options:?}: {first} to {last}, written at {done}");
+    }
+}

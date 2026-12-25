@@ -34,6 +34,7 @@ The options for the ROM are those of [PVSnesLib projects](PVSNESLIB.md#without-t
 | `snes_frames` | counts them |
 | `snes_pad[2]`, `snes_pressed[2]` | buttons held (`PAD_A`, `PAD_START`, ...), and those that went down between the last two `snes_wait()`s |
 | `snes_on_vblank(f)` | calls `f` in each vertical blanking; 0 for none |
+| `snes_on_line(line, f)` | calls `f` in each frame when the beam is about to draw that line of the picture, 0 to 223; 0 for none |
 | `snes_to_vram`, `snes_to_cgram`, `snes_to_oam`, `snes_fill_vram` | copies by DMA, in vertical blanking or with the screen off |
 | `snes_console()`, `snes_at(x, y)` | a text screen for `printf`, 32 characters by 28 |
 
@@ -51,6 +52,31 @@ The function given to `snes_on_vblank` interrupts the rest of the program at any
 may call any function (loomcc gives the interrupt copies of its own), but data that both
 use has to be `volatile` and be ready to be read half-written. The interrupt also uses
 DMA channel 7 if the text screen changed.
+
+`snes_on_line` is for a picture in parts: a status bar that stays where it is while the rest
+scrolls, or other colours below the water. Its function starts while the beam goes back to
+the left, so what it writes to the registers at once (some five bytes; work numbers out before)
+shows from that line on. It can call `snes_on_line` for the next place:
+
+```c
+static void below_the_bar(void)
+{
+  BG1HOFS = scroll;            /* both halves of the register */
+  BG1HOFS = scroll >> 8;
+  snes_on_line(0, bar);
+}
+static void bar(void)
+{
+  BG1HOFS = 0;
+  BG1HOFS = 0;
+  snes_on_line(32, below_the_bar);
+}
+```
+
+(`snes_on_line(0, bar)` in `main` starts it.) It comes late if the function of `snes_on_vblank` is still
+at work at that line, and a vertical blanking that begins while it runs only counts the frame.
+It is the program's `NMITIMEN` then: do not write that register yourself. For something new on
+each line there is HDMA.
 
 ## The C library
 
@@ -75,5 +101,5 @@ half of a `long`, `tcc__r0h` for a pointer's bank).
 
 ## Not there yet
 
-Sound, IRQs at a line of the screen (HDMA works through the registers), the mouse and
+Sound (`APUIO0` to `APUIO3` are there for a program that brings a sound driver), the mouse and
 other controllers.
