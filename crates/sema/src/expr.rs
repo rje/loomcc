@@ -261,16 +261,20 @@ impl Checker {
             }
             ast::ExprKind::Call(f, args) => self.call(f, args, loc),
             ast::ExprKind::Index(a, i) => {
+                let past_end = std::mem::take(&mut self.under_address_of);
                 let a = self.expr(a);
                 let i = self.expr(i);
                 let a = self.rvalue(a);
                 let i = self.rvalue(i);
+                self.under_address_of = past_end;
                 // Either operand may be the pointer.
                 let (p, i) = if self.types.is_ptr(a.ty) { (a, i) } else { (i, a) };
                 if !self.types.is_ptr(p.ty) || !self.types.is_integer(i.ty) {
                     self.error(loc, "subscripted value is not an array or pointer");
                     return mk(ExprKind::IntConst(0), Types::INT, loc);
                 }
+                self.index_in_array(&p, &i, loc);
+                self.under_address_of = false;
                 let sum = self.ptr_add(p, i, false, loc);
                 self.deref(sum, loc)
             }
@@ -639,6 +643,18 @@ impl Checker {
         mk(ExprKind::Str(gid), ty, loc)
     }
 
+    /// Warns about `a[9]` where `a` has 9 elements or fewer. (`&a[9]` may be
+    /// where the array ends; one element may stand for a struct's open end.)
+    fn index_in_array(&mut self, p: &hir::Expr, i: &hir::Expr, loc: Loc) {
+        let ExprKind::AddrOf(o) = &p.kind else { return };
+        let TyKind::Array(_, Some(n)) = *self.types.kind(o.ty) else { return };
+        let Some(k) = self.int_const(i) else { return };
+        let open_end = matches!(o.kind, ExprKind::Member(..)) && n <= 1;
+        if (k < 0 || k as u64 >= n + self.under_address_of as u64) && !open_end {
+            self.warn(loc, format!("index {k} is outside the array, which has {n} element{}", if n == 1 { "" } else { "s" }));
+        }
+    }
+
     pub(crate) fn deref(&mut self, p: hir::Expr, loc: Loc) -> hir::Expr {
         match self.types.pointee(p.ty) {
             Some(t) => {
@@ -750,6 +766,7 @@ impl Checker {
     fn unary(&mut self, op: UnaryOp, a: &ast::Expr, loc: Loc) -> hir::Expr {
         match op {
             UnaryOp::AddrOf => {
+                self.under_address_of = matches!(a.kind, ast::ExprKind::Index(..));
                 let x = self.expr(a);
                 if let ExprKind::BitField(..) = x.kind {
                     self.error(loc, "cannot take the address of a bit-field");
@@ -970,6 +987,7 @@ impl Checker {
                     };
                     return mk(ExprKind::IntConst(r as i64), Types::INT, loc);
                 }
+                self.decided_by_type(cop, &x, &y, loc);
                 return mk(ExprKind::Cmp(cop, Box::new(x), Box::new(y)), Types::INT, loc);
             }
             _ => {}
@@ -1010,6 +1028,9 @@ impl Checker {
                     return mk(ExprKind::IntConst(self.wrap_to(v, lt)), lt, loc);
                 }
             }
+            if let Some(q) = self.int_const(&y).filter(|q| *q < 0 || *q >= self.types.bits(lt) as i64) {
+                self.warn(loc, format!("shift by {q} of a value with {} bits", self.types.bits(lt)));
+            }
             return mk(ExprKind::Binary(bop, Box::new(x), Box::new(y)), lt, loc);
         }
         let (x, y, t) = self.arith_operands(x, y);
@@ -1046,6 +1067,61 @@ impl Checker {
             }
         }
         mk(ExprKind::Binary(bop, Box::new(x), Box::new(y)), t, loc)
+    }
+
+    /// Between which values an integer expression lies, by its types and masks.
+    fn between(&self, e: &hir::Expr) -> (i64, i64) {
+        let of_type = |t: Ty| {
+            let bits = self.types.bits(t).min(32);
+            if matches!(self.types.kind(t), TyKind::Bool) {
+                (0, 1)
+            } else if self.types.is_signed(t) {
+                (-1 << (bits - 1), (1 << (bits - 1)) - 1)
+            } else {
+                (0, (1 << bits) - 1)
+            }
+        };
+        let own = of_type(e.ty);
+        let inner = match &e.kind {
+            ExprKind::IntConst(v) if self.types.is_signed(e.ty) => (*v, *v),
+            ExprKind::IntConst(v) => ((*v as u64 & mask(self.types.bits(e.ty))) as i64, (*v as u64 & mask(self.types.bits(e.ty))) as i64),
+            ExprKind::Cast(i) if self.types.is_integer(i.ty) => self.between(i),
+            ExprKind::BitField(_, _, _, width, _, false) => (0, (1 << width) - 1),
+            ExprKind::Binary(BinOp::And, a, b) => match (self.between(a), self.between(b)) {
+                (_, (0.., m)) | ((0.., m), _) => (0, m),
+                _ => own,
+            },
+            _ => own,
+        };
+        if inner.0 < own.0 || inner.1 > own.1 {
+            own
+        } else {
+            inner
+        }
+    }
+
+    /// Warns about a comparison with a constant that the other side's type
+    /// decides: `k < 256` where `k` is a byte.
+    fn decided_by_type(&mut self, op: CmpOp, x: &hir::Expr, y: &hir::Expr, loc: Loc) {
+        let (cx, cy) = (self.int_const(x).is_some(), self.int_const(y).is_some());
+        if cx == cy || !self.types.is_integer(x.ty) || self.types.bits(x.ty) > 32 {
+            return;
+        }
+        let ((a, b), (c, d)) = (self.between(x), self.between(y));
+        let (always, never) = match op {
+            CmpOp::Lt => (b < c, a >= d),
+            CmpOp::Le => (b <= c, a > d),
+            CmpOp::Gt => (a > d, b <= c),
+            CmpOp::Ge => (a >= d, b < c),
+            CmpOp::Eq => (false, b < c || a > d),
+            CmpOp::Ne => (b < c || a > d, false),
+        };
+        // `n >= 0 && n < SIZE` does no harm where n happens to be unsigned.
+        let harmless = always && matches!((op, cy), (CmpOp::Ge, true) | (CmpOp::Le, false)) && (if cy { d } else { a }) == 0;
+        if (always || never) && !harmless {
+            let (low, high) = if cy { (a, b) } else { (c, d) };
+            self.warn(loc, format!("comparison is always {always}: the other side is from {low} to {high}"));
+        }
     }
 
     pub(crate) fn int_const(&self, e: &hir::Expr) -> Option<i64> {

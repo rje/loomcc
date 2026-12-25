@@ -410,8 +410,39 @@ impl<'a> Lowerer<'a> {
         self.stmt(body);
         // Falling off the end: return 0 (main's value; any will do elsewhere).
         let ret = self.f.ret.map(|_| Operand::Imm(0));
+        let end = self.cur.0 as usize;
+        let open = matches!(self.f.blocks[end].term, Term::Unreachable);
         self.terminate(Term::Ret(ret));
+        self.likely_mistakes(open.then_some(end));
         // Unresolved gotos are sema errors; nothing to do here.
+    }
+
+    /// Warns about locals that are read but never set before, and a function
+    /// whose end (the block, if anything can get there) returns nothing.
+    fn likely_mistakes(&mut self, end: Option<usize>) {
+        let unset = crate::verify::never_set_reads(&self.f);
+        for (l, h) in self.hf.locals.iter().zip(&self.homes) {
+            if matches!(h, Some(Home::Reg(r)) if !l.is_param && unset.contains(r)) {
+                self.diags.push(Diag::warning(l.loc, format!("'{}' is read before it has a value", l.name)));
+            }
+        }
+        let asm = |b: &Block| b.insts.iter().any(|i| matches!(i, Inst::Call { callee: Callee::Direct(n), .. } if n.starts_with("lcc_asm_")));
+        let Some(end) = end.filter(|_| (self.f.ret.is_some() || self.f.sret.is_some()) && self.f.name != "main") else { return };
+        let mut seen = vec![false; self.f.blocks.len()];
+        let mut todo = vec![0];
+        while let Some(b) = todo.pop() {
+            if std::mem::replace(&mut seen[b], true) {
+                continue;
+            }
+            match &self.f.blocks[b].term {
+                Term::Br { cond: Operand::Imm(v), t, f } => todo.push(if *v != 0 { t.0 } else { f.0 } as usize),
+                t => todo.extend(t.succs().iter().map(|s| s.0 as usize)),
+            }
+        }
+        if seen[end] && !self.f.blocks.iter().any(asm) {
+            let g = self.u.globals.iter().find(|g| g.func.as_ref().is_some_and(|f| std::ptr::eq(f, self.hf))).unwrap();
+            self.diags.push(Diag::warning(g.loc, format!("'{}' can end without returning a value", g.name)));
+        }
     }
 
     fn home_of(&mut self, lid: LocalId) -> Home {

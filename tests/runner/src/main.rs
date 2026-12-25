@@ -31,7 +31,7 @@ usage: loomcc-tests [options] [test paths or directories...]
   --no-loomcc          same as --refs-only
   --modes LIST         loomcc modes to run: E,syntax,S,ir,rom (default: all that apply)
   --xfail-list FILE    extra expected failures: lines `path [mode] # reason`
-  -O0, -O1, -O2        loomcc's optimisation level (default: each test's own, else loomcc's)
+  -O0, -O1, -O2, -Os   loomcc's optimisation level (default: each test's own, else loomcc's)
   --whole-program      ROM runs: functions no assembly names are internal (as loomcc_rules has it)
   -j N                 parallel jobs (default 2; one loom-emulator at a time)
   -v                   print every result, not only the unexpected ones
@@ -137,7 +137,7 @@ fn real_main() -> Result<i32, String> {
             "--xfail-list" => xfail_file = Some(PathBuf::from(val("--xfail-list")?)),
             "-j" => jobs = val("-j")?.parse().map_err(|_| "-j needs a number")?,
             "--whole-program" => whole_program = true,
-            "-O0" | "-O1" | "-O2" => opt_level = Some(a),
+            "-O0" | "-O1" | "-O2" | "-Os" => opt_level = Some(a),
             "-v" => verbose = verbose.max(1),
             "-vv" => verbose = 2,
             "--json" => json = Some(PathBuf::from(val("--json")?)),

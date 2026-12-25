@@ -29,6 +29,8 @@ use loomcc_ir::*;
 #[derive(Clone, Debug)]
 pub struct Options {
     pub level: u8,
+    /// Small code before fast code (-Os).
+    pub small: bool,
     pub inline: bool,
     /// Functions nothing may be inlined into (the driver's retry for a
     /// function whose code overflowed a ROM bank).
@@ -41,7 +43,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { level: 2, inline: true, no_inline_into: Default::default(), public: None, check: cfg!(debug_assertions) || cfg!(test) }
+        Options { level: 2, small: false, inline: true, no_inline_into: Default::default(), public: None, check: cfg!(debug_assertions) || cfg!(test) }
     }
 }
 
@@ -200,6 +202,7 @@ pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool, 
             pass!(dce::dce);
             if level >= 2 {
                 pass!(licm::hoist_invariants(globals));
+                pass!(licm::walk_rows);
                 pass!(licm::strength_reduce);
                 pass!(count::simplify_counters);
             }
@@ -219,7 +222,7 @@ pub fn optimize_module(m: &mut Module, opts: &Options) {
         optimize_func_ext(f, opts.level, r, opts.check, &globals);
     }
     if opts.level >= 2 && opts.inline {
-        inline::inline_module(m, &opts.no_inline_into);
+        inline::inline_module(m, &opts.no_inline_into, opts.small);
         near::shorten_pointers(m, &|n| opts.public.as_ref().is_none_or(|p| p.contains(n)));
         let recursive = recursive_functions(m);
         for f in &mut m.funcs {

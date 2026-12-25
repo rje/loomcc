@@ -48,20 +48,20 @@
   "instructions": 1342
  },
  "layer_scroll": {
-  "bytes": 790,
-  "instructions": 2258
+  "bytes": 899,
+  "instructions": 2146
  },
  "micro_calls": {
   "bytes": 477,
   "instructions": 901
  },
  "micro_index": {
-  "bytes": 291,
-  "instructions": 1998
+  "bytes": 275,
+  "instructions": 1853
  },
  "micro_loops": {
-  "bytes": 262,
-  "instructions": 2319
+  "bytes": 260,
+  "instructions": 2255
  },
  "micro_math": {
   "bytes": 657,
@@ -72,8 +72,8 @@
   "instructions": 1931
  },
  "micro_recursion": {
-  "bytes": 1008,
-  "instructions": 4824
+  "bytes": 1006,
+  "instructions": 4799
  },
  "micro_struct": {
   "bytes": 651,
@@ -88,16 +88,16 @@
   "instructions": 3127
  },
  "oam_batch": {
-  "bytes": 814,
-  "instructions": 2431
+  "bytes": 809,
+  "instructions": 2409
  },
  "oam_finish": {
-  "bytes": 186,
-  "instructions": 1312
+  "bytes": 185,
+  "instructions": 1280
  },
  "oam_stage": {
-  "bytes": 391,
-  "instructions": 2162
+  "bytes": 386,
+  "instructions": 2127
  },
  "player2_position": {
   "bytes": 83,

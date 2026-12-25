@@ -27,7 +27,8 @@ options:
   -I, -iquote, -isystem DIR    add a directory to search for headers
   -D NAME[=VALUE], -U NAME     define or undefine a macro
   -nostdinc             leave out loomcc's own standard headers
-  -O0, -O1, -O2         optimisation level (default -O2; -Os and -O3 are -O2)
+  -O0, -O1, -O2         optimisation level (default -O2; -O3 is the same)
+  -Os                   smaller code, a little slower
   -std=STANDARD         accepted for c89 to c17; loomcc always compiles C17
   -g                    label the code with the C lines it comes from, for a
                         debugger or loomcc-emu's --profile; the code stays the same
@@ -86,6 +87,8 @@ pub struct Args {
     pub mode: Mode,
     pub output: Option<PathBuf>,
     pub opt: u8,
+    /// -Os: small code before fast code.
+    pub small: bool,
     pub quiet: crate::Quiet,
     /// -g: label code with the lines it comes from.
     pub places: bool,
@@ -145,6 +148,7 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
         mode: Mode::Preprocess,
         output: None,
         opt: 2,
+        small: false,
         quiet: Default::default(),
         places: false,
         report: None,
@@ -260,7 +264,7 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     "--version" => return Ok(Command::Version),
                     "-O0" => a.opt = 0,
                     "-O" | "-O1" => a.opt = 1,
-                    "-O2" | "-O3" | "-Os" => a.opt = 2,
+                    "-O2" | "-O3" | "-Os" | "-Oz" => (a.opt, a.small) = (2, matches!(other, "-Os" | "-Oz")),
                     "-nostdinc" => nostdinc = true,
                     "--no-target-macros" => a.pp.target_macros = false,
                     "--long-long=32" => a.pp.long_long_64 = false,
@@ -276,7 +280,7 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     "-F" | "-ansi" | "-pedantic" => {}
                     "-H" => a.hirom = true,
                     "-c" => return Err("loomcc writes assembly, not objects: use -S with all the program's C files, then wla-65816".into()),
-                    o if o.starts_with("-O") => return Err(format!("unknown optimisation level {o} (-O0, -O1 or -O2)")),
+                    o if o.starts_with("-O") => return Err(format!("unknown optimisation level {o} (-O0, -O1, -O2 or -Os)")),
                     "-Wno-pointer-sign" => a.quiet.pointer_sign = true,
                     o if o.starts_with("-W") => {}
                     o if o.starts_with('-') && o.len() > 1 => return Err(format!("unknown option {o}")),

@@ -76,6 +76,9 @@ jobs:
       - name: the suite at -O2
         if: always()
         run: tests/run-tests -j 4 -O2
+      - name: the ROM tests at -Os
+        if: always()
+        run: tests/run-tests -j 4 --modes rom -Os
       - name: the ROM tests as loomcc_rules compiles
         if: always()
         run: tests/run-tests -j 4 --modes rom --whole-program

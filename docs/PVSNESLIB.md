@@ -26,7 +26,8 @@ final picture as with 816-tcc.
 loomcc compiles all the C files of the project together, which is where much of
 its speed comes from, so a change to one compiles them all (well under a
 second for most games). To pass options, put for example
-`LOOMCCFLAGS := -O1 -Wno-pointer-sign` before the `include`.
+`LOOMCCFLAGS := -Os -Wno-pointer-sign` before the `include`. (`-Os` makes code
+about 15% smaller and 10% slower than the default, `-O2`.)
 
 The rules also show loomcc the project's `.asm` files. A C function that none
 of them names can only be called from C, so loomcc may inline it everywhere and
@@ -80,6 +81,11 @@ Use the `u8`, `u16`, `u32`, ... types and the first row does not matter.
 loomcc is stricter: it reports code that is not valid C. Three habits of
 816-tcc code are accepted with a warning: `&(array + 1)`, `++(u8)x` where `x` is
 a `u8` already, and a function without a return type.
+
+It also warns about valid C that hardly ever means what it says: a comparison that
+the type decides (`u8 k; k < 256`), a shift by more bits than there are, `if (x = 3)`,
+an index outside its array, a value read before there is one, a function that may end
+without its result.
 
 **Not supported**, with an error: `float`, `double` and variable-length arrays.
 

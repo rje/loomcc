@@ -1232,7 +1232,7 @@ impl<'a> Parser<'a> {
                 "if" => {
                     self.next();
                     self.expect(Punct::LParen)?;
-                    let c = self.expr()?;
+                    let c = self.condition()?;
                     self.expect(Punct::RParen)?;
                     let a = self.sub_stmt()?;
                     let b = if self.eat_kw("else") { Some(Box::new(self.sub_stmt()?)) } else { None };
@@ -1241,7 +1241,7 @@ impl<'a> Parser<'a> {
                 "while" => {
                     self.next();
                     self.expect(Punct::LParen)?;
-                    let c = self.expr()?;
+                    let c = self.condition()?;
                     self.expect(Punct::RParen)?;
                     StmtKind::While(c, Box::new(self.sub_stmt()?))
                 }
@@ -1253,7 +1253,7 @@ impl<'a> Parser<'a> {
                         return Err(());
                     }
                     self.expect(Punct::LParen)?;
-                    let c = self.expr()?;
+                    let c = self.condition()?;
                     self.expect(Punct::RParen)?;
                     self.expect(Punct::Semi)?;
                     StmtKind::DoWhile(Box::new(body), c)
@@ -1275,7 +1275,7 @@ impl<'a> Parser<'a> {
                             self.expect(Punct::Semi)?;
                             Some(ForInit::Expr(e))
                         };
-                        let cond = if self.is_p(Punct::Semi) { None } else { Some(self.expr()?) };
+                        let cond = if self.is_p(Punct::Semi) { None } else { Some(self.condition()?) };
                         self.expect(Punct::Semi)?;
                         let step = if self.is_p(Punct::RParen) { None } else { Some(self.expr()?) };
                         self.expect(Punct::RParen)?;
@@ -1354,6 +1354,16 @@ impl<'a> Parser<'a> {
             self.expr_stmt()?
         };
         Ok(Stmt { kind, loc })
+    }
+
+    /// The expression that an `if` or a loop tests.
+    fn condition(&mut self) -> PResult<Expr> {
+        let meant = self.is_p(Punct::LParen);
+        let e = self.expr()?;
+        if matches!(e.kind, ExprKind::Assign(None, ..)) && !meant {
+            self.diags.push(Diag::warning(e.loc, "'=' as a condition: write '==' to compare, or parentheses around it if an assignment is meant"));
+        }
+        Ok(e)
     }
 
     /// A label may precede `}` in C23; accept it as an empty statement.

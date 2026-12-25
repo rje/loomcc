@@ -158,7 +158,9 @@ fn one(f: &mut Func, loops: &[Loop], l: &Loop, defs: &[u32], places: &Places, id
         }
         let left = f.new_vreg(IrTy::I16);
         f.blocks[i.start.0].insts[i.start.1] = Inst::Mov { dst: left, src: Operand::Imm(n) };
-        f.blocks[i.at.0].insts[i.at.1] = Inst::Bin { op: BinOp::Sub, dst: left, a: Operand::Reg(left), b: Operand::Imm(1) };
+        // (Last, for the branch to have its flags.)
+        f.blocks[i.at.0].insts.remove(i.at.1);
+        f.blocks[i.at.0].insts.push(Inst::Bin { op: BinOp::Sub, dst: left, a: Operand::Reg(left), b: Operand::Imm(1) });
         stay(f, l, i.at.0, left, 0);
         return true;
     }

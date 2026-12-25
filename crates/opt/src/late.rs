@@ -19,8 +19,11 @@ pub fn finish(m: &mut Module, check: bool) {
         shifts_of_constants(f, &m.private, &mut tables);
         offsets_in_place(f);
         whole_products(f);
+        crate::bits::shift_once(f, false);
+        crate::bits::compare_as_bytes(f);
         while crate::sink::sink(f) {}
         index_globals(f);
+        crate::bits::shift_once(f, true);
         crate::bits::simplify(f);
         signed_by_flipping(f);
         use_low_bytes(f);

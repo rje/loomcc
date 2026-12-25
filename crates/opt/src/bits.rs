@@ -485,9 +485,138 @@ pub fn narrow_words(f: &mut Func) -> bool {
     !word.is_empty()
 }
 
+fn uses(f: &Func) -> Vec<u32> {
+    let mut n = vec![0u32; f.vregs.len()];
+    f.blocks.iter().flat_map(|b| b.insts.iter().flat_map(|i| i.uses()).chain(b.term.uses())).for_each(|r| n[r.0 as usize] += 1);
+    n
+}
+
+/// `(x >> 4) << 7`, a row of a map from a position, is one mask and one
+/// shift by the difference; so is `rows[x >> 4]` with rows of 128 bytes. The
+/// bits of the sign that `>>` brings in go out again, or stay where the
+/// shorter shift puts them.
+pub fn shift_once(f: &mut Func, in_addresses: bool) {
+    let (from, uses) = (Origin::of(f), uses(f));
+    // What is shifted down and up again at (b, k), with that word.
+    let shifts = |b: usize, k: usize, r: VReg, up: i64| {
+        let Some(Inst::Bin { op: op @ (BinOp::ShrU | BinOp::ShrS), dst, a: x, b: Operand::Imm(down) }) = from.find(f, &Operand::Reg(r), (b, k)) else {
+            return None;
+        };
+        let steps = (up - down).abs() + 1;
+        let good = f.ty(*dst) == IrTy::I16 && (1..16).contains(&up) && (1..16).contains(down) && (up > 1 || *down == 1);
+        (good && (uses[r.0 as usize] == 1 || steps < up)).then(|| (*op, x.clone(), up, *down))
+    };
+    let mut found = vec![];
+    for (b, block) in f.blocks.iter().enumerate() {
+        for (k, i) in block.insts.iter().enumerate() {
+            let s = match i {
+                Inst::Bin { op: BinOp::Shl, dst, a: Operand::Reg(r), b: Operand::Imm(up) } if !in_addresses && f.ty(*dst) == IrTy::I16 => shifts(b, k, *r, *up),
+                Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } if in_addresses => match addr.index {
+                    Some((r, scale)) if scale.is_power_of_two() => shifts(b, k, r, scale.trailing_zeros() as i64),
+                    _ => None,
+                },
+                _ => None,
+            };
+            found.extend(s.map(|s| (b, k, s)));
+        }
+    }
+    for (b, k, (op, x, up, down)) in found.into_iter().rev() {
+        let bin = |op, dst, a, b| Inst::Bin { op, dst, a, b: Operand::Imm(b) };
+        let mask = |n: i64| 0xffff << n & 0xffff;
+        let t = f.new_vreg(IrTy::I16);
+        // (What is done before the last step, then what it does it to.)
+        let (mut first, last) = match up >= down {
+            true => (vec![bin(BinOp::And, t, x, mask(down))], t),
+            false => {
+                let u = f.new_vreg(IrTy::I16);
+                (vec![bin(op, t, x, down - up), bin(BinOp::And, u, Operand::Reg(t), mask(up))], u)
+            }
+        };
+        let rest = (up - down).max(0);
+        let i = &mut f.blocks[b].insts[k];
+        match i {
+            Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } => addr.index = Some((last, 1 << rest)),
+            Inst::Bin { a, b, .. } => (*a, *b) = (Operand::Reg(last), Operand::Imm(rest)),
+            _ => unreachable!(),
+        }
+        f.blocks[b].insts.splice(k..k, first.drain(..));
+    }
+}
+
+/// A signed byte that is only compared with constants, and only for being equal, needs
+/// no sign: the constants take the byte's form.
+pub fn compare_as_bytes(f: &mut Func) {
+    let (defs, uses) = (def_counts(f), uses(f));
+    let mut seen = vec![0u32; f.vregs.len()];
+    let fits = |k: i64| (-128..128).contains(&IrTy::I16.sext(k));
+    let mut count = |cc: &Cond, ty: &IrTy, a: &Operand, b: &Operand| {
+        if let (Cond::Eq | Cond::Ne, IrTy::I16, Operand::Reg(r), Operand::Imm(k)) = (cc, ty, a, b) {
+            seen[r.0 as usize] += fits(*k) as u32;
+        }
+    };
+    for b in &f.blocks {
+        for i in &b.insts {
+            if let Inst::Cmp { cc, ty, a, b, .. } = i {
+                count(cc, ty, a, b);
+            }
+        }
+        if let Term::BrCmp { cc, ty, a, b, .. } = &b.term {
+            count(cc, ty, a, b);
+        }
+    }
+    let mut bytes = vec![false; f.vregs.len()];
+    for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        if let Inst::Conv { kind: kind @ ConvKind::Sext, dst, from: IrTy::I8, .. } = i {
+            let r = dst.0 as usize;
+            if defs[r] == 1 && uses[r] > 0 && seen[r] == uses[r] {
+                *kind = ConvKind::Zext;
+                bytes[r] = true;
+            }
+        }
+    }
+    let fix = |a: &Operand, b: &mut Operand| {
+        if let (Operand::Reg(r), Operand::Imm(k)) = (a, b) {
+            if bytes[r.0 as usize] {
+                *k &= 0xff;
+            }
+        }
+    };
+    for b in &mut f.blocks {
+        for i in &mut b.insts {
+            if let Inst::Cmp { a, b, .. } = i {
+                fix(a, b);
+            }
+        }
+        if let Term::BrCmp { a, b, .. } = &mut b.term {
+            fix(a, b);
+        }
+    }
+}
+
+/// `rows[y]` with rows of 32 to 256 bytes and a `y` below 256: a shift of
+/// its own, for the swap below.
+fn bytes_times_rows(f: &mut Func) {
+    let ones = Ones::of(f);
+    for b in 0..f.blocks.len() {
+        for k in (0..f.blocks[b].insts.len()).rev() {
+            let (Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. }) = &f.blocks[b].insts[k] else { continue };
+            let Some((r, scale @ (32 | 64 | 128 | 256))) = addr.index else { continue };
+            if f.ty(r) != IrTy::I16 || ones.operand(&Operand::Reg(r), IrTy::I16) > 0xff {
+                continue;
+            }
+            let t = f.new_vreg(IrTy::I16);
+            if let Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } = &mut f.blocks[b].insts[k] {
+                addr.index = Some((t, 1));
+            }
+            f.blocks[b].insts.insert(k, Inst::Bin { op: BinOp::Shl, dst: t, a: Operand::Reg(r), b: Operand::Imm(scale.trailing_zeros() as i64) });
+        }
+    }
+}
+
 /// Shifts by about a byte go through `xba`, where the bits that it brings
 /// along are known to be 0 or nothing looks at them.
 pub fn shift_by_swapping(f: &mut Func) {
+    bytes_times_rows(f);
     let (mut want, mut ones) = (demanded(f), Ones::of(f));
     for b in 0..f.blocks.len() {
         let mut k = 0;

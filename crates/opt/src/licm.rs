@@ -296,3 +296,106 @@ fn reduce_one(f: &mut Func, l: &Loop) -> bool {
     }
     false
 }
+
+/// Accesses to `row[x]` and `row[x + 1]` in a loop over `x`, where `row` is a
+/// near pointer, go through one pointer that is stepped instead: in an index
+/// register it reaches both, `lda.w 0,x` and `lda.w 1,x`.
+pub fn walk_rows(f: &mut Func) -> bool {
+    let mut did = false;
+    for _ in 0..8 {
+        if !find_loops(f).iter().any(|l| walk_one(f, l)) {
+            break;
+        }
+        did = true;
+    }
+    did
+}
+
+/// An access in a loop: where, and how far it is from the row's element.
+type Reach = ((usize, usize), i64);
+
+fn walk_one(f: &mut Func, l: &Loop) -> bool {
+    let defs = def_counts(f);
+    let mut inside = vec![0u32; f.vregs.len()];
+    let mut steps = vec![];
+    for &b in &l.body {
+        for (k, i) in f.blocks[b].insts.iter().enumerate() {
+            if let Some(d) = i.def() {
+                inside[d.0 as usize] += 1;
+            }
+            if let Inst::Bin { op: op @ (BinOp::Add | BinOp::Sub), dst, a: Operand::Reg(x), b: Operand::Imm(c) } = i {
+                // (After the step comes only the next pass.)
+                let last = f.blocks[b].term.succs().iter().all(|s| s.0 as usize == l.header || !l.body.contains(&(s.0 as usize)));
+                if dst == x && f.ty(*dst) == IrTy::I16 && last {
+                    steps.push((*dst, IrTy::I16.sext(if *op == BinOp::Add { *c } else { -*c }), (b, k)));
+                }
+            }
+        }
+    }
+    for (iv, by, at) in steps {
+        if inside[iv.0 as usize] != 1 {
+            continue;
+        }
+        // `x + 1` and its like, by register.
+        let mut from: Vec<(VReg, i64, (usize, usize))> = vec![];
+        for &b in &l.body {
+            for (k, i) in f.blocks[b].insts.iter().enumerate() {
+                if let Inst::Bin { op: op @ (BinOp::Add | BinOp::Sub), dst, a: Operand::Reg(x), b: Operand::Imm(c) } = i {
+                    if *x == iv && *dst != iv && defs[dst.0 as usize] == 1 && f.ty(*dst) == IrTy::I16 && !(b == at.0 && k > at.1) {
+                        from.push((*dst, IrTy::I16.sext(if *op == BinOp::Add { *c } else { -*c }), (b, k)));
+                    }
+                }
+            }
+        }
+        let mut row: Option<(VReg, u32)> = None;
+        let mut found: Vec<Reach> = vec![];
+        let (mut other, mut beside) = (0, 0);
+        for &b in &l.body {
+            for (k, i) in f.blocks[b].insts.iter().enumerate() {
+                if (b, k) == at {
+                    continue;
+                }
+                if let Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } = i {
+                    if let (Base::Reg(p), Some((r, s))) = (&addr.base, addr.index) {
+                        let far = if r == iv { Some(0) } else { from.iter().find(|t| t.0 == r).map(|t| t.1) };
+                        let far = far.filter(|_| f.ty(*p) == IrTy::I16 && inside[p.0 as usize] == 0 && !(b == at.0 && k > at.1));
+                        if let Some(far) = far {
+                            if row.is_none_or(|q| q == (*p, s)) {
+                                row = Some((*p, s));
+                                found.push(((b, k), addr.offset + far * s as i64));
+                                beside += (far != 0) as u32;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                let sum = matches!(i.def(), Some(d) if from.iter().any(|t| t.0 == d));
+                other += (!sum && i.uses().iter().any(|u| *u == iv || from.iter().any(|t| t.0 == *u))) as u32;
+            }
+            if b != at.0 {
+                other += f.blocks[b].term.uses().iter().any(|u| *u == iv || from.iter().any(|t| t.0 == *u)) as u32;
+            }
+        }
+        let Some((p, s)) = row else { continue };
+        if other > 0 || beside == 0 && found.len() < 2 {
+            continue;
+        }
+        let least = found.iter().map(|r| r.1).min().unwrap();
+        let most = found.iter().map(|r| r.1).max().unwrap();
+        if most - least > 0x1000 {
+            continue;
+        }
+        let bias = if least < 0 || most > 0x1000 { least } else { 0 };
+        let Some(ph) = preheader(f, l) else { continue };
+        let q = f.new_vreg(IrTy::I16);
+        for ((b, k), far) in found {
+            if let Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } = &mut f.blocks[b].insts[k] {
+                *addr = Addr { base: Base::Reg(q), offset: far - bias, index: None, place: addr.place };
+            }
+        }
+        f.blocks[ph].insts.push(Inst::Lea { dst: q, addr: Addr { base: Base::Reg(p), offset: bias, index: Some((iv, s)), place: Place::default() } });
+        f.blocks[at.0].insts.insert(at.1 + 1, Inst::Bin { op: BinOp::Add, dst: q, a: Operand::Reg(q), b: Operand::Imm(IrTy::I16.zext(by * s as i64)) });
+        return true;
+    }
+    false
+}

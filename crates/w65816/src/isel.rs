@@ -3948,7 +3948,14 @@ impl<'a> Gen<'a> {
         // Compare with zero: flags from a load.
         if bi == Some(0) && !eight {
             let v = Self::val_of(&a, 0);
-            if !(self.acc == v && v.is_some() && self.flags_a) {
+            // (`dex` has set them for X.)
+            let step = match self.lines.last() {
+                Some(Line::Inst { mnem: "inx" | "dex", .. }) => Some(Src::X),
+                Some(Line::Inst { mnem: "iny" | "dey", .. }) => Some(Src::Y),
+                _ => None,
+            };
+            let index = step.is_some() && !self.fwd(&a) && step == Some(self.src(&a, 0));
+            if !(self.acc == v && v.is_some() && self.flags_a || index) {
                 if self.acc == v && v.is_some() || self.fwd(&a) {
                     // In A but flags stale.
                     self.i("cmp", Mode::Imm(w(0)));
@@ -4040,6 +4047,17 @@ impl<'a> Gen<'a> {
                     return self.cond_branch(cc.swap(), ty, &b, &a, &lt, &lf);
                 }
             }
+        }
+        // Two bytes are equal if no bit of them differs: no change to 8 bits.
+        if eight && matches!(cc, Cond::Eq | Cond::Ne) {
+            self.lda(&a, 0);
+            let sb = self.src(&b, 0);
+            self.op_src("eor", &sb);
+            self.i("and", Mode::Imm(w(0xff)));
+            self.acc = None;
+            self.flags_a = false;
+            self.emit_cc_branch(cc, &lt, &lf);
+            return;
         }
         if eight {
             self.lda(&a, 0);

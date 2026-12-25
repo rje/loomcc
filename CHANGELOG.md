@@ -30,13 +30,16 @@ First release for PVSnesLib projects.
   uses them; PVSnesLib's examples have 21% fewer instructions for it.
 - Mistakes that passed silently are reported: a name declared twice in a scope,
   duplicate parameters and members, incomplete types, and others (F33).
+- Warnings about valid C that hardly ever means what it says, such as `k < 256` where `k` is
+  a `u8`; see [docs/PVSNESLIB.md](docs/PVSNESLIB.md#what-differs-from-816-tcc).
+- `-Os` makes smaller code than `-O2`.
 - Loops with `u8` counters are as good as with `u16` ones: the counter is masked
   only where it can wrap. A call right before a return is a jump.
 - 32-bit multiplication and division use the CPU's multiplier and divider and
   are several times as fast; `(long)x * y` of two words, signed or not, has a
   routine of its own that takes about 150 cycles. A game with a lot of
   fixed-point numbers needs a quarter of the time for a tick.
-- Much faster code: the six games below need 30% less time for a tick than before these
+- Much faster code: the six games below need 35% less time for a tick than before these
   changes. Pointers that can only point at variables have 16 bits and go through an index register;
   loops over arrays of structures step a pointer or an offset, and test it, instead of counting
   beside it; a loop goes to its next round without jumping over its own code. Values and loads are
@@ -46,7 +49,9 @@ First release for PVSnesLib projects.
   `n++` is one instruction where the CPU has one. Loops keep what their next round needs in A, X and
   Y where that saves time, by an estimate of how often each part runs; a copy and its source share a
   home; `x < 0 ? 1 : 0` and its like need no branches, `x >> n & 1` no loop; shifts by 5 to 8 swap
-  the bytes; PVSnesLib's variables are known to be near.
+  the bytes; PVSnesLib's variables are known to be near. Small functions
+  are copied into short loops; a loop along a row of a map, `row[x]` and `row[x + 1]`, steps one
+  pointer; `map[y >> 4][x >> 4]` shifts each position once.
 - `-g` labels the code with the lines of C it comes from, and `loomcc-emu run
   --profile game.sym` shows which functions and lines take the time; see
   [docs/PVSNESLIB.md](docs/PVSNESLIB.md#finding-what-is-slow).

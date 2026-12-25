@@ -366,7 +366,7 @@ const RODATA_SECTION: u32 = 2048;
 
 /// Generates a function's code; then again, asking the ways into its loops to
 /// bring what the loop loads first, for as long as that makes it faster.
-fn generate<'a>(f: &'a Func, a: &'a Alloc, mi: &'a ModuleInfo, prefix: String, abi_entry: bool, volatile: &HashSet<String>) -> Gen<'a> {
+fn generate<'a>(f: &'a Func, a: &'a Alloc, mi: &'a ModuleInfo, prefix: String, abi_entry: bool, volatile: &HashSet<String>, fast: bool) -> Gen<'a> {
     let weights = analysis::frequency(f);
     let around = std::rc::Rc::new(isel::Around::of(f, a));
     let run = |entries: isel::Entries| {
@@ -376,7 +376,7 @@ fn generate<'a>(f: &'a Func, a: &'a Alloc, mi: &'a ModuleInfo, prefix: String, a
         let mut lines = g.lines.clone();
         peephole(&mut lines, volatile);
         tidy::tidy(&mut lines, volatile);
-        let cost = clocks(&lines, &format!("__{prefix}b"), &weights);
+        let cost = if fast { clocks(&lines, &format!("__{prefix}b"), &weights) } else { code_bytes(&lines) as u64 };
         (g, cost)
     };
     let (mut best, mut cost) = run(Default::default());
@@ -1098,7 +1098,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
     for (fi, (f, a)) in m.funcs.iter().zip(&allocs).enumerate() {
         let info = &mi.funcs[&f.name];
         let volatile = volatile_symbols(f, &mi.frame_symbol(&f.name));
-        let g = generate(f, a, &mi, format!("{}f{}", tag, fi), info.has_abi_entry, &volatile);
+        let g = generate(f, a, &mi, format!("{}f{}", tag, fi), info.has_abi_entry, &volatile, opts.copies);
         errors.extend(g.errors.iter().map(|e| format!("{}: {}", f.name, e)));
         if info.dyn_frame.is_some() {
             let fs = mi.frame_symbol(&f.name);

@@ -218,6 +218,15 @@ pub fn verify_module(m: &Module) -> Result<(), String> {
 
 /// Registers that some path from the start reads before it sets them.
 pub fn unset_reads(f: &Func) -> Vec<VReg> {
+    reads_before(f, |a, b| a && b)
+}
+
+/// Registers that are read where no path from the start has set them.
+pub fn never_set_reads(f: &Func) -> Vec<VReg> {
+    reads_before(f, |a, b| a || b)
+}
+
+fn reads_before(f: &Func, meet: impl Fn(bool, bool) -> bool) -> Vec<VReg> {
     let n = f.vregs.len();
     let mut entry = vec![false; n];
     f.param_regs.iter().flatten().chain(&f.sret_reg).for_each(|r| entry[r.0 as usize] = true);
@@ -225,28 +234,32 @@ pub fn unset_reads(f: &Func) -> Vec<VReg> {
     let mut set: Vec<Option<Vec<bool>>> = vec![None; f.blocks.len()];
     set[0] = Some(entry);
     let mut todo = vec![0];
-    let mut unset = vec![false; n];
     while let Some(b) = todo.pop() {
         let mut now = set[b].clone().unwrap();
-        let mut read = |now: &[bool], uses: Vec<VReg>| uses.iter().filter(|u| !now[u.0 as usize]).for_each(|u| unset[u.0 as usize] = true);
-        for i in &f.blocks[b].insts {
-            read(&now, i.uses());
-            if let Some(d) = i.def() {
-                now[d.0 as usize] = true;
-            }
-        }
-        read(&now, f.blocks[b].term.uses());
+        f.blocks[b].insts.iter().filter_map(|i| i.def()).for_each(|d| now[d.0 as usize] = true);
         for s in f.blocks[b].term.succs() {
             let into = &mut set[s.0 as usize];
             let met = match into {
                 None => now.clone(),
-                Some(old) => old.iter().zip(&now).map(|(a, b)| *a && *b).collect(),
+                Some(old) => old.iter().zip(&now).map(|(a, b)| meet(*a, *b)).collect(),
             };
             if into.as_ref() != Some(&met) {
                 *into = Some(met);
                 todo.push(s.0 as usize);
             }
         }
+    }
+    let mut unset = vec![false; n];
+    for (b, block) in f.blocks.iter().enumerate() {
+        let Some(mut now) = set[b].take() else { continue };
+        let mut read = |now: &[bool], uses: Vec<VReg>| uses.iter().filter(|u| !now[u.0 as usize]).for_each(|u| unset[u.0 as usize] = true);
+        for i in &block.insts {
+            read(&now, i.uses());
+            if let Some(d) = i.def() {
+                now[d.0 as usize] = true;
+            }
+        }
+        read(&now, block.term.uses());
     }
     (0..n as u32).map(VReg).filter(|r| unset[r.0 as usize]).collect()
 }

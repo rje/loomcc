@@ -246,15 +246,21 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
             // A load feeding the second operand of the next instruction is
             // read in place there.
             if let Inst::Load { dst, addr, volatile: false } = inst {
-                if f.ty(*dst) == IrTy::I16 && addr.regs().iter().all(|r| !forwarded[r.0 as usize]) {
+                let t = f.ty(*dst);
+                if matches!(t, IrTy::I8 | IrTy::I16) && addr.regs().iter().all(|r| !forwarded[r.0 as usize]) {
                     let is = |o: &Operand| o == &Operand::Reg(d);
+                    // (Bytes are read as words, and compared as such only for
+                    // being equal.)
+                    let compares = |cc: &Cond, ty: &IrTy, a: &Operand, b: &Operand| {
+                        *ty == t && is(b) && !is(a) && (t == IrTy::I16 || a.imm().is_none() && matches!(cc, Cond::Eq | Cond::Ne))
+                    };
                     let second = match b.insts.get(k + 1) {
                         Some(Inst::Bin { op: BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor, dst: bd, a, b: bb }) => {
-                            is(bb) && !is(a) && f.ty(*bd) == IrTy::I16
+                            is(bb) && !is(a) && f.ty(*bd) == t && (t == IrTy::I16 || a.imm().is_none())
                         }
-                        Some(Inst::Cmp { ty: IrTy::I16, a, b: bb, .. }) => is(bb) && !is(a),
+                        Some(Inst::Cmp { cc, ty, a, b: bb, .. }) => compares(cc, ty, a, bb),
                         Some(_) => false,
-                        None => matches!(&b.term, Term::BrCmp { ty: IrTy::I16, a, b: bb, .. } if is(bb) && !is(a)),
+                        None => matches!(&b.term, Term::BrCmp { cc, ty, a, b: bb, .. } if compares(cc, ty, a, bb)),
                     };
                     if second {
                         folded[d.0 as usize] = Some(addr.clone());

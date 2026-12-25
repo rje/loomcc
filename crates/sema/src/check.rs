@@ -39,6 +39,8 @@ pub struct Checker {
     pub(crate) static_local_count: u32,
     pub unit_name: String,
     pub interrupt_roots: HashSet<String>,
+    /// The next index is directly inside `&`.
+    pub under_address_of: bool,
     pub asm: Vec<hir::Assembly>,
     /// The unit names handlers itself (`#pragma loomcc interrupt`).
     pub(crate) interrupt_pragma: bool,
@@ -74,6 +76,7 @@ impl Checker {
             static_local_count: 0,
             unit_name: unit_name.to_string(),
             interrupt_roots: HashSet::new(),
+            under_address_of: false,
             asm: vec![],
             interrupt_pragma: false,
             kr_names: Vec::new(),
@@ -1056,6 +1059,9 @@ impl Checker {
             ast::StmtKind::Expr(Some(e)) => {
                 let x = self.expr(e);
                 let x = self.rvalue_or_void(x);
+                if matches!(x.kind, hir::ExprKind::Cmp(..) | hir::ExprKind::Binary(..) | hir::ExprKind::Unary(..)) {
+                    self.warn(e.loc, "the result of this expression is not used");
+                }
                 StmtKind::Expr(x)
             }
             ast::StmtKind::If(c, a, b) => {

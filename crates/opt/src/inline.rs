@@ -6,9 +6,13 @@ use std::collections::{HashMap, HashSet};
 
 /// Always inline callees at most this many IR instructions long: about what
 /// the call and its arguments take. In a short loop the time is worth more
-/// (a long one is often a game's main loop, which waits for the next frame).
+/// (a long one is often a game's main loop, which waits for the next frame),
+/// above all where there is one call in it.
 const SMALL: usize = 10;
 const SMALL_IN_LOOP: usize = 16;
+const ONCE_IN_LOOP: usize = 60;
+/// And with -Os.
+const NO_LARGER: usize = 6;
 const SHORT_LOOP: usize = 60;
 /// A function with a single call site in the program (and no other use) is
 /// inlined up to this size.
@@ -78,7 +82,7 @@ fn recursive(m: &Module) -> HashSet<String> {
     rec
 }
 
-pub fn inline_module(m: &mut Module, no_inline_into: &std::collections::HashSet<String>) {
+pub fn inline_module(m: &mut Module, no_inline_into: &std::collections::HashSet<String>, for_size: bool) {
     let rec = recursive(m);
     for _round in 0..4 {
         let sites = call_sites(m);
@@ -91,12 +95,8 @@ pub fn inline_module(m: &mut Module, no_inline_into: &std::collections::HashSet<
             }
             // How many inlined calls each block is inside of.
             let mut depth = vec![0; m.funcs[fi].blocks.len()];
-            let mut in_loop = vec![false; m.funcs[fi].blocks.len()];
-            for l in crate::licm::find_loops(&m.funcs[fi]) {
-                if l.body.iter().map(|&b| m.funcs[fi].blocks[b].insts.len()).sum::<usize>() <= SHORT_LOOP {
-                    l.body.iter().for_each(|&b| in_loop[b] = true);
-                }
-            }
+            let short_loops = short_loops(&m.funcs[fi]);
+            let mut in_loop = short_loops.0;
             let nested_limit = size(&m.funcs[fi]) + NESTED_GROWTH;
             loop {
                 let f = &m.funcs[fi];
@@ -119,7 +119,12 @@ pub fn inline_module(m: &mut Module, no_inline_into: &std::collections::HashSet<
                             let single = sites.get(n).copied().unwrap_or(0) == 1 && !g.exported && !g.address_taken;
                             let sz = size(g);
                             let nested = depth[bi] == 0 || depth[bi] < MAX_DEPTH && caller_size < nested_limit;
-                            let small = if in_loop[bi] { SMALL_IN_LOOP } else { SMALL };
+                            let small = match in_loop[bi] {
+                                _ if for_size => NO_LARGER,
+                                None => SMALL,
+                                Some(l) if sz * short_loops.1.get(&(l, n.clone())).unwrap_or(&1) <= ONCE_IN_LOOP => ONCE_IN_LOOP,
+                                Some(_) => SMALL_IN_LOOP,
+                            };
                             if (sz <= small && nested) || (single && sz <= SINGLE_CALL) {
                                 pick = Some((bi, k, g.clone()));
                                 break 'find;
@@ -140,6 +145,27 @@ pub fn inline_module(m: &mut Module, no_inline_into: &std::collections::HashSet<
             break;
         }
     }
+}
+
+/// The innermost loop of each block that is in a short one, and how often each
+/// function is called in each.
+fn short_loops(f: &Func) -> (Vec<Option<usize>>, HashMap<(usize, String), usize>) {
+    let size = |l: &crate::licm::Loop| l.body.iter().map(|&b| f.blocks[b].insts.len()).sum::<usize>();
+    let mut loops: Vec<_> = crate::licm::find_loops(f).into_iter().filter(|l| size(l) <= SHORT_LOOP).collect();
+    loops.sort_by_key(|l| std::cmp::Reverse(l.body.len()));
+    let mut inside = vec![None; f.blocks.len()];
+    for (k, l) in loops.iter().enumerate() {
+        l.body.iter().for_each(|&b| inside[b] = Some(k));
+    }
+    let mut calls = HashMap::new();
+    for (l, b) in inside.iter().zip(&f.blocks).filter_map(|(l, b)| Some(((*l)?, b))) {
+        for i in &b.insts {
+            if let Inst::Call { callee: Callee::Direct(n), .. } = i {
+                *calls.entry((l, n.clone())).or_insert(0) += 1;
+            }
+        }
+    }
+    (inside, calls)
 }
 
 /// Replaces the call at `f.blocks[bi].insts[k]` with a copy of `g`.

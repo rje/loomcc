@@ -168,6 +168,7 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
             pp: &pp,
             prefix: &if matches!(args.mode, Mode::Assembly | Mode::Rom) { format!("{tag}_") } else { String::new() },
             opt_level: args.opt,
+            small: args.small,
             no_inline_into: no_inline,
             public: public.as_ref(),
             quiet: args.quiet,
@@ -202,7 +203,7 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
                 callbacks: callbacks.clone(),
                 stack_budget: args.stack_budget,
                 entry: args.entry.clone(),
-                copies: args.opt >= 2,
+                copies: args.opt >= 2 && !args.small,
             };
             let mut o = loomcc_w65816::compile_module(&m, &opts);
             // A function larger than a ROM bank cannot link (F28): compile
