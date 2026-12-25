@@ -98,7 +98,11 @@ pub fn step_in_memory(f: &mut Func, near: &HashSet<String>) {
                         same = *from == addr && f.ty(*dst).size() >= ty.size();
                         break;
                     }
-                    Inst::Conv { kind: ConvKind::Zext | ConvKind::Sext | ConvKind::Any, dst, src: Operand::Reg(r), .. } if *dst == v && defs[r.0 as usize] == 1 => v = *r,
+                    Inst::Conv { kind: ConvKind::Zext | ConvKind::Sext | ConvKind::Any, dst, src: Operand::Reg(r), .. }
+                        if *dst == v && defs[r.0 as usize] == 1 =>
+                    {
+                        v = *r
+                    }
                     Inst::Call { .. } => break,
                     i if i.def() == Some(v) || written(i).is_some_and(|(a, n)| roots.overlap(a, n, &addr, ty.size())) => break,
                     _ => {}

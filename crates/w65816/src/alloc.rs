@@ -290,6 +290,15 @@ fn long_in_place<'a>(f: &Func, load: &'a Inst, next: &[Inst], term: &Term) -> Op
     (simple(f, addr) && takes).then_some(addr)
 }
 
+/// The address of a far pointer in memory to which the next instruction adds
+/// something: it does so from there.
+fn pointer_in_place<'a>(f: &Func, load: &'a Inst, next: Option<&Inst>) -> Option<&'a Addr> {
+    let Inst::Load { dst, addr, volatile: false } = load else { return None };
+    let far = matches!((&addr.base, addr.index), (Base::Reg(_), None)) && in_reach(addr.offset);
+    let added = matches!(next, Some(Inst::Lea { dst: to, addr }) if addr.base == Base::Reg(*dst) && f.ty(*to) == IrTy::Ptr);
+    (f.ty(*dst) == IrTy::Ptr && added && (far || simple(f, addr))).then_some(addr)
+}
+
 fn in_index_home(homes: &[Home], v: u32) -> bool {
     matches!(homes[v as usize], Home::X | Home::Y)
 }
@@ -322,7 +331,7 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
             if uses[d.0 as usize] != 1 || defs[d.0 as usize] != 1 || is_param[d.0 as usize] || lv.live_out[bi].get(d.0) {
                 continue;
             }
-            if let Some(addr) = long_in_place(f, inst, &b.insts[k + 1..], &b.term) {
+            if let Some(addr) = long_in_place(f, inst, &b.insts[k + 1..], &b.term).or_else(|| pointer_in_place(f, inst, b.insts.get(k + 1))) {
                 if addr.regs().iter().all(|r| !forwarded[r.0 as usize]) {
                     folded[d.0 as usize] = Some(addr.clone());
                 }
@@ -371,6 +380,8 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
                 }
             }
             let ok = match b.insts.get(k + 1) {
+                // (Past a pointer that is read where it is.)
+                Some(next) if pointer_in_place(f, next, b.insts.get(k + 2)).is_some_and(|at| !at.regs().contains(&d)) => accepts_a(f, &b.insts[k + 2], d),
                 Some(next) => accepts_a(f, next, d),
                 None => term_accepts_a(&b.term, d),
             };

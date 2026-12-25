@@ -105,7 +105,8 @@ pub fn long_loads(f: &mut Func) {
         for k in (0..f.blocks[b].insts.len()).rev() {
             let block = &f.blocks[b];
             let Inst::Load { dst, addr, volatile: false } = &block.insts[k] else { continue };
-            if f.ty(*dst) != IrTy::I32 || defs[dst.0 as usize] != 1 || uses[dst.0 as usize] != 1 {
+            let ty = f.ty(*dst);
+            if !matches!(ty, IrTy::I32 | IrTy::Ptr) || defs[dst.0 as usize] != 1 || uses[dst.0 as usize] != 1 {
                 continue;
             }
             let regs = addr.regs();
@@ -124,7 +125,8 @@ pub fn long_loads(f: &mut Func) {
                 Some(Inst::Bin { op: BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor, a, b, .. } | Inst::Cmp { a, b, .. }) => {
                     [a, b].contains(&&Operand::Reg(*dst))
                 }
-                Some(Inst::Store { src, .. }) => *src == Operand::Reg(*dst),
+                Some(Inst::Store { src, .. }) if ty == IrTy::I32 => *src == Operand::Reg(*dst),
+                Some(Inst::Lea { addr, .. }) => addr.base == Base::Reg(*dst),
                 Some(_) => false,
                 None => matches!(&block.term, Term::BrCmp { a, b, .. } if [a, b].contains(&&Operand::Reg(*dst))),
             };

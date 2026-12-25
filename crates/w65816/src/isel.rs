@@ -4325,19 +4325,15 @@ impl<'a> Gen<'a> {
         let zero = b.imm() == Some(0);
         if matches!(cc, Cond::Eq | Cond::Ne) {
             if zero {
-                self.lda(a, 0);
-                let s = self.src(a, 1);
+                // Of a pointer's high word only the bank counts.
+                let first = if ty == IrTy::Ptr { 1 } else { 0 };
+                self.lda(a, first);
                 if ty == IrTy::Ptr {
-                    // The bank byte only (the high byte of the word is not
-                    // part of the address).
-                    self.acc = None;
-                    self.i("sta", Mode::Dp(SCRATCH_WORD));
-                    self.op_src("lda", &s);
                     self.i("and", Mode::Imm(w(0xff)));
-                    self.i("ora", Mode::Dp(SCRATCH_WORD));
-                } else {
-                    self.op_src("ora", &s);
                 }
+                self.acc = None;
+                let s = self.src(a, 1 - first);
+                self.op_src("ora", &s);
                 self.acc = None;
                 self.i(if cc == Cond::Eq { "beq" } else { "bne" }, Mode::Label(lt));
                 return;
@@ -4349,11 +4345,13 @@ impl<'a> Gen<'a> {
             self.acc = None;
             let s = self.src(a, 1);
             self.op_src("lda", &s);
-            if ty == IrTy::Ptr {
-                self.i("eor", Mode::Imm(w(0)));
-            }
             let s = self.src(b, 1);
-            self.op_src("cmp", &s);
+            if ty == IrTy::Ptr {
+                self.op_src("eor", &s);
+                self.i("and", Mode::Imm(w(0xff)));
+            } else {
+                self.op_src("cmp", &s);
+            }
             self.i(if cc == Cond::Eq { "beq" } else { "bne" }, Mode::Label(lt));
             return;
         }
