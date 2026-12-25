@@ -527,7 +527,7 @@ impl Checker {
                         let (lo, hi) = match &it.designators[0] {
                             ast::Designator::Index(e) => {
                                 let x = self.expr(e);
-                                let v = self.eval_int(&x).unwrap_or(0).max(0) as u64;
+                                let v = self.designated_index(&x);
                                 (v, v)
                             }
                             ast::Designator::Range(a, b) => {
@@ -713,7 +713,7 @@ impl Checker {
             },
             ast::Designator::Index(e) => {
                 let x = self.expr(e);
-                let i = self.eval_int(&x).unwrap_or(0).max(0) as u64;
+                let i = self.designated_index(&x);
                 let el = self.types.elem(ty).unwrap_or(Types::INT);
                 let es = self.types.size(el);
                 self.designated(el, &rest[1..], init, offset + i * es, out);
@@ -733,6 +733,32 @@ impl Checker {
 
     // ------------------------------------------------------------------ static initialisers
 
+    /// 6.7.9p6: the index of an array designator.
+    fn designated_index(&mut self, x: &hir::Expr) -> u64 {
+        match self.eval_int(x) {
+            Some(v) if v >= 0 => v as u64,
+            Some(_) => {
+                self.error(x.loc, "array designator index is negative");
+                0
+            }
+            None => {
+                self.error(x.loc, "array designator index is not an integer constant");
+                0
+            }
+        }
+    }
+
+    /// 6.7.9p13, p16: without braces, a struct takes a struct and an array a
+    /// string (only inside braces may the ones of its members be left out).
+    fn whole_value(&mut self, ty: Ty, init: &ast::Initializer, elems: &[InitElem]) {
+        if let ast::Initializer::Expr(e) = init {
+            let whole = elems.first().is_none_or(|el| self.types.unqual(el.ty) == self.types.unqual(ty));
+            if self.is_aggregate(ty) && !whole {
+                self.error(e.loc, format!("'{}' needs an initializer in braces", self.types.display(ty)));
+            }
+        }
+    }
+
     pub(crate) fn static_initializer(&mut self, gid: GlobalId, init: &ast::Initializer) {
         let mut ty = self.globals[gid.0 as usize].ty;
         if let TyKind::Array(e, None) = self.types.kind(ty).clone() {
@@ -749,6 +775,7 @@ impl Checker {
         }
         let mut elems = Vec::new();
         self.collect_init(ty, init, 0, &mut elems);
+        self.whole_value(ty, init, &elems);
         let size = self.types.size(ty) as usize;
         let mut si = hir::StaticInit { bytes: vec![0; size], relocs: vec![] };
         for el in elems {
@@ -846,6 +873,7 @@ impl Checker {
     pub(crate) fn local_initializer(&mut self, lid: LocalId, ty: Ty, init: &ast::Initializer, loc: Loc) -> Vec<hir::Stmt> {
         let mut elems = Vec::new();
         self.collect_init(ty, init, 0, &mut elems);
+        self.whole_value(ty, init, &elems);
         let target = hir::Expr { kind: ExprKind::Local(lid), ty, loc };
         let mut out = Vec::new();
         let scalar_whole = elems.len() == 1 && elems[0].offset == 0 && elems[0].bits.is_none() && self.types.unqual(elems[0].ty) == self.types.unqual(ty);

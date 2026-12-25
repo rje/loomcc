@@ -111,6 +111,28 @@ impl Checker {
         None
     }
 
+    /// Declares `name` in the current scope: once, unless it is a typedef of
+    /// the same type or an object or function with linkage (6.7p3).
+    fn bind(&mut self, name: &str, sym: Sym, loc: Loc) {
+        let scope = self.scopes.last().unwrap();
+        let object = |s: &Sym| matches!(s, Sym::Local(_) | Sym::Global(_));
+        let clash = match (scope.get(name), &sym) {
+            (None, _) => None,
+            (Some(Sym::Typedef(a)), Sym::Typedef(b)) if self.types.compatible(*a, *b) => None,
+            (Some(Sym::Typedef(a)), Sym::Typedef(b)) => {
+                Some(format!("typedef redefinition with different types ('{}' vs '{}')", self.types.display(*b), self.types.display(*a)))
+            }
+            // Objects with linkage: declare_global and check_linkage compared them.
+            (Some(Sym::Global(a)), Sym::Global(b)) if a == b || self.at_file_scope() => None,
+            (Some(old), new) if object(old) && object(new) => Some(format!("redefinition of '{name}'")),
+            _ => Some(format!("redefinition of '{name}' as a different kind of symbol")),
+        };
+        if let Some(m) = clash {
+            self.error(loc, m);
+        }
+        self.scopes.last_mut().unwrap().insert(name.to_string(), sym);
+    }
+
     pub(crate) fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
         self.tags.push(HashMap::new());
@@ -133,6 +155,11 @@ impl Checker {
                 ast::ExternalDecl::StaticAssert(s) => self.static_assert(s),
                 ast::ExternalDecl::Pragma(p, loc) => self.pragma(p, *loc),
             }
+        }
+        let incomplete = |g: &&hir::Global| !g.is_func && g.defined && self.types.is_record(g.ty) && !self.types.is_complete(g.ty);
+        let never: Vec<_> = self.globals.iter().filter(incomplete).map(|g| (g.loc, g.name.clone(), self.types.display(g.ty))).collect();
+        for (loc, name, ty) in never {
+            self.error(loc, format!("variable '{name}' has type '{ty}', which is never completed"));
         }
         // Tentative definitions become zero-initialised definitions.
         for g in &mut self.globals {
@@ -235,6 +262,9 @@ impl Checker {
             || ((k.signed > 0 || k.unsigned > 0) && (k.void + k.float + k.double + k.bool_) > 0);
         if bad {
             self.error(loc, "cannot combine these type specifiers");
+        }
+        if *k == ast::BaseKeywords::default() {
+            self.warn(loc, "type specifier missing, defaults to 'int'");
         }
         if k.signed > 0 && unsigned {
             self.error(loc, "both 'signed' and 'unsigned' in declaration specifiers");
@@ -367,6 +397,9 @@ impl Checker {
                             if w.is_none() && !self.types.is_complete(fty) {
                                 // Flexible array member.
                                 if let TyKind::Array(e, None) = self.types.kind(fty).clone() {
+                                    if is_union || !fields.iter().any(|f| f.0.is_some()) {
+                                        self.warn(floc, "a flexible array member that is not after other members of a struct is a GNU extension");
+                                    }
                                     let z = self.types.array(e, Some(0));
                                     fields.push((name, z, None));
                                     continue;
@@ -387,6 +420,13 @@ impl Checker {
                     if fields[..i].iter().any(|f| f.0.as_ref() == Some(n)) {
                         self.error(s.loc, format!("duplicate member '{}'", n));
                     }
+                }
+                // The members of an anonymous struct are the outer one's too.
+                let inner = |f: &(Option<String>, Ty, Option<u32>)| if f.0.is_none() { self.types.member_names(f.1) } else { vec![] };
+                let twice =
+                    inner(&fields[i]).into_iter().find(|n| fields.iter().enumerate().any(|(k, f)| f.0.as_ref() == Some(n) || k < i && inner(f).contains(n)));
+                if let Some(n) = twice {
+                    self.error(s.loc, format!("duplicate member '{n}'"));
                 }
                 if matches!(self.types.kind(fields[i].1), TyKind::Array(_, Some(0))) && fields[i].2.is_none() && i + 1 < fields.len() {
                     self.error(s.loc, "flexible array member must be the last member");
@@ -413,7 +453,10 @@ impl Checker {
         let ty = match (&e.name, &e.variants) {
             (Some(n), None) => match self.lookup_tag(n) {
                 Some(t) => t,
-                None => self.new_enum(Some(n.clone())),
+                None => {
+                    self.warn(e.loc, format!("'enum {n}' is used before its enumerators are declared"));
+                    self.new_enum(Some(n.clone()))
+                }
             },
             (Some(n), Some(_)) => match self.tags.last().unwrap().get(n).copied() {
                 Some(t) => t,
@@ -422,6 +465,9 @@ impl Checker {
             (None, _) => self.new_enum(None),
         };
         if let Some(vs) = &e.variants {
+            if vs.is_empty() {
+                self.error(e.loc, "an enum needs an enumerator");
+            }
             // `None`: the previous enumerator was the largest representable
             // value, so an implicit successor overflows (6.7.2.2p3).
             let mut cur: Option<i64> = Some(0);
@@ -500,6 +546,13 @@ impl Checker {
                 if self.types.is_void(base) {
                     self.error(d.loc, "array has incomplete element type 'void'");
                 }
+                // (An enum without its enumerators is an int all the same.)
+                let known = |c: &Checker, t: Ty| c.types.is_complete(t) || !(c.types.is_record(t) || c.types.is_array(t));
+                if !known(self, base) {
+                    self.error(d.loc, format!("array has incomplete element type '{}'", self.types.display(base)));
+                    let a = self.types.array(Types::INT, Some(1));
+                    return self.declarator(inner, a);
+                }
                 let n = match size {
                     None => None,
                     Some(e) => {
@@ -545,6 +598,15 @@ impl Checker {
                     let pb = self.specs_type(&p.specs);
                     let info = self.declarator(&p.declarator, pb);
                     let t = self.adjust_param(info.ty);
+                    if self.types.is_void(t) && (params.len() > 1 || *variadic) {
+                        self.error(info.loc, "'void' must be the only parameter");
+                    }
+                    if self.types.is_void(t) && info.name.is_none() {
+                        continue; // `f(V)` with `typedef void V`
+                    }
+                    if info.name.is_some() && pinfo.iter().any(|(n, _, _)| *n == info.name) {
+                        self.error(info.loc, format!("redefinition of parameter '{}'", info.name.as_deref().unwrap_or("")));
+                    }
                     ptys.push(t);
                     pinfo.push((info.name, t, info.loc));
                 }
@@ -639,7 +701,7 @@ impl Checker {
         // Arrays of the same element type, one of unknown size; functions
         // where one side is unprototyped.
         match (self.types.kind(a), self.types.kind(b)) {
-            (TyKind::Array(x, _), TyKind::Array(y, _)) => self.types.compatible(*x, *y),
+            (TyKind::Array(x, n), TyKind::Array(y, m)) => (n.is_none() || m.is_none() || n == m) && self.types.compatible(*x, *y),
             _ => false,
         }
     }
@@ -674,7 +736,26 @@ impl Checker {
         let base = self.specs_type(&d.specs);
         let storage = d.specs.storage;
         if d.declarators.is_empty() {
-            return; // struct/enum declaration only
+            // struct/enum declaration only
+            if !matches!(d.specs.ty, TypeSpec::Struct(_) | TypeSpec::Enum(_)) {
+                self.warn(d.specs.loc, "declaration does not declare anything");
+            }
+            return;
+        }
+        for a in &d.specs.align {
+            let wanted = match a {
+                ast::AlignSpec::Type(t) => {
+                    let t = self.type_name(t);
+                    Some(self.types.align(t) as i64)
+                }
+                ast::AlignSpec::Expr(e) => {
+                    let e = self.expr(e);
+                    self.eval_int(&e)
+                }
+            };
+            if wanted.is_none_or(|w| w > self.types.align(base) as i64) {
+                self.warn(d.specs.loc, "this alignment is not supported; ignored");
+            }
         }
         for id in &d.declarators {
             let info = self.declarator(&id.declarator, base);
@@ -686,10 +767,19 @@ impl Checker {
                 if id.init.is_some() {
                     self.error(info.loc, "typedef is initialized");
                 }
-                self.scopes.last_mut().unwrap().insert(name, Sym::Typedef(info.ty));
+                self.bind(&name, Sym::Typedef(info.ty), info.loc);
                 continue;
             }
             let is_func = self.types.is_func(info.ty);
+            self.only_in_parameters(&id.declarator);
+            if !is_func && (d.specs.inline || d.specs.noreturn) {
+                let what = if d.specs.inline { "inline" } else { "_Noreturn" };
+                self.warn(info.loc, format!("variable '{name}' declared '{what}', which is for functions"));
+            }
+            if is_func && storage == Some(Storage::Static) && !self.at_file_scope() {
+                self.error(info.loc, "a function declared in a block cannot be 'static'");
+                continue;
+            }
             if self.at_file_scope() && matches!(storage, Some(Storage::Auto) | Some(Storage::Register)) {
                 // 6.9p2.
                 self.error(info.loc, format!("illegal storage class on file-scoped variable '{}'", name));
@@ -722,7 +812,7 @@ impl Checker {
                     self.check_linkage(&name, linkage, info.loc);
                 }
                 let gid = self.declare_global(&name, info.ty, linkage, is_func, info.loc);
-                self.scopes.last_mut().unwrap().insert(name.clone(), Sym::Global(gid));
+                self.bind(&name, Sym::Global(gid), info.loc);
                 if is_func {
                     if id.init.is_some() {
                         self.error(info.loc, format!("function '{}' is initialized like a variable", name));
@@ -756,7 +846,7 @@ impl Checker {
                 let gname = format!("{}.{}.{}", fname, name, self.static_local_count);
                 let gid = self.declare_global(&gname, info.ty, Linkage::Internal, false, info.loc);
                 self.globals[gid.0 as usize].defined = true;
-                self.scopes.last_mut().unwrap().insert(name.clone(), Sym::Global(gid));
+                self.bind(&name, Sym::Global(gid), info.loc);
                 if let Some(init) = &id.init {
                     self.static_initializer(gid, init);
                 }
@@ -788,12 +878,29 @@ impl Checker {
         }
     }
 
+    /// 6.7.6.2p1: `[static 3]` and `[const 3]` are for parameters.
+    fn only_in_parameters(&mut self, d: &ast::Declarator) {
+        match &d.kind {
+            DeclaratorKind::Ident(_) => {}
+            DeclaratorKind::Pointer(_, inner) | DeclaratorKind::Function { inner, .. } => self.only_in_parameters(inner),
+            DeclaratorKind::Array { inner, quals, is_static, .. } => {
+                if *is_static || quals.is_const || quals.is_volatile || quals.is_restrict {
+                    self.error(d.loc, "'static' or a qualifier in an array declarator outside a parameter");
+                }
+                self.only_in_parameters(inner);
+            }
+        }
+    }
+
     pub(crate) fn new_local(&mut self, name: &str, ty: Ty, is_param: bool, loc: Loc) -> LocalId {
         let f = self.func.as_mut().expect("local outside a function");
         f.locals.push(hir::Local { name: name.to_string(), ty, is_param, address_taken: false, static_global: None, loc });
         let id = LocalId((f.locals.len() - 1) as u32);
-        if !name.is_empty() {
+        if is_param && !name.is_empty() {
+            // `declarator` has looked for two of the same name.
             self.scopes.last_mut().unwrap().insert(name.to_string(), Sym::Local(id));
+        } else if !name.is_empty() {
+            self.bind(name, Sym::Local(id), loc);
         }
         id
     }
@@ -852,9 +959,12 @@ impl Checker {
         };
         self.check_linkage(&name, linkage, info.loc);
         let gid = self.declare_global(&name, info.ty, linkage, true, info.loc);
-        self.scopes[0].insert(name.clone(), Sym::Global(gid));
+        self.bind(&name, Sym::Global(gid), info.loc);
         if self.globals[gid.0 as usize].defined {
             self.error(info.loc, format!("redefinition of '{}'", name));
+        }
+        if self.types.is_record(sig.ret) && !self.types.is_complete(sig.ret) {
+            self.error(info.loc, format!("'{}' returns the incomplete type '{}'", name, self.types.display(sig.ret)));
         }
         self.globals[gid.0 as usize].defined = true;
         self.func = Some(FuncState {
@@ -876,6 +986,9 @@ impl Checker {
         for (pname, pty, ploc) in &info.params {
             if self.types.is_void(*pty) {
                 self.error(*ploc, "parameter has type void");
+            }
+            if self.types.is_record(*pty) && !self.types.is_complete(*pty) {
+                self.error(*ploc, format!("parameter has incomplete type '{}'", self.types.display(*pty)));
             }
             let lid = self.new_local(pname.as_deref().unwrap_or(""), *pty, true, *ploc);
             params.push(lid);

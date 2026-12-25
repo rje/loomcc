@@ -352,6 +352,13 @@ impl Types {
         }
     }
 
+    /// The names that an anonymous member of type `t` gives its struct.
+    pub fn member_names(&self, t: Ty) -> Vec<String> {
+        let TyKind::Record(r) = self.kind(t) else { return vec![] };
+        let fields = &self.records[r.0 as usize].fields;
+        fields.iter().flat_map(|f| f.name.as_ref().map_or_else(|| self.member_names(f.ty), |n| vec![n.clone()])).collect()
+    }
+
     pub fn size(&self, t: Ty) -> u64 {
         match self.kind(t) {
             TyKind::Void => 1,

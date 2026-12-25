@@ -358,19 +358,29 @@ impl Checker {
                 let c = self.expr(c);
                 let c = self.rvalue(c);
                 let ct = self.types.unqual(c.ty);
-                let mut default = None;
+                let (mut default, mut chosen) = (None, None);
+                let mut seen: Vec<Ty> = Vec::new();
                 for (t, e) in assocs {
                     match t {
+                        None if default.is_some() => self.error(e.loc, "a second 'default' in '_Generic'"),
                         None => default = Some(e),
                         Some(t) => {
                             let ty = self.type_name(t);
-                            if self.types.compatible(ct, ty) {
-                                return self.expr(e);
+                            // 6.5.1.1p2.
+                            if !self.types.is_complete(ty) {
+                                self.error(e.loc, format!("incomplete type '{}' in '_Generic'", self.types.display(ty)));
+                            }
+                            if seen.iter().any(|s| self.types.compatible(*s, ty)) {
+                                self.error(e.loc, format!("type '{}' is compatible with an earlier one in '_Generic'", self.types.display(ty)));
+                            }
+                            seen.push(ty);
+                            if chosen.is_none() && self.types.compatible(ct, ty) {
+                                chosen = Some(e);
                             }
                         }
                     }
                 }
-                match default {
+                match chosen.or(default) {
                     Some(e) => self.expr(e),
                     None => {
                         self.error(loc, "controlling expression type not compatible with any generic association");
@@ -415,6 +425,9 @@ impl Checker {
                     match d {
                         ast::Designator::Field(n, l) => match self.types.find_field(ty, n) {
                             Some((o, f)) => {
+                                if f.bits.is_some() {
+                                    self.error(*l, format!("the bit-field '{n}' has no offset"));
+                                }
                                 off += o as i64;
                                 ty = f.ty;
                             }
@@ -484,7 +497,11 @@ impl Checker {
             None => {
                 if n == "__func__" || n == "__FUNCTION__" {
                     let name = self.func.as_ref().map(|f| f.name.clone()).unwrap_or_default();
-                    return self.string_literal(&[format!("\"{}\"", name)], loc);
+                    let mut s = self.string_literal(&[format!("\"{}\"", name)], loc);
+                    // 6.4.2.2: an array of `const char`, unlike a string.
+                    let c = self.types.with_quals(Types::CHAR, Q_CONST);
+                    s.ty = self.types.array(c, Some(name.len() as u64 + 1));
+                    return s;
                 }
                 // Builtins that behave like functions.
                 if n.starts_with("__builtin_") {
@@ -577,6 +594,11 @@ impl Checker {
         // Concatenate; the prefix of any part holds for all.
         let quote = |p: &str| p.find('"').unwrap_or(0);
         let prefix = parts.iter().map(|p| &p[..quote(p)]).rfind(|pre| !pre.is_empty() && *pre != "u8").unwrap_or("");
+        let mut kinds = parts.iter().map(|p| &p[..quote(p)]).filter(|pre| !pre.is_empty());
+        let first = kinds.next();
+        if kinds.any(|k| Some(k) != first) {
+            self.error(loc, "string literals of different kinds side by side");
+        }
         let mut units: Vec<u32> = Vec::new();
         for p in parts {
             match loomcc_pp::expr::decode_escapes(&p[quote(p) + 1..p.len() - 1], !prefix.is_empty()) {
@@ -1237,6 +1259,9 @@ impl Checker {
         let fty = if self.types.is_func(fptr.ty) { fptr.ty } else { self.types.pointee(fptr.ty).unwrap() };
         let sig = self.types.sig(fty).unwrap().clone();
         let mut out = Vec::new();
+        if self.types.is_record(sig.ret) && !self.types.is_complete(sig.ret) {
+            self.error(loc, format!("this function returns the incomplete type '{}'", self.types.display(sig.ret)));
+        }
         if sig.proto && (args.len() < sig.params.len() || (!sig.variadic && args.len() > sig.params.len())) {
             self.error(
                 loc,

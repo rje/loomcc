@@ -72,6 +72,16 @@ and clang do. The tests are run with
 `./run-tests external/fetched/gcc-dg-errors-wrapped` (after
 `external/fetch.sh gcc-dg && external/wrap-gcc-dg-errors.py`).
 
+Mostly fixed (4924e76): of 200 mistakes written from the rules of C17, each
+compared with clang, 40 passed silently and 7 do now. Those are the C23 forms
+`f(...)` and a parameter without a name in a definition, `return g();` of a
+void `g`, a stray `;`, `_Thread_local` (there is one thread), `_Alignas` below
+the type's own alignment (it has no effect) and arrays of structs with a
+flexible member. The new messages do not appear in any of PVSnesLib's
+examples or in Loom. Tests: `t3-sema/constraint/redeclared*.c`,
+`incomplete-types*.c`, `initializer-shapes.c`. The gcc.dg count above was not
+taken again.
+
 ### F20. Source files must be UTF-8 (65be77e, still in 1fc1258)
 
 GCC torture `execute/20000227-1.c` has a raw 0xFF byte inside a string
