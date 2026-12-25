@@ -26,11 +26,27 @@ typedef volatile unsigned short vuint16;
 
 extern u16 pad_keys[5];
 extern u8 oamMemory[128 * 4 + 8 * 4];
-extern u8 host_sram[];
 #define padsCurrent(n) (pad_keys[n])
 void WaitForVBlank(void);
 void consoleCopySram(u8 *source, u16 size);
 void consoleLoadSram(u8 *dest, u16 size);
+
+/* Registers can be written, and forget. */
+extern vuint8 host_register;
+#define REG_BG1HOFS host_register
+#define REG_BG1VOFS host_register
+#define REG_BG2HOFS host_register
+#define REG_BG2VOFS host_register
+#define REG_M7A host_register
+#define REG_M7B host_register
+#define REG_M7C host_register
+#define REG_M7D host_register
+#define REG_M7X host_register
+#define REG_M7Y host_register
+#define REG_M7HOFS host_register
+#define REG_M7VOFS host_register
+#define REG_M7SEL host_register
+#define REG_INIDISP host_register
 
 #define NOTHING ((void)0)
 #define setBrightness(a) NOTHING

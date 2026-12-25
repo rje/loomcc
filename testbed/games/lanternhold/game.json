@@ -1,0 +1,19 @@
+{
+  "header": "lanternhold.h",
+  "state": ["party", "bag", "gold", "flags", "place", "foe", "fight", "talk", "menu", "steps", "saved", "mode", "mode_time", "seed", "oamMemory"],
+  "tapes": {
+    "quest": {
+      "start": ["20", "2 start", "6"],
+      "ticks": 4900, "look": 240, "keep": 80,
+      "goal": "progress()",
+      "moves": "up*4 down*4 left*4 right*4 a*7 b*1 none*1"
+    }
+  },
+  "plays": {
+    "quest": ["tape quest"],
+    "defeat": ["10", "2 l+start", "20", "14 up", "4", "2 a", "monkey 1500 5 a*6 none*4 down*2", "2 a", "80", "2 start", "12", "2 start", "30", "2 x", "20", "2 x", "20 left", "30"],
+    "king": ["10", "2 l+r+start", "20", "2 x", "4", "2 a", "4", "2 down", "4", "2 a", "4", "2 b", "8", "14 up", "4", "2 a", "monkey 1500 8 a*7 none*4 down*2 up*1"],
+    "woods": ["20", "2 start", "12", "16 right", "8 down", "4", "2 a", "60", "2 a", "60", "2 a", "6", "10 up", "90 right", "monkey 2600 11 a*5 down*3 up*2 left*1 right*3 b*1 none*2"],
+    "menus": ["10", "2 start", "60", "2 x", "4", "monkey 500 9 down*3 up*2 a*3 b*2 none*2 x*1", "monkey 900 4 up*2 down*2 left*2 right*2 a*3 x*1 none*1"]
+  }
+}

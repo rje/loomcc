@@ -1,0 +1,16 @@
+{
+  "header": "gemfall.h",
+  "state": ["sides", "plan", "stage", "wins", "mode", "mode_time", "best", "seed", "oamMemory"],
+  "tapes": {
+    "duel": {
+      "start": ["20", "2 right", "6", "2 start", "5"],
+      "ticks": 2600, "look": 110, "keep": 40,
+      "goal": "(long long)sides[0].score * 20 - tallest(&sides[0].board) * 300LL + tallest(&sides[1].board) * 100LL + wins[0] * 60000LL - wins[1] * 30000LL + sides[0].best_chain * 1500LL",
+      "moves": "left*3 right*3 a*3 down*4 none*2 l*1"
+    }
+  },
+  "plays": {
+    "duel": ["tape duel"],
+    "lose": ["15", "2 down", "3", "2 down", "3", "2 start", "monkey 1100 3 down*6 left*1 right*1 a*1 none*2", "2 start", "40", "2 start", "200"]
+  }
+}

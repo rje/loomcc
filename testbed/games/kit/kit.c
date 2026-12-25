@@ -187,16 +187,19 @@ void text_format(u8 x, u8 y, u8 pal, const char *fmt, ...)
 #endif
 }
 
-static void text_flush(u8 rows)
+/* Chosen before the wait: there is little time after it. */
+static u8 text_rows[4];
+
+static u8 text_choose(u8 most)
 {
-    u8 y;
-    for (y = 0; y < 28 && rows && text_waiting; y++)
+    u8 y, n = 0;
+    for (y = 0; y < 28 && n < most && text_waiting; y++)
         if (text_dirty[y]) {
-            dmaCopyVram((u8 *)&text_map[y << 5], VRAM_TEXT + ((u16)y << 5), 64);
             text_dirty[y] = 0;
             text_waiting--;
-            rows--;
+            text_rows[n++] = y;
         }
+    return n;
 }
 
 /* ---- sprites ---- */
@@ -240,14 +243,17 @@ void copy_later(const void *src, u16 vram, u16 size, u8 vertical)
 
 void kit_frame(void)
 {
-    u8 i, rows = copies_waiting > 4 ? 2 : 6 - copies_waiting; /* what fits in the time */
+    u8 i, rows = text_choose(copies_waiting > 2 ? 2 : 4);
     struct copy *c = copies;
     u16 before = pad;
     WaitForVBlank();
     for (i = 0; i < copies_waiting; i++, c++)
         dmaCopyVram7((u8 *)c->src, c->vram, c->size, c->vertical ? 0x81 : 0x80, 0x1801);
     copies_waiting = 0;
-    text_flush(rows);
+    while (rows--) {
+        u16 at = (u16)text_rows[rows] << 5;
+        dmaCopyVram((u8 *)&text_map[at], VRAM_TEXT + at, 64);
+    }
     pad = padsCurrent(0);
     pressed = pad & ~before;
     if (pad && pad == before) held++;

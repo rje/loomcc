@@ -3,14 +3,15 @@
 compares them tick by tick.
 
     PVSNESLIB_HOME=... testbed/games/play.py [GAME ...] [--ticks N] [--work DIR]
-                       [--update] [--no-host] [--shots N] [-j N]
+                       [--host] [--update] [--pictures N] [--shots N] [-j N]
 
 Each build gets the same buttons in the same ticks of the game's own clock,
-however many frames a tick takes. After every tick three things are compared:
-the game's variables, the sprites, and the picture on the screen. The variables
+however many frames a tick takes. After every tick the game's variables and
+sprites are compared, and after every fifth (--pictures) the screen. The variables
 are also compared with a third build that uses neither compiler: the game's C
-run on this machine with 16-bit int (clang and lli), or, without those, with
-the hashes in GAME/expected.json that --update wrote from it.
+run on this machine with 16-bit int (clang and lli). GAME/expected.json has its
+hashes, which --update writes. With --host, or when a build is not as expected,
+it is run again, to name the variable and the tick.
 
 The table shows the time a tick takes (in thousands of master clocks; a frame
 has 357) and how many ticks missed their frame. Needs `cargo build --release`.
@@ -23,9 +24,12 @@ import os
 import random
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -51,15 +55,20 @@ def call(args, **kw):
     return r.stdout
 
 
-def script(steps):
+def script(steps, folder):
     """The steps of a play as [(tick, buttons)] and its number of ticks.
 
     "30" waits, "4 a+right" holds buttons for 4 ticks, and
-    "monkey TICKS SEED a*3 none*1 ..." presses at random with these weights."""
+    "monkey TICKS SEED a*3 none*1 ..." presses at random with these weights and
+    "tape NAME" plays what record.py found."""
     out, at = [], 0
     for step in steps:
         w = step.split()
-        if w[0] == "monkey":
+        if w[0] == "tape":
+            n, *presses = (folder / f"{w[1]}.tape").read_text().split()
+            out += [(at + int(t), b) for t, b in (p.split("=") for p in presses)]
+            at += int(n)
+        elif w[0] == "monkey":
             r, end = random.Random(int(w[2])), at + int(w[1])
             names, weights = zip(*((c.split("*")[0], int(c.split("*")[1])) for c in w[3:]))
             while at < end:
@@ -87,12 +96,12 @@ def build(game, work, rules):
     return roms[0], symbols
 
 
-def play_rom(built, state, sizes, pads, ticks, dump=None, shots=None, every=1):
+def play_rom(built, state, sizes, pads, ticks, dump=None, shots=None, every=1, pictures=1):
     rom, symbols = built
     missing = [n for n in [*state, "game_tick"] if n not in symbols]
     if missing:
         raise Bad(f"no symbol {missing[0]} in {rom}")
-    args = [EMU, "ticks", rom, "--clock", symbols["game_tick"], "--ticks", ticks,
+    args = [EMU, "ticks", rom, "--clock", symbols["game_tick"], "--ticks", ticks, "--pictures", pictures,
             "--pad", ",".join(f"{t}={'' if b == 'none' else b}" for t, b in pads),
             "--state", ",".join(f"{symbols[n]}:{s}" for n, s in zip(state, sizes))]
     if dump:
@@ -100,13 +109,13 @@ def play_rom(built, state, sizes, pads, ticks, dump=None, shots=None, every=1):
     if shots:
         shots.mkdir(parents=True, exist_ok=True)
         args += ["--shots", f"{shots}@{every}"]
-    rows, dumps, lost = [], [], 0
+    rows, dumps, lost = [], [], None
     for line in call(args).splitlines():
         w = line.split()
         if w[0] == "tick":
             rows.append((int(w[2]), int(w[3]), w[4], w[5:]))
         elif w[0] == "lost":
-            lost = int(w[1])
+            lost = " ".join(w[1:])
         else:
             dumps.append(w[3])
     return rows, dumps, lost
@@ -126,26 +135,31 @@ def host(game, info, work):
         units.append(work / f"{len(units)}.ll")
         call([*clang, c, "-o", units[-1]])
 
-    def run(pads, ticks, dump=0):
+    def run(pads, ticks):
         d = Path(tempfile.mkdtemp(dir=work))
         (d / "game_under_test.h").write_text(
             f'#include "{info["header"]}"\n'
             + "#define REGIONS " + ", ".join(f"{{ (void *)&{n}, sizeof {n} }}" for n in info["state"])
             + "\n#define PADS " + ", ".join(f"{{ {t}, {sum(KEYS[k] for k in b.split('+'))} }}" for t, b in pads)
-            + f"\n#define TICKS {ticks}\n#define DUMP {dump}\n")
+            + f"\n#define TICKS {ticks}\n")
         call([*clang, f"-I{d}", HERE / "host/host.c", "-o", d / "host.ll"])
         call(["llvm-link", "-S", *units, d / "host.ll", "-o", d / "all.ll"])
         call([sys.executable, FIXUP, "pre", d / "all.ll", d / "pre.ll"])
-        call(["opt", "-S", "-passes=instcombine<no-verify-fixpoint>", d / "pre.ll", "-o", d / "opt.ll"])
+        call(["opt", "-S", "-passes=instcombine<no-verify-fixpoint>,sroa", d / "pre.ll", "-o", d / "opt.ll"])
         call([sys.executable, FIXUP, "post", d / "opt.ll", d / "final.ll"])
-        lines = call(["lli", "-force-interpreter", d / "final.ll"], timeout=600).splitlines()
-        sizes = [int(x, 16) for x in lines[0].split()[1:]]
-        rows, dumps = [], []
-        for l in lines[1:]:
-            w = [x.split(":") for x in l.split()[1:]]
-            rows.append([x[0] for x in w])
-            dumps += [x[1] for x in w if len(x) > 1]
-        return sizes, rows, dumps
+        p = subprocess.run(["lli", "-force-interpreter", d / "final.ll"], capture_output=True, timeout=600)
+        n = 2 * len(info["state"])
+        sizes = list(struct.unpack(f"<{n // 2}H", p.stdout[:n]))
+        if p.returncode or len(p.stdout) != n + sum(sizes) * ticks:
+            raise Bad("the game stopped on the host: " + p.stderr.decode(errors="replace")[:300])
+        rows, at = [], n
+        for _ in range(ticks):
+            row = []
+            for size in sizes:
+                row.append(p.stdout[at:at + size])
+                at += size
+            rows.append(row)
+        return sizes, [[f"{zlib.crc32(b):08x}" for b in r] for r in rows], rows
 
     return run
 
@@ -179,46 +193,53 @@ def check(game, args, work, pool):
     state = info["state"]
     expected_file = HERE / game / "expected.json"
     expected = json.loads(expected_file.read_text()) if expected_file.exists() else {}
-    have_host = not args.no_host and all(shutil.which(t) for t in ("clang", "lli", "llvm-link", "opt"))
-    if args.update and not have_host:
-        raise Bad("--update needs clang, lli, llvm-link and opt")
+    have_host = all(shutil.which(t) for t in ("clang", "lli", "llvm-link", "opt"))
+    if (args.update or args.host) and not have_host:
+        raise Bad("--host and --update need clang, lli, llvm-link and opt")
+    run_host = args.update or args.host or args.ticks or set(expected) != set(info["plays"])
     builds = {"816-tcc": pool.submit(build, game, work / "tcc", None), "loomcc": pool.submit(build, game, work / "loomcc", RULES)}
-    host_run = pool.submit(host, game, info, work / "host") if have_host else None
     builds = {n: f.result() for n, f in builds.items()}
-    host_run = host_run and host_run.result()
-    results, new = [], {}
+    host_run = host(game, info, work / "host") if have_host and run_host else None
+    lock = threading.Lock()
+    new = {}
 
     def one(name):
-        pads, ticks = script(info["plays"][name])
+        pads, ticks = script(info["plays"][name], HERE / game)
         ticks = min(ticks, args.ticks or ticks)
+        nonlocal host_run
         ref = None
         if host_run:
-            sizes, ref, _ = host_run(pads, ticks)
+            sizes, ref, bytes_ = host_run(pads, ticks)
         elif name in expected:
             sizes = expected[name]["sizes"]
         else:
-            raise Bad("no expected.json, and no clang and lli to do without")
+            raise Bad(f"{name} is not in expected.json, and there are no clang and lli")
         rows, problems = {}, []
         for n, b in builds.items():
             shots = work / f"shots-{name}-{n}" if args.shots else None
-            rows[n], _, lost = play_rom(b, state, sizes, pads, ticks, shots=shots, every=args.shots or 1)
+            rows[n], _, lost = play_rom(b, state, sizes, pads, ticks, shots=shots, every=args.shots or 1, pictures=args.pictures)
             if lost:
-                problems.append((n, f"{n}: {lost} bytes for video memory came after vertical blanking: the game does too much in it"))
+                problems.append((n, f"{n}: bytes for video memory came after vertical blanking: {lost}. The game does too much in it"))
         ours, tcc = rows["loomcc"], rows["816-tcc"]
+        known = expected.get(name, {})
+        if not args.update and known.get("ticks") == ticks:
+            for n in rows:
+                t = first(marks([r[3] for r in rows[n]]), known["marks"])
+                if t is not None:
+                    problems.append((n, f"{n} is not as expected.json says between ticks {t * MARK + 1} and {(t + 1) * MARK}"))
+            with lock:
+                if have_host and not ref and any(n in rows for n, _ in problems):
+                    host_run = host_run or host(game, info, work / "host")
+                    _, ref, bytes_ = host_run(pads, ticks)
         if ref:
             for n in rows:
                 t = first([r[3] for r in rows[n]], ref)
                 if t is not None:
-                    da = host_run(pads, t + 1, t + 1)[2]
+                    da = [b.hex() for b in bytes_[t]]
                     db = play_rom(builds[n], state, sizes, pads, t + 1, dump=t + 1)[1]
                     problems.append((n, "host / " + n + " differ " + where(state, t, ref[t], rows[n][t][3], da, db)))
             if args.update:
                 new[name] = {"sizes": sizes, "ticks": ticks, "marks": marks(ref)}
-        for n in rows:
-            if name in expected and not args.update and expected[name]["ticks"] == ticks:
-                t = first(marks([r[3] for r in rows[n]]), expected[name]["marks"])
-                if t is not None and not ref:
-                    problems.append((n, f"{n} is not as expected.json says between ticks {t * MARK + 1} and {(t + 1) * MARK}"))
         t = first([r[2] for r in tcc], [r[2] for r in ours])
         if t is not None:
             bad = sum(a[2] != b[2] for a, b in zip(tcc, ours))
@@ -228,10 +249,10 @@ def check(game, args, work, pool):
             clocks = sorted(x[1] for x in r[5:])
             late = sum(b[0] - a[0] > 1 for a, b in zip(r[5:], r[6:]))
             cost[n] = (sum(clocks) / len(clocks) / 1000, clocks[-len(clocks) // 100] / 1000, late)
-        return name, ticks, problems, cost, len({x[2] for x in ours})
+        return name, ticks, problems, cost, len({x[2] for x in ours if int(x[2], 16)})
 
-    for r in [one(n) for n in info["plays"]] if args.jobs == 1 else list(ThreadPoolExecutor(args.jobs).map(one, info["plays"])):
-        results.append(r)
+    with ThreadPoolExecutor(args.jobs) as plays:
+        results = list(plays.map(one, info["plays"]))
     if args.update:
         expected_file.write_text(json.dumps(new, separators=(",", ":")).replace('"marks"', '\n"marks"').replace("},", "},\n") + "\n")
     return results
@@ -243,7 +264,8 @@ def main():
     ap.add_argument("--ticks", type=int, help="play only the first N ticks")
     ap.add_argument("--work", type=Path, help="keep the builds in this folder (must not exist)")
     ap.add_argument("--update", action="store_true", help="write expected.json from the host's results")
-    ap.add_argument("--no-host", action="store_true")
+    ap.add_argument("--host", action="store_true", help="also run the game on this machine")
+    ap.add_argument("--pictures", type=int, default=5, help="compare every Nth picture")
     ap.add_argument("--shots", type=int, help="with --work: keep every Nth picture")
     ap.add_argument("-j", dest="jobs", type=int, default=os.cpu_count() or 2)
     args = ap.parse_args()

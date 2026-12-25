@@ -1,21 +1,17 @@
 /* Runs a game's C without a console: holds the buttons of the script and
-   prints a hash of each watched variable after each tick. */
-#include "game_under_test.h" /* the game's header, REGIONS, PADS, TICKS, DUMP */
+   writes the bytes of each watched variable after each tick. */
+#include "game_under_test.h" /* the game's header, REGIONS, PADS, TICKS */
 
-int putchar(int);
+long long write(long long file, const void *from, long long n);
 void exit(int);
 
 u16 pad_keys[5];
 u8 oamMemory[128 * 4 + 8 * 4];
+vuint8 host_register;
 static u8 sram[0x2000];
 
 static const struct { void *at; u16 size; } regions[] = { REGIONS };
 static const struct { u16 tick, keys; } pads[] = { PADS };
-
-static void hex(unsigned long long v, u8 digits)
-{
-    while (digits--) putchar("0123456789abcdef"[(u8)(v >> digits * 4) & 15]);
-}
 
 void consoleCopySram(u8 *source, u16 size)
 {
@@ -32,34 +28,12 @@ void consoleLoadSram(u8 *dest, u16 size)
 void WaitForVBlank(void)
 {
     static u16 next, last;
-    u16 i, j;
+    u16 i;
     if (game_tick != last) {
         last = game_tick;
-        putchar('t');
-        for (i = 0; i < sizeof regions / sizeof regions[0]; i++) {
-            const u8 *p = regions[i].at;
-            unsigned long long h = 0xcbf29ce484222325ULL;
-            for (j = 0; j < regions[i].size; j++) h = (h ^ p[j]) * 0x100000001b3ULL;
-            putchar(' ');
-            hex(h, 16);
-            if (last == DUMP) {
-                putchar(':');
-                for (j = 0; j < regions[i].size; j++) hex(p[j], 2);
-            }
-        }
-        putchar('\n');
+        for (i = 0; i < sizeof regions / sizeof regions[0]; i++) write(1, regions[i].at, regions[i].size);
         if (last == TICKS) exit(0);
-    } else if (!last) { /* the sizes come first */
-        static u8 told;
-        if (!told) {
-            told = 1;
-            putchar('s');
-            for (i = 0; i < sizeof regions / sizeof regions[0]; i++) {
-                putchar(' ');
-                hex(regions[i].size, 4);
-            }
-            putchar('\n');
-        }
-    }
+    } else if (!next) /* before the first tick: the sizes */
+        for (i = 0; i < sizeof regions / sizeof regions[0]; i++) write(1, &regions[i].size, 2);
     while (next < sizeof pads / sizeof pads[0] && pads[next].tick <= last) pad_keys[0] = pads[next++].keys;
 }
