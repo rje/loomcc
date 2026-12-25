@@ -6,10 +6,11 @@ pub mod testbed;
 
 /// loomcc's own freestanding headers, part of the program so that it runs
 /// from anywhere. They appear under this name in messages.
-const BUILTIN_DIR: &str = "<loomcc>";
+pub(crate) const BUILTIN_DIR: &str = "<loomcc>";
 const BUILTIN_HEADERS: &[(&str, &str)] = &[
     ("assert.h", include_str!("../include/assert.h")),
     ("limits.h", include_str!("../include/limits.h")),
+    ("snesio.h", include_str!("../include/snesio.h")),
     ("stdarg.h", include_str!("../include/stdarg.h")),
     ("stdbool.h", include_str!("../include/stdbool.h")),
     ("stddef.h", include_str!("../include/stddef.h")),

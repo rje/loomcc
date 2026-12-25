@@ -92,6 +92,10 @@ fn callback_targets(files: &[PathBuf]) -> Result<Option<HashSet<String>>, String
     Ok(Some(out))
 }
 
+fn names_in(line: &str, names: &mut HashSet<String>) {
+    names.extend(line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|w| w.starts_with(|c: char| !c.is_ascii_digit())).map(String::from));
+}
+
 /// Every name in the program's assembly files and the files they include.
 /// Returns the files read, too.
 fn assembly_names(files: &[PathBuf]) -> Result<(HashSet<String>, Vec<PathBuf>), String> {
@@ -105,9 +109,7 @@ fn assembly_names(files: &[PathBuf]) -> Result<(HashSet<String>, Vec<PathBuf>), 
         let bytes = std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?;
         for line in String::from_utf8_lossy(&bytes).lines() {
             let line = line.split(';').next().unwrap_or("");
-            names.extend(
-                line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|w| w.starts_with(|c: char| !c.is_ascii_digit())).map(String::from),
-            );
+            names_in(line, &mut names);
             // wla-65816 looks for an included file from where it runs.
             if line.trim_start().to_ascii_lowercase().starts_with(".inc") {
                 if let Some(name) = line.split('"').nth(1).filter(|n| !n.is_empty()) {
@@ -138,14 +140,18 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
     let tag = stem.map_or_else(|| "unit".into(), |s| s.to_string_lossy().to_string());
     // For a ROM, the library is part of the program.
     let library = if args.mode == Mode::Rom { Some(rom::Library::find(args)?) } else { None };
-    let library_c: Vec<PathBuf> = library.iter().map(|l| l.c()).collect();
+    let library_c: Vec<PathBuf> = library.iter().flat_map(|l| l.c()).collect();
     let mut pp = args.pp.clone();
-    pp.system_dirs.extend(library.iter().flat_map(|l| l.include_dirs().to_vec()));
+    pp.system_dirs.extend(library.iter().flat_map(|l| l.include_dirs()));
     let mut assembly_read = Vec::new();
     let mut public = None;
     if args.whole_program {
-        let (mut names, read) = assembly_names(&args.asm.iter().cloned().chain(library.iter().flat_map(|l| l.assembly())).collect::<Vec<_>>())?;
+        let library_files = library.iter().flat_map(|l| l.assembly());
+        let (mut names, read) = assembly_names(&args.asm.iter().cloned().chain(library_files).collect::<Vec<_>>())?;
         names.extend(args.exports.iter().cloned());
+        if matches!(library, Some(rom::Library::Own)) {
+            names_in(rom::START, &mut names);
+        }
         assembly_read = read;
         public = Some(names);
     }

@@ -12,4 +12,10 @@ char *strcpy(char *d, const char *s);
 char *strncpy(char *d, const char *s, size_t n);
 char *strcat(char *d, const char *s);
 char *strchr(const char *s, int c);
+#ifdef __LOOMCC_STANDALONE__ /* (PVSnesLib does not have these.) */
+void *memchr(const void *s, int c, size_t n);
+char *strncat(char *d, const char *s, size_t n);
+char *strrchr(const char *s, int c);
+char *strstr(const char *s, const char *what);
+#endif
 #endif

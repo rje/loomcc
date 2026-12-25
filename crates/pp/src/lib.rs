@@ -311,7 +311,10 @@ impl Preprocessor {
 
     /// Preprocesses `path` (read from disk).
     pub fn run_file(&mut self, path: &Path) -> Result<Vec<Token>, String> {
-        let text = read_source(path).map_err(|e| format!("{}: {}", path.display(), e))?;
+        let text = match self.opts.virtual_files.get(path) {
+            Some(t) => t.to_string(),
+            None => read_source(path).map_err(|e| format!("{}: {}", path.display(), e))?,
+        };
         Ok(self.run_source(path, &path.display().to_string(), text))
     }
 

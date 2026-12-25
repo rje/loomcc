@@ -54,6 +54,8 @@ options:
   --pal                 a ROM for European consoles
   --generated-header    do not use the hdr.asm that is in this folder
   --pvsneslib=DIR       where PVSnesLib is (default: $PVSNESLIB_HOME)
+  --standalone          no PVSnesLib: loomcc's own start-up code, standard
+                        functions and <snesio.h>
   --long-long=64        standard C's long long, for -fsyntax-only and --run-ir;
                         by default it has 32 bits, as in 816-tcc
   --no-target-macros    do not predefine __loomcc__, __65816__, ...
@@ -112,6 +114,8 @@ pub struct Args {
     pub header: Header,
     pub ignore_header: bool,
     pub pvsneslib: Option<PathBuf>,
+    /// With loomcc's own library in its place.
+    pub standalone: bool,
 }
 
 #[derive(Debug)]
@@ -164,6 +168,7 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
         header: Default::default(),
         ignore_header: false,
         pvsneslib: None,
+        standalone: false,
     };
     let mut mode: Option<(Mode, String)> = None;
     let (mut nostdinc, mut deps, mut depfile) = (false, false, None);
@@ -272,6 +277,7 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     "--whole-program" => a.whole_program = true,
                     "--slowrom" => a.header.slow = true,
                     "--pal" => a.header.pal = true,
+                    "--standalone" => a.standalone = true,
                     "--generated-header" => a.ignore_header = true,
                     "-w" => a.quiet.all = true,
                     "-g" => a.places = true,
@@ -322,6 +328,13 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
             (None, None) => a.inputs[0].with_extension("d"),
         });
     }
+    if a.standalone {
+        if a.pvsneslib.is_some() {
+            return Err("--standalone is without PVSnesLib: leave out --pvsneslib".into());
+        }
+        a.pp.defines.insert(0, Define::Set("__LOOMCC_STANDALONE__".into(), None));
+        crate::rom::add_own_library(&mut a.pp);
+    }
     if !nostdinc {
         crate::add_builtin_headers(&mut a.pp);
     }
@@ -362,6 +375,7 @@ mod tests {
             ("x.c -o x.sfc -S --title=A", "--title"),
             ("-c x.c", "not objects"),
             ("-S x.c y.asm", "not a C file"),
+            ("x.c -o x.sfc --standalone --pvsneslib=p", "leave out"),
         ] {
             let e = args(cmd).unwrap_err();
             assert!(e.contains(what), "{cmd}: {e}");

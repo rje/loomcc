@@ -263,14 +263,14 @@ impl Linker<'_> {
                 // Low RAM is also at the start of bank $7E.
                 let (real, first, end) = (if bank == 0 { 0x7e } else { bank }, first, start + length);
                 let gaps = ram.entry(real).or_insert_with(|| vec![(0, 0x10000)]);
-                take(gaps, first, end, size, align, fixed).map(|a| (bank, a))
+                take(gaps, first, end, size, align, kind, fixed).map(|a| (bank, a))
             } else {
                 let banks: Vec<u32> = if kind == Kind::SuperFree { (0..map.banks).rev().collect() } else { vec![bank] };
                 // The fullest bank that has room for it.
                 let room = |b: &u32| rom.get(*b as usize).map_or(0, |g| g.iter().map(|(a, b)| b - a).sum::<u32>());
                 let mut banks: Vec<(u32, u32)> = banks.into_iter().map(|b| (room(&b), b)).collect();
                 banks.sort_unstable();
-                banks.into_iter().find_map(|(_, b)| take(rom.get_mut(b as usize)?, first, rom_start + map.bank_size, size, align, fixed).map(|a| (b, a)))
+                banks.into_iter().find_map(|(_, b)| take(rom.get_mut(b as usize)?, first, rom_start + map.bank_size, size, align, kind, fixed).map(|a| (b, a)))
             };
             match found {
                 Some((b, a)) => _ = self.set_place(k, b, a),
@@ -428,14 +428,19 @@ fn header_gaps(map: &Map, start: u32) -> Gaps {
     vec![(start, (start + map.bank_size).min(0xffb0))]
 }
 
-/// Takes the smallest stretch with room for `size` bytes between two addresses.
-fn take(gaps: &mut Gaps, first: u32, end: u32, size: u32, align: u32, fixed: bool) -> Option<u32> {
+/// Takes the smallest stretch with room for `size` bytes between two addresses,
+/// or, for a `semifree` section, the first.
+fn take(gaps: &mut Gaps, first: u32, end: u32, size: u32, align: u32, how: Kind, fixed: bool) -> Option<u32> {
     let fit = |&(a, b): &(u32, u32)| {
         let at = a.max(first).next_multiple_of(align);
         let ok = at + size <= b.min(end) && (!fixed || at == first);
         ok.then_some(at)
     };
-    let (k, at) = gaps.iter().enumerate().filter_map(|(k, g)| Some((k, fit(g)?))).min_by_key(|(k, _)| gaps[*k].1 - gaps[*k].0)?;
+    let (k, at) =
+        gaps.iter()
+            .enumerate()
+            .filter_map(|(k, g)| Some((k, fit(g)?)))
+            .min_by_key(|(k, at)| if how == Kind::SemiFree { *at } else { gaps[*k].1 - gaps[*k].0 })?;
     let (a, b) = gaps[k];
     gaps.splice(k..=k, [(a, at), (at + size, b)].into_iter().filter(|(a, b)| a < b));
     Some(at)

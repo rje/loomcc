@@ -1,21 +1,39 @@
 //! From assembly to a ROM: `loomcc -o game.sfc`.
 //!
-//! The library is PVSnesLib, from its sources: they are assembled with the
-//! program, and its C part (printf, malloc) is compiled with the program's C.
+//! The library is PVSnesLib, from its sources, or loomcc's own small one
+//! (`--standalone`): its assembly is assembled with the program's, and its C
+//! part (printf, malloc) is compiled with the program's C.
 
 use crate::args::Args;
 use loomcc_asm::link::Options;
 use loomcc_asm::{link, Assembler, Files, Object, Rom};
 use std::path::{Path, PathBuf};
 
-/// Where PVSnesLib is.
-pub struct Library {
-    source: PathBuf,
-    include: [PathBuf; 2],
+pub enum Library {
+    /// Where its files are.
+    PvsnesLib {
+        source: PathBuf,
+        include: [PathBuf; 2],
+    },
+    Own,
 }
 
 const LIBRARY: [&str; 4] = ["crt0_snes.asm", "libc.asm", "libm.asm", "libtcc.asm"];
 const LIBRARY_C: &str = "libc_c.c";
+
+/// loomcc's own library: start-up code, and C files. (What a program does not
+/// use of them is left out.)
+pub const START: &str = include_str!("../runtime/start.asm");
+const OWN_C: &[(&str, &str)] = &[
+    ("snesio.c", include_str!("../runtime/snesio.c")),
+    ("string.c", include_str!("../runtime/string.c")),
+    ("stdlib.c", include_str!("../runtime/stdlib.c")),
+    ("stdio.c", include_str!("../runtime/stdio.c")),
+];
+
+pub fn add_own_library(pp: &mut loomcc_pp::Options) {
+    pp.virtual_files.extend(OWN_C.iter().map(|(n, text)| (Path::new(crate::BUILTIN_DIR).join(n), *text)));
+}
 
 /// What a program says of itself in the ROM's header.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -29,16 +47,19 @@ pub struct Header {
 
 impl Library {
     pub fn find(args: &Args) -> Result<Library, String> {
+        if args.standalone {
+            return Ok(Library::Own);
+        }
         let home = match &args.pvsneslib {
             Some(d) => d.clone(),
             None => {
                 let h = std::env::var("PVSNESLIB_HOME").ok().filter(|h| !h.is_empty());
-                home(&h.ok_or("a ROM needs PVSnesLib: set PVSNESLIB_HOME to its folder, or give --pvsneslib=DIR")?)
+                home(&h.ok_or("a ROM needs PVSnesLib: set PVSNESLIB_HOME to its folder, or give --pvsneslib=DIR; or make one without it: --standalone")?)
             }
         };
-        let l = Library { source: home.join("pvsneslib/source"), include: [home.join("pvsneslib/include"), home.join("devkitsnes/include")] };
-        match l.source.join(LIBRARY[0]).is_file() {
-            true => Ok(l),
+        let source = home.join("pvsneslib/source");
+        match source.join(LIBRARY[0]).is_file() {
+            true => Ok(Library::PvsnesLib { source, include: [home.join("pvsneslib/include"), home.join("devkitsnes/include")] }),
             // Its release packages hold the library as objects of WLA-DX.
             false if home.join("pvsneslib/lib").is_dir() => Err(format!(
                 "{} has no pvsneslib/source: loomcc makes the library from its sources, which PVSnesLib's packages leave out; \
@@ -49,16 +70,26 @@ impl Library {
         }
     }
 
-    pub fn include_dirs(&self) -> &[PathBuf] {
-        &self.include
+    pub fn include_dirs(&self) -> Vec<PathBuf> {
+        match self {
+            Library::PvsnesLib { include, .. } => include.to_vec(),
+            Library::Own => vec![],
+        }
     }
 
+    /// Its assembly files; loomcc's own is `START`.
     pub fn assembly(&self) -> Vec<PathBuf> {
-        LIBRARY.iter().map(|f| self.source.join(f)).collect()
+        match self {
+            Library::PvsnesLib { source, .. } => LIBRARY.iter().map(|f| source.join(f)).collect(),
+            Library::Own => vec![],
+        }
     }
 
-    pub fn c(&self) -> PathBuf {
-        self.source.join(LIBRARY_C)
+    pub fn c(&self) -> Vec<PathBuf> {
+        match self {
+            Library::PvsnesLib { source, .. } => vec![source.join(LIBRARY_C)],
+            Library::Own => OWN_C.iter().map(|(n, _)| Path::new(crate::BUILTIN_DIR).join(n)).collect(),
+        }
     }
 }
 
@@ -172,11 +203,21 @@ pub fn build(args: &Args, library: &Library, name: &str, text: &str) -> Result<R
         assemble(&own, &f.to_string_lossy(), &read(f)?);
     }
     let own_objects = args.asm.len() + 1;
+    if matches!(library, Library::Own) {
+        let fill = [
+            ("{FIRST}", if args.hirom { ".ORG $8000" } else { "" }),
+            ("{BASE}", if args.hirom { "$C0" } else { "$80" }),
+            ("{FAST}", if args.header.slow { "0" } else { "1" }),
+            ("{ENTRY}", &args.entry),
+        ];
+        let text = fill.iter().fold(START.to_string(), |t, (name, value)| t.replace(name, value));
+        assemble(&Sources { made: &made, dirs: vec![] }, "start.asm", text.as_bytes());
+    }
     let speed = |on: bool, text: &str| if on { text.to_string() } else { String::new() };
     let config = speed(args.hirom, ".define HIROM 1\n") + if args.header.slow { ".slowrom\n" } else { ".fastrom\n.define FASTROM 1\n" };
     let made = [("comp_defs.asm", config), ("libc_c.asm", String::new())];
     for f in library.assembly() {
-        assemble(&Sources { made: &made, dirs: vec![&library.source] }, &f.to_string_lossy(), &read(&f)?);
+        assemble(&Sources { made: &made, dirs: f.parent().into_iter().collect() }, &f.to_string_lossy(), &read(&f)?);
     }
     if !errors.is_empty() {
         return Err(errors.join("\n"));

@@ -124,7 +124,20 @@ fn a_branch_too_far_is_an_error() {
 #[test]
 fn a_byte_for_a_variable_out_of_its_reach_is_a_word() {
     let texts = [".ramsection \"far\" bank $7e slot 2\nfar dw\n.ends\n.ramsection \"near\" bank 0 slot 1\nnear dw\n.ends\n\
-                  .bank 0\n.section \"start\" force\nstart: lda far.b\nlda near.b\nrtl\n.ends"];
+                  .bank 0\n.org 0\n.section \"start\" force\nstart: lda far.b\nlda near.b\nrtl\n.ends"];
     let rom = linked(&texts, Options { keep_all: true, ..Options::default() }).unwrap();
     assert_eq!(rom.bytes[..6], [0xad, 0x00, 0x20, 0xa5, 0x00, 0x6b]);
+}
+
+#[test]
+fn sections_start_at_the_origin() {
+    // As wlalink places them.
+    let text = ".bank 0\n.org $1234\n.section \"a\" force\na: .db 1,2,3\n.ends\n.section \"b\" force\nb: .db 4\n.ends\n\
+        .org $300\n.section \"c\" semifree\nc: .db 5\n.ends\n.section \"d\" free\nd: .db 6\n.ends\n.section \"e\" force\ne: .db 7\n.ends\n\
+        .section \"f\" force org $10\nf: .db 7\n.ends\n.org $500\n.db 9\n.section \"g\" force\ng: .db 8\n.ends\n\
+        .orga $8600\n.section \"h\" force\nh: .db 8\n.ends";
+    let rom = linked(&[text], Options { keep_all: true, ..Options::default() }).unwrap();
+    // (`d` may be anywhere.)
+    let at = ["a", "b", "c", "e", "f", "g", "h"].map(|n| address(&rom, n).unwrap());
+    assert_eq!(at, [0x9234, 0x9237, 0x8300, 0x8302, 0x8010, 0x8501, 0x8600]);
 }

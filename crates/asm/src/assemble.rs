@@ -45,7 +45,10 @@ pub struct Assembler<'a> {
     /// `current` was not opened by `.section`: its code is in none.
     loose: bool,
     /// The last `.org`, for code in no section.
-    org: Option<u32>,
+    /// Where the next section starts if it is `force` or `semifree`: at the last
+    /// `.org`, behind all the sections since then.
+    org: u32,
+    has_org: bool,
     bank: u32,
     base: u32,
     /// Bytes in A, and in X and Y.
@@ -107,7 +110,8 @@ impl<'a> Assembler<'a> {
             structs: HashMap::new(),
             current: None,
             loose: false,
-            org: None,
+            org: 0,
+            has_org: false,
             bank: 0,
             base: 0,
             accu: 1,
@@ -531,8 +535,8 @@ impl<'a> Assembler<'a> {
         if self.current.is_none() {
             let mut s = self.new_section(format!("{} line {}", self.at.file, self.at.line), false);
             s.keep = true;
-            if let Some(org) = self.org.take() {
-                (s.kind, s.fixed, s.org) = (Kind::Force, true, org);
+            if self.has_org {
+                (s.kind, s.fixed, s.org) = (Kind::Force, true, self.org);
             }
             self.object.sections.push(s);
             self.current = Some(self.object.sections.len() - 1);
@@ -543,8 +547,14 @@ impl<'a> Assembler<'a> {
 
     fn close_loose(&mut self) {
         if std::mem::take(&mut self.loose) {
-            self.current = None;
+            self.close();
         }
+    }
+
+    fn close(&mut self) -> Option<usize> {
+        let k = self.current.take()?;
+        self.org += self.object.sections[k].size;
+        Some(k)
     }
 
     fn new_section(&self, name: String, ram: bool) -> Section {
@@ -792,7 +802,7 @@ impl<'a> Assembler<'a> {
             }
             ".section" | ".ramsection" => return self.open(d == ".ramsection", &mut r),
             ".ends" => {
-                self.current.take().ok_or(".ends without a section")?;
+                self.close().ok_or(".ends without a section")?;
             }
             ".struct" => {
                 let Some(Tok::Name(n)) = r.token() else { return Err("a structure needs a name".into()) };
@@ -819,7 +829,14 @@ impl<'a> Assembler<'a> {
             ".24bit" => self.address = 3,
             ".org" => {
                 self.close_loose();
-                self.org = Some(self.number(&mut r)? as u32);
+                (self.org, self.has_org) = (self.number(&mut r)? as u32, true);
+            }
+            ".orga" => {
+                self.close_loose();
+                let map = self.object.map.as_ref();
+                let start = map.and_then(|m| *m.slots.get(m.default_slot as usize)?).map_or(0, |s| s.0);
+                let at = self.number(&mut r)? as u32;
+                (self.org, self.has_org) = (at.checked_sub(start).ok_or("this address is before the slot")?, true);
             }
             ".bank" => {
                 self.close_loose();
@@ -988,6 +1005,7 @@ impl<'a> Assembler<'a> {
             _ => return Err("a section needs a name".into()),
         };
         let mut s = self.new_section(name, ram);
+        let mut placed = false;
         while let Some(w) = r.word() {
             match w.as_str() {
                 "superfree" if !ram => s.kind = Kind::SuperFree,
@@ -1006,10 +1024,10 @@ impl<'a> Assembler<'a> {
                 "bank" => s.bank = self.number(r)? as u32,
                 "slot" => s.slot = Some(self.number(r)? as u32),
                 "base" => s.base = self.number(r)? as u32,
-                "org" => s.org = self.number(r)? as u32,
+                "org" => (s.org, placed) = (self.number(r)? as u32, true),
                 "orga" => {
                     s.org = self.number(r)? as u32;
-                    s.absolute = true;
+                    (s.absolute, placed) = (true, true);
                 }
                 "align" => s.align = (self.number(r)? as u32).max(1),
                 "priority" => s.priority = self.number(r)? as i32,
@@ -1017,6 +1035,9 @@ impl<'a> Assembler<'a> {
             }
         }
         r.end()?;
+        if !placed && matches!(s.kind, Kind::Force | Kind::SemiFree) {
+            s.org = self.org;
+        }
         self.object.sections.push(s);
         self.current = Some(self.object.sections.len() - 1);
         Ok(())
