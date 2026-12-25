@@ -181,6 +181,47 @@ pub fn widen_and_scale(f: &mut Func, recursive: bool) -> bool {
     changed
 }
 
+/// The same within a block for what `scale_once` leaves: counters, which have
+/// more than one definition, and sizes that are no power of two.
+pub fn scale_in_block(f: &mut Func) -> bool {
+    let mut did = false;
+    for b in 0..f.blocks.len() {
+        let mut k = 0;
+        while k < f.blocks[b].insts.len() {
+            let scaled = |i: &Inst| match i {
+                Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } => addr.index.filter(|(_, s)| *s > 1),
+                _ => None,
+            };
+            let at = k;
+            k += 1;
+            let Some((r, s)) = scaled(&f.blocks[b].insts[at]) else { continue };
+            let mut others = vec![];
+            for (j, i) in f.blocks[b].insts.iter().enumerate().skip(at) {
+                if scaled(i) == Some((r, s)) {
+                    others.push(j);
+                }
+                if i.def() == Some(r) {
+                    break;
+                }
+            }
+            if others.len() < 2 {
+                continue;
+            }
+            let j = f.new_vreg(IrTy::I16);
+            for o in others {
+                if let Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } = &mut f.blocks[b].insts[o] {
+                    addr.index = Some((j, 1));
+                }
+            }
+            let by = Inst::Bin { op: BinOp::Mul, dst: j, a: Operand::Reg(r), b: Operand::Imm(s as i64) };
+            let shift = Inst::Bin { op: BinOp::Shl, dst: j, a: Operand::Reg(r), b: Operand::Imm(s.trailing_zeros() as i64) };
+            f.blocks[b].insts.insert(at, if s.is_power_of_two() { shift } else { by });
+            did = true;
+        }
+    }
+    did
+}
+
 /// (2) One shifted copy per (index register, scale) used at least twice.
 /// Run after copy propagation, so the per-use copies of the widened value
 /// have become the value itself.

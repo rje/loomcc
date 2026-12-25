@@ -21,6 +21,7 @@ pub fn finish(m: &mut Module, check: bool) {
         shifts_of_constants(f, &m.private, &mut tables);
         crate::licm::reduce(f, 3);
         crate::widen::scale_once(f);
+        crate::widen::scale_in_block(f);
         offsets_in_place(f);
         whole_products(f);
         crate::bits::shift_once(f, false);

@@ -3625,16 +3625,10 @@ impl<'a> Gen<'a> {
         self.acc = None;
         self.gen_abi_call(dst, callee, args, arg_tys, sret);
         if let Some(r) = saved {
-            self.i("lda", Mode::Dp(0));
-            self.i("sta", Mode::Dp(0x18));
-            self.i("lda", Mode::Dp(2));
-            self.i("sta", Mode::Dp(0x1a));
-            self.i("lda", Mode::Dp(4));
-            self.i("sta", Mode::Dp(0x1c));
             self.emit_restore(r);
             // The result was already stored by gen_abi_call; a result homed
             // in the frame was just overwritten by the restore, so store it
-            // again from the saved registers.
+            // again from where the callee left it.
             self.forget();
             // A result homed in the direct page is untouched by the restore
             // (and may itself sit on $02/$04, so those no longer hold the
@@ -3642,11 +3636,11 @@ impl<'a> Gen<'a> {
             // again.
             if let Some(d) = dst.filter(|d| !matches!(self.home(*d), Home::Dp(_))) {
                 let t = self.f.ty(d);
-                self.i("lda", Mode::Dp(0x18));
+                self.i("lda", Mode::Dp(0));
                 self.acc = None;
                 self.sta_reg(d, 0);
                 if self.width(t) == 2 {
-                    self.i("lda", Mode::Dp(if t == IrTy::I32 { 0x1c } else { 0x1a }));
+                    self.i("lda", Mode::Dp(if t == IrTy::I32 { 4 } else { 2 }));
                     self.acc = None;
                     self.sta_reg(d, 1);
                     self.acc = None;
