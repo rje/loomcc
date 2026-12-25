@@ -648,6 +648,15 @@ that addresses bank $80. The same went for `memory - 0x9000 + n`, a constant of
 +$7000 in 16 bits. Only offsets of less than $2000 are left to the CPU
 now; with others the address is worked out in 16 bits first.
 
+### F61. Half of a 32-bit copy was written over its source (3c3ba44, rom)
+
+A copy and what it copies need not be kept apart, so that they can share a
+home. For two words the allocator also took homes that share one: copying
+`$00/$02` to `$02/$04` writes the low word over the high one before that is
+read. Now both words are shared or none, and the runner's `LOOMCC_CHECK_IR=1`
+checks the homes of every value in every test. Test:
+`t7-random/corpus/shapes-96004.c`. Found by a random program.
+
 ### F60. A call that did not fit the function ended in an internal error (6cd7c29, all)
 
 Test: `t4-exec/call/declared-otherwise.c`. A file that calls `malloc` without a

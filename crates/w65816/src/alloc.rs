@@ -539,7 +539,14 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
                     }
                 }
             }
+            // The two sides of a copy may share both words or none: with one
+            // in common, the first word written is the second to be read.
+            let half: Vec<u8> =
+                vs.iter().flat_map(|&m| partners(m)).filter_map(|(p, _)| if let Home::Dp(d) = homes[p as usize] { Some(d) } else { None }).collect();
             let free = |d: u8| {
+                if w == 2 && half.iter().any(|&h| h.abs_diff(d) == 2) {
+                    return false;
+                }
                 let ok1 = dp_allowed.contains(&d) && !busy.contains(&d);
                 if w == 1 {
                     ok1
@@ -605,9 +612,14 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
                 busy.push((fo, fo + words(f.ty(VReg(o))) * 2));
             }
         }
+        let sides: Vec<u32> = partners(v).filter_map(|(p, _)| if let Home::Frame(o) = homes[p as usize] { Some(o) } else { None }).collect();
         let mut cand = spill_base;
         loop {
             let end = cand + w * 2;
+            if w == 2 && sides.iter().any(|&o| o.abs_diff(cand) == 2) {
+                cand += 2;
+                continue;
+            }
             if let Some(&(_, e)) = busy.iter().find(|&&(s, e)| cand < e && s < end) {
                 cand = e;
                 continue;
@@ -616,6 +628,9 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
         }
         homes[v as usize] = Home::Frame(cand);
         off = off.max(cand + w * 2);
+    }
+    if checking() {
+        check_homes(f, &lv, &needs, &homes);
     }
     // Parameters placed in DP or an index register are copied from their
     // slot at entry.
@@ -648,6 +663,42 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
     let frame_size = off.div_ceil(2) * 2;
     let clean8 = clean8(f);
     Alloc { homes, forwarded, folded, clean8, uses, param_offsets, sret_offset, slot_offsets, frame_size, dp_used, param_copies }
+}
+
+/// `LOOMCC_CHECK_IR` also asks for a check of the homes.
+fn checking() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LOOMCC_CHECK_IR").is_some())
+}
+
+/// Panics if a value is written over another that is still wanted: what an
+/// instruction defines may share no word with what lives on after it, except,
+/// after a copy, all words with what it copied; nor half its words with an operand.
+fn check_homes(f: &Func, lv: &Liveness, needs: &[bool], homes: &[Home]) {
+    let place = |v: u32| match homes[v as usize] {
+        _ if !needs[v as usize] => None,
+        Home::Dp(d) => Some((0, d as u32, words(f.ty(VReg(v))) * 2)),
+        Home::Frame(o) => Some((1, o, words(f.ty(VReg(v))) * 2)),
+        Home::X => Some((2, 0, 2)),
+        Home::Y => Some((3, 0, 2)),
+        Home::None => None,
+    };
+    let meet = |a: u32, b: u32| match (place(a), place(b)) {
+        (Some((s, x, n)), Some((t, y, m))) => s == t && x < y + m && y < x + n,
+        _ => false,
+    };
+    for (bi, b) in f.blocks.iter().enumerate() {
+        let after = live_after(f, lv, bi);
+        for (k, i) in b.insts.iter().enumerate() {
+            let Some(VReg(d)) = i.def() else { continue };
+            let same = |o: u32| copied(f, i).is_some_and(|(_, s)| s.0 == o) && place(d) == place(o);
+            let lost = after[k].iter().find(|&o| o != d && meet(d, o) && !same(o));
+            let half = i.uses().into_iter().map(|u| u.0).find(|&u| meet(d, u) && place(d) != place(u) && words(f.ty(VReg(u))) == words(f.ty(VReg(d))));
+            if let Some(o) = lost.or(half) {
+                panic!("internal error: in {}, {} writes %{d} over %{o}", f.name, print_inst(f, i));
+            }
+        }
+    }
 }
 
 /// For each register, the blocks that use or define it.
