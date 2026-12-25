@@ -216,14 +216,14 @@ fn by_demand(f: &mut Func) -> bool {
 }
 
 /// Finds how an operand was made, where that is the same at its use.
-struct Origin {
+pub struct Origin {
     at: Vec<Option<(usize, usize)>>,
     once: Vec<bool>,
     idom: Vec<Option<usize>>,
 }
 
 impl Origin {
-    fn of(f: &Func) -> Origin {
+    pub fn of(f: &Func) -> Origin {
         let once = def_counts(f).iter().map(|&n| n == 1).collect();
         let mut at = vec![None; f.vregs.len()];
         for (b, block) in f.blocks.iter().enumerate() {
@@ -239,7 +239,7 @@ impl Origin {
     /// The instruction that made `o`, if it and what it reads have one
     /// definition each and it comes before (b, k) on every way there: then
     /// what it read is unchanged as well.
-    fn find<'a>(&self, f: &'a Func, o: &Operand, (b, k): (usize, usize)) -> Option<&'a Inst> {
+    pub fn find<'a>(&self, f: &'a Func, o: &Operand, (b, k): (usize, usize)) -> Option<&'a Inst> {
         let r = o.reg()?;
         let (db, dk) = self.at[r.0 as usize].filter(|_| self.once[r.0 as usize])?;
         let before = if db == b { dk < k } else { dominates(&self.idom, db, b) };

@@ -1312,6 +1312,20 @@ fn peephole(lines: &mut Vec<Line>, volatile: &HashSet<String>) {
                     continue;
                 }
             }
+            // and #a ; and #b  →  and #(a & b)
+            if let (
+                Line::Inst { mnem: "and", mode: Mode::Imm(asm::Expr::Num(a)), wide_imm: wa },
+                Line::Inst { mnem: "and", mode: Mode::Imm(asm::Expr::Num(b)), wide_imm: wb },
+            ) = (&lines[i], &lines[i + 1])
+            {
+                if wa == wb {
+                    let mode = Mode::Imm(asm::Expr::Num(a & b));
+                    lines[i] = Line::Inst { mnem: "and", mode, wide_imm: *wa };
+                    lines.remove(i + 1);
+                    changed = true;
+                    continue;
+                }
+            }
             // bra L ; L:  →  L:
             if let (Line::Inst { mnem: "bra", mode: Mode::Label(t), .. }, Line::Label(l)) = (&lines[i], &lines[i + 1]) {
                 if t == l {

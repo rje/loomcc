@@ -1372,7 +1372,10 @@ impl<'a> Gen<'a> {
                         self.extend8(op == BinOp::ShrS);
                     }
                     let (lp, done) = (self.fresh(), self.fresh());
-                    self.i("cpy", Mode::Imm(w(0)));
+                    let zero_known = matches!(self.lines.last(), Some(Line::Inst { mnem: "ldy" | "tay", .. })) && !narrow;
+                    if !zero_known {
+                        self.i("cpy", Mode::Imm(w(0)));
+                    }
                     self.i("beq", Mode::Label(done.clone()));
                     self.label(lp.clone());
                     match op {
@@ -3169,6 +3172,35 @@ impl<'a> Gen<'a> {
                 Cond::LtU => {} // never
                 Cond::GeU => self.i("bra", Mode::Label(lt)),
             }
+            return;
+        }
+        // A byte against a constant: cleared of its high byte (and with the
+        // sign bit flipped for a signed comparison) it compares as a word, for
+        // less than a change to 8 bits and back.
+        if let (true, Some(k)) = (eight, bi) {
+            self.lda(&a, 0);
+            let (mut k, mut cc) = (k, cc);
+            if cc.is_signed() {
+                self.i("eor", Mode::Imm(w(0x80)));
+                k ^= 0x80;
+                cc = match cc {
+                    Cond::LtS => Cond::LtU,
+                    Cond::LeS => Cond::LeU,
+                    Cond::GtS => Cond::GtU,
+                    _ => Cond::GeU,
+                };
+            }
+            self.i("and", Mode::Imm(w(0xff)));
+            self.acc = None;
+            if matches!(cc, Cond::GtU | Cond::LeU) {
+                k += 1;
+                cc = if cc == Cond::GtU { Cond::GeU } else { Cond::LtU };
+            }
+            if k != 0 || !matches!(cc, Cond::Eq | Cond::Ne) {
+                self.i("cmp", Mode::Imm(w(k)));
+            }
+            self.flags_a = false;
+            self.emit_cc_branch(cc, &lt, &lf);
             return;
         }
         if eight && matches!(cc, Cond::GtS | Cond::LeS) {

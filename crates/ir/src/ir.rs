@@ -153,6 +153,12 @@ pub enum BinOp {
 }
 
 impl BinOp {
+    /// The low bits of the result need only the low bits of the operands
+    /// (for `<<`, of the left one).
+    pub fn low_bits(self) -> bool {
+        matches!(self, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Shl)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             BinOp::Add => "add",
@@ -691,6 +697,9 @@ pub struct Global {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Module {
+    /// What the names of the module's private symbols start with, so that
+    /// they differ from those of other object files.
+    pub private: String,
     pub globals: Vec<Global>,
     pub funcs: Vec<Func>,
     /// Functions referenced but not defined in the module, with their

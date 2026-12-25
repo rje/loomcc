@@ -18,6 +18,7 @@ pub fn lower_units_prefixed(units: &[hir::Unit], prefix: &str) -> (Module, Vec<(
     let mut m = Module::default();
     let mut diags = Vec::new();
     let clean: String = prefix.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    m.private = format!("lcs{clean}");
     PREFIX.with(|p| *p.borrow_mut() = clean);
     for (ui, u) in units.iter().enumerate() {
         let mut ds = Vec::new();

@@ -10,6 +10,7 @@ pub mod copy;
 pub mod dce;
 pub mod fold;
 pub mod inline;
+pub mod late;
 pub mod licm;
 pub mod memory;
 pub mod range;
@@ -201,6 +202,9 @@ pub fn optimize_module(m: &mut Module, opts: &Options) {
     }
     if opts.level >= 1 {
         inline::remove_dead_functions(m);
+    }
+    if opts.level >= 2 {
+        late::finish(m, opts.check);
     }
 }
 

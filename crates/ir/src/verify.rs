@@ -56,6 +56,14 @@ impl Checker<'_> {
         }
     }
 
+    /// An operand of which only the low bits count: for a byte, a word does.
+    fn low(&self, o: &Operand, ty: IrTy) -> Check {
+        match o {
+            Operand::Reg(r) if ty == IrTy::I8 && self.reg(*r).is_ok() && self.f.ty(*r) == IrTy::I16 => Ok(()),
+            _ => self.op(o, ty),
+        }
+    }
+
     fn addr(&self, a: &Addr) -> Check {
         match &a.base {
             Base::Reg(r) => self.op(&Operand::Reg(*r), IrTy::Ptr)?,
@@ -75,7 +83,11 @@ impl Checker<'_> {
         match i {
             Inst::Mov { dst, src } => self.op(src, ty(dst)),
             Inst::Bin { op, dst, a, b } => {
-                self.op(a, ty(dst))?;
+                if op.low_bits() {
+                    self.low(a, ty(dst))?;
+                } else {
+                    self.op(a, ty(dst))?;
+                }
                 match op {
                     // The count has a type of its own.
                     BinOp::Shl | BinOp::ShrS | BinOp::ShrU => match b {
@@ -83,6 +95,7 @@ impl Checker<'_> {
                         Operand::Imm(_) => Ok(()),
                         _ => err("shift by an address"),
                     },
+                    _ if op.low_bits() => self.low(b, ty(dst)),
                     _ => self.op(b, ty(dst)),
                 }
             }
@@ -113,7 +126,7 @@ impl Checker<'_> {
             }
             Inst::Store { addr, src, ty, .. } => {
                 self.addr(addr)?;
-                self.op(src, *ty)
+                self.low(src, *ty)
             }
             Inst::Call { callee, args, arg_tys, arg_kinds, sret, .. } => {
                 match callee {
