@@ -65,6 +65,8 @@ pub struct Config {
 }
 
 fn main() {
+    // Every loomcc that the tests start checks its IR after each pass.
+    std::env::set_var("LOOMCC_CHECK_IR", "1");
     std::process::exit(match real_main() {
         Ok(code) => code,
         Err(e) => {

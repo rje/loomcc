@@ -114,3 +114,44 @@ fn recursion_and_function_pointers() {
     assert_eq!(out, "610 7\n");
     assert_eq!(code, 0);
 }
+
+#[test]
+fn the_verifier_finds_broken_functions() {
+    use crate::verify::{unset_reads, verify_func, verify_module};
+    use crate::*;
+    let src = "unsigned char a[4]; int g(int); int f(unsigned char i, int n) { int s = 0; while (n--) s += a[i] + g(n); return s; }";
+    let m = compile(src);
+    let good = m.func("f").unwrap().clone();
+    verify_func(&good).unwrap();
+    assert_eq!(unset_reads(&good), vec![]);
+
+    let broken = |name: &str, change: &dyn Fn(&mut Func)| {
+        let mut f = good.clone();
+        change(&mut f);
+        assert!(verify_func(&f).is_err(), "{name} passed");
+    };
+    let byte = good.param_regs[0].unwrap();
+    let word = good.param_regs[1].unwrap();
+    let push = |f: &mut Func, i: Inst| f.blocks[0].insts.push(i);
+    broken("a byte moved to a word", &|f| push(f, Inst::Mov { dst: word, src: Operand::Reg(byte) }));
+    broken("a sum of a byte and a word", &|f| push(f, Inst::Bin { op: BinOp::Add, dst: word, a: Operand::Reg(word), b: Operand::Reg(byte) }));
+    broken("a widening of a word", &|f| push(f, Inst::Conv { kind: ConvKind::Zext, dst: word, src: Operand::Reg(word), from: IrTy::I8 }));
+    broken("an integer as an address", &|f| push(f, Inst::Load { dst: byte, addr: Addr { base: Base::Reg(word), offset: 0, index: None }, volatile: false }));
+    broken("a byte as an index", &|f| {
+        push(f, Inst::Load { dst: byte, addr: Addr { base: Base::Global("a".into()), offset: 0, index: Some((byte, 1)) }, volatile: false })
+    });
+    broken("a register that does not exist", &|f| push(f, Inst::Mov { dst: VReg(999), src: Operand::Imm(0) }));
+    broken("a block that does not exist", &|f| f.blocks[0].term = Term::Jmp(BlockId(99)));
+    broken("a byte returned as an int", &|f| f.blocks[0].term = Term::Ret(Some(Operand::Reg(byte))));
+
+    let mut lost = m.clone();
+    lost.globals.clear();
+    assert!(verify_module(&lost).is_err());
+
+    // The loop's sum without its start value.
+    let mut f = good.clone();
+    let zero = f.blocks[0].insts.iter().position(|i| matches!(i, Inst::Mov { src: Operand::Imm(0), .. })).unwrap();
+    let sum = f.blocks[0].insts.remove(zero).def().unwrap();
+    verify_func(&f).unwrap();
+    assert!(unset_reads(&f).contains(&sum));
+}

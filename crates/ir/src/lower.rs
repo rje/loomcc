@@ -1429,9 +1429,9 @@ impl<'a> Lowerer<'a> {
                 let m = (((1u64 << width) - 1) << bit) as i64;
                 let cleared = self.vreg(*ut);
                 self.emit(Inst::Bin { op: BinOp::And, dst: cleared, a: Operand::Reg(old), b: Operand::Imm(ut.zext(!m)) });
-                // The value arrives in the field's declared type; bring it to
-                // the unit width.
-                let vw = self.value_width(&v);
+                // The value arrives in the field's declared type, which is the
+                // unit's; so does a constant, which has no type of its own.
+                let vw = self.f.op_ty(&v, *ut);
                 let vv = self.conv(v.clone(), vw, *ut, false);
                 let sh = self.vreg(*ut);
                 self.emit(Inst::Bin { op: BinOp::Shl, dst: sh, a: vv, b: Operand::Imm(*bit as i64) });
@@ -1442,8 +1442,6 @@ impl<'a> Lowerer<'a> {
                 self.emit(Inst::Store { addr: a.clone(), src: Operand::Reg(merged), ty: *ut, volatile: *vol });
                 // The expression's value is the field's new value (truncated
                 // to the width).
-                let lv2 = LV::Bit(a.clone(), *bit, *width, *ut, *signed, false);
-                let _ = lv2;
                 let tr = self.vreg(*ut);
                 let bits = ut.bits();
                 self.emit(Inst::Bin { op: BinOp::Shl, dst: tr, a: Operand::Reg(masked), b: Operand::Imm((bits - bit - width) as i64) });
@@ -1456,14 +1454,6 @@ impl<'a> Lowerer<'a> {
                 });
                 self.conv(Operand::Reg(r), *ut, vw, *signed)
             }
-        }
-    }
-
-    fn value_width(&self, v: &Operand) -> IrTy {
-        match v {
-            Operand::Reg(r) => self.f.ty(*r),
-            Operand::Imm(_) => IrTy::I32,
-            _ => IrTy::Ptr,
         }
     }
 

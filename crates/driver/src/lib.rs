@@ -198,7 +198,9 @@ pub fn compile_ir(r: &Request) -> Compiled {
         }
     }
     if !out.failed {
-        loomcc_opt::optimize_module(&mut m, &loomcc_opt::Options { level: r.opt_level, inline: true, no_inline_into: r.no_inline_into.clone() });
+        // For loomcc's own tests: check the IR after each pass.
+        let check = cfg!(debug_assertions) || std::env::var_os("LOOMCC_CHECK_IR").is_some();
+        loomcc_opt::optimize_module(&mut m, &loomcc_opt::Options { level: r.opt_level, inline: true, no_inline_into: r.no_inline_into.clone(), check });
     }
     if let Err(e) = loomcc_ir::verify::verify_module(&m) {
         out.messages.push_str(&format!("loomcc: internal IR error: {e}\n"));

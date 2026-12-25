@@ -61,6 +61,9 @@ loomcc-tests [options] [test paths or directories...]
   --pvsneslib DIR, --emulator PATH, --llvm-bin DIR, --clang PATH   tool locations
 ```
 
+The runner sets `LOOMCC_CHECK_IR=1` for loomcc: it then checks its internal
+representation after every optimisation pass and stops at the one that broke it.
+
 Environment: `LOOMCC`, `PVSNESLIB_HOME` (default `~/Library/Loom/Toolchains/v0/artifacts/pvsneslib`),
 `LLVM_BIN`. `--emulator PATH` runs the ROMs in a loom-emulator instead of the
 built-in one.

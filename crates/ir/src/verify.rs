@@ -1,53 +1,222 @@
-//! Structural checks on IR functions (every register defined before use on
-//! some path is not checked; types of operands are).
+//! Checks on IR functions: every register, slot, block and symbol exists, and
+//! operands have the types that instructions need. `unset_reads` finds
+//! registers that may be read before they are set: C allows that for a local
+//! variable, so it is no error, but no pass may bring one in.
 
 use crate::ir::*;
+use std::collections::HashSet;
 
-pub fn verify_func(f: &Func) -> Result<(), String> {
-    let nb = f.blocks.len() as u32;
-    let check_reg = |r: VReg| -> Result<(), String> {
-        if (r.0 as usize) < f.vregs.len() {
-            Ok(())
-        } else {
-            Err(format!("{}: register %{} out of range", f.name, r.0))
+/// What the operands of one instruction are checked against.
+struct Checker<'a> {
+    f: &'a Func,
+    /// Functions and variables, when the module is known.
+    symbols: Option<&'a HashSet<&'a str>>,
+}
+
+type Check = Result<(), String>;
+
+fn err(m: impl Into<String>) -> Check {
+    Err(m.into())
+}
+
+impl Checker<'_> {
+    fn reg(&self, r: VReg) -> Check {
+        match (r.0 as usize) < self.f.vregs.len() {
+            true => Ok(()),
+            false => err(format!("register %{} out of range", r.0)),
         }
-    };
+    }
+
+    fn symbol(&self, n: &str) -> Check {
+        match self.symbols {
+            Some(s) if !s.contains(n) => err(format!("unknown symbol '{n}'")),
+            _ => Ok(()),
+        }
+    }
+
+    fn slot(&self, s: SlotId) -> Check {
+        match (s.0 as usize) < self.f.slots.len() {
+            true => Ok(()),
+            false => err(format!("slot {} out of range", s.0)),
+        }
+    }
+
+    /// An operand of type `ty`.
+    fn op(&self, o: &Operand, ty: IrTy) -> Check {
+        match o {
+            Operand::Imm(_) => return Ok(()),
+            Operand::Reg(r) => self.reg(*r)?,
+            Operand::Global(n, _) => self.symbol(n)?,
+            Operand::Slot(s, _) => self.slot(*s)?,
+        }
+        let is = self.f.op_ty(o, ty);
+        match is == ty {
+            true => Ok(()),
+            false => err(format!("operand {o} is {is}, not {ty}")),
+        }
+    }
+
+    fn addr(&self, a: &Addr) -> Check {
+        match &a.base {
+            Base::Reg(r) => self.op(&Operand::Reg(*r), IrTy::Ptr)?,
+            Base::Global(n) => self.symbol(n)?,
+            Base::Slot(s) => self.slot(*s)?,
+            Base::Abs(_) => {}
+        }
+        match a.index {
+            Some((_, 0)) => err("address index scaled by 0"),
+            Some((r, _)) => self.op(&Operand::Reg(r), IrTy::I16),
+            None => Ok(()),
+        }
+    }
+
+    fn inst(&self, i: &Inst) -> Check {
+        let ty = |r: &VReg| self.f.ty(*r);
+        match i {
+            Inst::Mov { dst, src } => self.op(src, ty(dst)),
+            Inst::Bin { op, dst, a, b } => {
+                self.op(a, ty(dst))?;
+                match op {
+                    // The count has a type of its own.
+                    BinOp::Shl | BinOp::ShrS | BinOp::ShrU => match b {
+                        Operand::Reg(r) => self.reg(*r),
+                        Operand::Imm(_) => Ok(()),
+                        _ => err("shift by an address"),
+                    },
+                    _ => self.op(b, ty(dst)),
+                }
+            }
+            Inst::Un { dst, a, .. } => self.op(a, ty(dst)),
+            Inst::Cmp { ty: t, dst, a, b, .. } => {
+                self.op(a, *t)?;
+                self.op(b, *t)?;
+                match ty(dst) {
+                    IrTy::I16 => Ok(()),
+                    t => err(format!("comparison result is {t}")),
+                }
+            }
+            Inst::Conv { kind, dst, src, from } => {
+                self.op(src, *from)?;
+                let to = ty(dst);
+                match kind {
+                    ConvKind::Trunc if from.size() > to.size() || (*from, to) == (IrTy::I32, IrTy::Ptr) => Ok(()),
+                    ConvKind::Sext | ConvKind::Zext if from.size() <= to.size() => Ok(()),
+                    _ => err(format!("conversion from {from} to {to}")),
+                }
+            }
+            Inst::Load { addr, .. } | Inst::Lea { addr, .. } => {
+                self.addr(addr)?;
+                match i {
+                    Inst::Lea { dst, .. } if ty(dst) != IrTy::Ptr => err("address in a register that is not a pointer"),
+                    _ => Ok(()),
+                }
+            }
+            Inst::Store { addr, src, ty, .. } => {
+                self.addr(addr)?;
+                self.op(src, *ty)
+            }
+            Inst::Call { callee, args, arg_tys, arg_kinds, sret, .. } => {
+                match callee {
+                    Callee::Direct(n) => self.symbol(n)?,
+                    Callee::Indirect(o) => self.op(o, IrTy::Ptr)?,
+                }
+                if args.len() != arg_tys.len() || args.len() != arg_kinds.len() {
+                    return err("arguments without types");
+                }
+                for (a, t) in args.iter().zip(arg_tys) {
+                    self.op(a, *t)?;
+                }
+                sret.as_ref().map_or(Ok(()), |a| self.addr(a))
+            }
+            Inst::Memcpy { dst, src, .. } => {
+                self.addr(dst)?;
+                self.addr(src)
+            }
+            Inst::Memset { dst, .. } => self.addr(dst),
+        }
+    }
+
+    fn term(&self, t: &Term) -> Check {
+        if let Some(s) = t.succs().iter().find(|s| s.0 as usize >= self.f.blocks.len()) {
+            return err(format!("branch to missing block b{}", s.0));
+        }
+        match t {
+            Term::Br { cond: Operand::Reg(r), .. } => self.reg(*r),
+            Term::BrCmp { ty, a, b, .. } => {
+                self.op(a, *ty)?;
+                self.op(b, *ty)
+            }
+            Term::Switch { val, ty, cases, .. } => {
+                let mut seen = HashSet::new();
+                if let Some((v, _)) = cases.iter().find(|(v, _)| !seen.insert(ty.zext(*v))) {
+                    return err(format!("case {v} twice"));
+                }
+                self.op(val, *ty)
+            }
+            Term::Ret(Some(o)) => match self.f.ret {
+                Some(t) => self.op(o, t),
+                None => err("value returned from a function without one"),
+            },
+            _ => Ok(()),
+        }
+    }
+}
+
+fn verify(f: &Func, symbols: Option<&HashSet<&str>>) -> Check {
+    let c = Checker { f, symbols };
     for (bi, b) in f.blocks.iter().enumerate() {
         for i in &b.insts {
-            for r in i.uses() {
-                check_reg(r)?;
-            }
-            if let Some(d) = i.def() {
-                check_reg(d)?;
-            }
-            match i {
-                Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } => {
-                    if let Base::Reg(r) = addr.base {
-                        if f.ty(r) != IrTy::Ptr {
-                            return Err(format!("{} b{}: address base %{} is {} not ptr", f.name, bi, r.0, f.ty(r)));
-                        }
-                    }
-                    if let Some((r, _)) = addr.index {
-                        if f.ty(r) == IrTy::Ptr {
-                            return Err(format!("{} b{}: address index %{} is a pointer", f.name, bi, r.0));
-                        }
-                    }
-                }
-                _ => {}
-            }
+            // Registers first: the rest, and printing, look up their types.
+            i.uses().into_iter().chain(i.def()).try_for_each(|r| c.reg(r)).map_err(|e| format!("{} b{bi}: {e}", f.name))?;
+            c.inst(i).map_err(|e| format!("{} b{bi}: {e} in `{}`", f.name, print_inst(f, i)))?;
         }
-        for s in b.term.succs() {
-            if s.0 >= nb {
-                return Err(format!("{} b{}: branch to missing block b{}", f.name, bi, s.0));
-            }
-        }
+        c.term(&b.term).map_err(|e| format!("{} b{bi}: {e} in `{}`", f.name, print_term(&b.term)))?;
     }
     Ok(())
 }
 
+/// Checks one function (its symbols are taken as they are).
+pub fn verify_func(f: &Func) -> Result<(), String> {
+    verify(f, None)
+}
+
 pub fn verify_module(m: &Module) -> Result<(), String> {
-    for f in &m.funcs {
-        verify_func(f)?;
+    let names = m.globals.iter().map(|g| g.name.as_str()).chain(m.funcs.iter().map(|f| f.name.as_str()));
+    let symbols: HashSet<&str> = names.chain(m.extern_funcs.iter().map(|e| e.0.as_str())).collect();
+    m.funcs.iter().try_for_each(|f| verify(f, Some(&symbols)))
+}
+
+/// Registers that some path from the start reads before it sets them.
+pub fn unset_reads(f: &Func) -> Vec<VReg> {
+    let n = f.vregs.len();
+    let mut entry = vec![false; n];
+    f.param_regs.iter().flatten().chain(&f.sret_reg).for_each(|r| entry[r.0 as usize] = true);
+    // set[b]: set on every path to b found so far (None: no path yet).
+    let mut set: Vec<Option<Vec<bool>>> = vec![None; f.blocks.len()];
+    set[0] = Some(entry);
+    let mut todo = vec![0];
+    let mut unset = vec![false; n];
+    while let Some(b) = todo.pop() {
+        let mut now = set[b].clone().unwrap();
+        let mut read = |now: &[bool], uses: Vec<VReg>| uses.iter().filter(|u| !now[u.0 as usize]).for_each(|u| unset[u.0 as usize] = true);
+        for i in &f.blocks[b].insts {
+            read(&now, i.uses());
+            if let Some(d) = i.def() {
+                now[d.0 as usize] = true;
+            }
+        }
+        read(&now, f.blocks[b].term.uses());
+        for s in f.blocks[b].term.succs() {
+            let into = &mut set[s.0 as usize];
+            let met = match into {
+                None => now.clone(),
+                Some(old) => old.iter().zip(&now).map(|(a, b)| *a && *b).collect(),
+            };
+            if into.as_ref() != Some(&met) {
+                *into = Some(met);
+                todo.push(s.0 as usize);
+            }
+        }
     }
-    Ok(())
+    (0..n as u32).map(VReg).filter(|r| unset[r.0 as usize]).collect()
 }

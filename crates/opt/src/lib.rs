@@ -23,11 +23,13 @@ pub struct Options {
     /// Functions nothing may be inlined into (the driver's retry for a
     /// function whose code overflowed a ROM bank).
     pub no_inline_into: std::collections::HashSet<String>,
+    /// Check the IR after every pass (LOOMCC_CHECK_IR in the driver).
+    pub check: bool,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { level: 2, inline: true, no_inline_into: Default::default() }
+        Options { level: 2, inline: true, no_inline_into: Default::default(), check: cfg!(debug_assertions) || cfg!(test) }
     }
 }
 
@@ -76,48 +78,88 @@ pub fn recursive_functions(m: &Module) -> std::collections::HashSet<String> {
     out
 }
 
+/// Checks a function between passes (`Options::check`).
+struct Checks {
+    on: bool,
+    /// Every register is set before it is read; no pass may change that.
+    set: bool,
+}
+
+impl Checks {
+    fn new(f: &Func, on: bool) -> Checks {
+        Checks { on, set: on && verify::unset_reads(f).is_empty() }
+    }
+
+    /// Stops the compiler at the pass that broke `f`.
+    fn after(&self, f: &Func, pass: &str) {
+        if !self.on {
+            return;
+        }
+        let unset = if self.set { verify::unset_reads(f) } else { vec![] };
+        let result = verify::verify_func(f).and_then(|()| match unset.first() {
+            Some(r) => Err(format!("{}: register %{} may be read before it is set", f.name, r.0)),
+            None => Ok(()),
+        });
+        if let Err(e) = result {
+            panic!("internal IR error after {pass}: {e}\n{}", print_func(f));
+        }
+    }
+}
+
 /// Per-function pipeline, iterated to a fixed point (bounded).
 pub fn optimize_func(f: &mut Func, level: u8) {
-    optimize_func_ext(f, level, false)
+    optimize_func_ext(f, level, false, false)
 }
 
 /// `recursive`: the function is on a call-graph cycle (see
-/// `recursive_functions`).
-pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool) {
+/// `recursive_functions`). `check`: see `Options`.
+pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool) {
     if level == 0 {
         cfg::remove_unreachable(f);
         return;
     }
+    let checks = Checks::new(f, check);
+    checks.after(f, "lowering or inlining");
+    macro_rules! pass {
+        ($name:ident :: $pass:ident) => {
+            pass!($name::$pass())
+        };
+        ($name:ident :: $pass:ident ( $($arg:expr),* )) => {{
+            let r = $name::$pass(f $(, $arg)*);
+            checks.after(f, concat!(stringify!($name), "::", stringify!($pass)));
+            r
+        }};
+    }
     for _ in 0..6 {
         let before = f.clone();
-        tailrec::eliminate(f);
-        cfg::simplify(f);
-        fold::fold(f);
-        copy::propagate(f);
-        copy::retarget_defs(f);
-        copy::propagate_local(f);
-        copy::retarget_defs(f);
-        if level >= 2 && (bytes::narrow_arithmetic(f) | bytes::widen_counters(f)) {
-            copy::propagate(f);
-            copy::retarget_defs(f);
-            dce::dce(f);
+        pass!(tailrec::eliminate);
+        pass!(cfg::simplify);
+        pass!(fold::fold);
+        pass!(copy::propagate);
+        pass!(copy::retarget_defs);
+        pass!(copy::propagate_local);
+        pass!(copy::retarget_defs);
+        if level >= 2 && (pass!(bytes::narrow_arithmetic) | pass!(bytes::widen_counters)) {
+            pass!(copy::propagate);
+            pass!(copy::retarget_defs);
+            pass!(dce::dce);
         }
-        if level >= 2 && widen::widen_and_scale(f, recursive) {
-            copy::propagate(f);
-            copy::retarget_defs(f);
+        if level >= 2 && pass!(widen::widen_and_scale(recursive)) {
+            pass!(copy::propagate);
+            pass!(copy::retarget_defs);
         }
         if level >= 2 {
-            widen::scale_once(f);
-            widen::narrow_compares(f);
+            pass!(widen::scale_once);
+            pass!(widen::narrow_compares);
         }
-        range::refold_signed_indexes(f);
-        range::unsign_compares(f);
-        dce::dce(f);
+        pass!(range::refold_signed_indexes);
+        pass!(range::unsign_compares);
+        pass!(dce::dce);
         if level >= 2 {
-            licm::hoist_invariants(f);
-            licm::strength_reduce(f);
+            pass!(licm::hoist_invariants);
+            pass!(licm::strength_reduce);
         }
-        cfg::simplify(f);
+        pass!(cfg::simplify);
         if *f == before {
             break;
         }
@@ -128,14 +170,14 @@ pub fn optimize_module(m: &mut Module, opts: &Options) {
     let recursive = recursive_functions(m);
     for f in &mut m.funcs {
         let r = recursive.contains(&f.name);
-        optimize_func_ext(f, opts.level, r);
+        optimize_func_ext(f, opts.level, r, opts.check);
     }
     if opts.level >= 2 && opts.inline {
         inline::inline_module(m, &opts.no_inline_into);
         let recursive = recursive_functions(m);
         for f in &mut m.funcs {
             let r = recursive.contains(&f.name);
-            optimize_func_ext(f, opts.level, r);
+            optimize_func_ext(f, opts.level, r, opts.check);
         }
     }
     if opts.level >= 1 {
