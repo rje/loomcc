@@ -6,6 +6,7 @@
 //! no other, `i` counts the passes that remain: a decrement sets the flags, so
 //! the test costs a branch and no comparison (`count_down`).
 
+use crate::bits::Ones;
 use crate::copy::{def_counts, dominates, dominators};
 use crate::licm::{find_loops, Loop};
 use loomcc_ir::*;
@@ -78,7 +79,9 @@ fn stepped(f: &Func, loops: &[Loop], l: &Loop, defs: &[u32], places: &Places, id
 /// loop: the condition to stay, with the counter on the left.
 fn only_counts(f: &Func, places: &Places, l: &Loop, s: &Stepped) -> Option<(Cond, Operand)> {
     let b = s.at.0;
-    if places.readers(s) != [(b, usize::MAX)] {
+    // (What reads it on the way to the loop reads what it starts with.)
+    let before = |at: &(usize, usize)| at.0 == s.start.0 && at.1 > s.start.1;
+    if places.readers(s).into_iter().filter(|at| !before(at)).ne([(b, usize::MAX)]) {
         return None;
     }
     let Term::BrCmp { cc, ty, a, b: with, t, f: e } = &f.blocks[b].term else { return None };
@@ -185,6 +188,13 @@ fn one(f: &mut Func, loops: &[Loop], l: &Loop, defs: &[u32], places: &Places, id
     };
     for i in &vars {
         let Some((cc, with)) = only_counts(f, places, l, i) else { continue };
+        if let Some((j, scale, limit)) = multiple(f, places, l, &vars, i, cc, &with) {
+            test_multiple(f, l, i, j, scale, limit);
+            return true;
+        }
+        if places.readers(i).len() != 1 {
+            continue;
+        }
         let (Some(first), Operand::Imm(with)) = (begins(i), &with) else { continue };
         let Some(n) = passes(f.ty(i.reg), first, i.by, cc, *with) else { continue };
         // Another variable that is somewhere new on each of these passes.
@@ -215,6 +225,87 @@ fn one(f: &mut Func, loops: &[Loop], l: &Loop, defs: &[u32], places: &Places, id
         return true;
     }
     false
+}
+
+/// Another variable that is always `scale * i`, for a counter `i` that starts
+/// or ends at a variable: `scale * i < scale * limit` is the same question if
+/// neither product can be too large.
+fn multiple(f: &Func, places: &Places, l: &Loop, vars: &[Stepped], i: &Stepped, cc: Cond, limit: &Operand) -> Option<(VReg, i64, Operand)> {
+    if f.ty(i.reg) != IrTy::I16 || i.by <= 0 || !matches!(cc, Cond::LtU | Cond::LtS) {
+        return None;
+    }
+    let ones = Ones::of(f);
+    let start = &f.blocks[i.start.0].insts[i.start.1];
+    let first = match start {
+        Inst::Mov { src: Operand::Imm(v), .. } => Some(IrTy::I16.zext(*v)),
+        _ => None,
+    };
+    if let (Some(_), Operand::Imm(_)) = (first, limit) {
+        return None; // (`passes` knows more.)
+    }
+    let most_end = match limit {
+        Operand::Imm(v) => IrTy::I16.zext(*v),
+        Operand::Reg(r) => {
+            // The same in all passes, and known where the loop is entered.
+            let sets = &places.sets[r.0 as usize];
+            if f.ty(*r) != IrTy::I16 || sets.iter().any(|at| l.body.contains(&at.0)) || sets.len() > 1 {
+                return None;
+            }
+            ones.operand(limit, IrTy::I16) as i64
+        }
+        _ => return None,
+    };
+    // A test on the way in, or what its bits say.
+    let guarded = (0..f.blocks.len()).filter(|b| !l.body.contains(b)).all(|b| {
+        let term = &f.blocks[b].term;
+        let enters = |to: &BlockId| to.0 as usize == l.header;
+        match term {
+            Term::BrCmp { cc: Cond::LtU, a: Operand::Reg(r), b: k, t, f: no, .. } if enters(t) => !enters(no) && *r == i.reg && k == limit,
+            _ => !term.succs().iter().any(enters),
+        }
+    });
+    let most_start = first.unwrap_or(ones.result(f, start, IrTy::I16, i.start) as i64);
+    let most = i.by + if guarded { most_end } else { most_end.max(most_start) };
+    if cc == Cond::LtS && most > 0x7fff {
+        return None;
+    }
+    vars.iter().find_map(|j| {
+        let scale = j.by / i.by;
+        let same_place = j.reg != i.reg && f.ty(j.reg) == IrTy::I16 && j.at.0 == i.at.0 && j.by == scale * i.by;
+        let simple = scale.count_ones() == 1 || matches!(limit, Operand::Imm(_));
+        if !same_place || scale < 1 || !simple || scale * most > 0xffff || places.readers(j).is_empty() {
+            return None;
+        }
+        let begins = match (&f.blocks[j.start.0].insts[j.start.1], first) {
+            (Inst::Mov { src: Operand::Imm(v), .. }, Some(first)) => IrTy::I16.zext(*v) == scale * first,
+            (Inst::Bin { op, a: Operand::Reg(r), b: Operand::Imm(k), .. }, _) => {
+                let of_i = *r == i.reg && j.start.0 == i.start.0 && j.start.1 > i.start.1;
+                of_i && matches!((op, *k), (BinOp::Mul, k) if k == scale) || of_i && *op == BinOp::Shl && *k < 16 && 1 << k == scale
+            }
+            _ => false,
+        };
+        begins.then(|| (j.reg, scale, limit.clone()))
+    })
+}
+
+fn test_multiple(f: &mut Func, l: &Loop, i: &Stepped, j: VReg, scale: i64, limit: Operand) {
+    let end = match limit {
+        Operand::Imm(v) => Operand::Imm(IrTy::I16.zext(v) * scale),
+        limit => {
+            // Where it is set, or, for a parameter, first of all.
+            let end = f.new_vreg(IrTy::I16);
+            let sets = |b: &Block| b.insts.iter().position(|i| i.def().is_some_and(|d| limit == Operand::Reg(d)));
+            let (at, k) = f.blocks.iter().enumerate().find_map(|(b, block)| Some((b, sets(block)? + 1))).unwrap_or((0, 0));
+            f.blocks[at].insts.insert(k, Inst::Bin { op: BinOp::Mul, dst: end, a: limit, b: Operand::Imm(scale) });
+            Operand::Reg(end)
+        }
+    };
+    let b = i.at.0;
+    f.blocks[b].insts.retain(|x| !matches!(x, Inst::Bin { dst, a: Operand::Reg(r), .. } if *dst == i.reg && dst == r));
+    if let Term::BrCmp { t, f: e, .. } = &f.blocks[b].term {
+        let (t, e) = if l.body.contains(&(t.0 as usize)) { (*t, *e) } else { (*e, *t) };
+        f.blocks[b].term = Term::BrCmp { cc: Cond::LtU, ty: IrTy::I16, a: Operand::Reg(j), b: end, t, f: e };
+    }
 }
 
 /// `for (i = 0; i < 64; i++) a[i] = b[i];` with bytes goes two at a time: a

@@ -435,6 +435,103 @@ fn numbers_again(lines: &mut Vec<Line>, narrow: &[bool], live: &[Set], outside: 
     did
 }
 
+/// The loops of a single block: the lines of the label and of the branch.
+/// Nothing else goes to the label but the line before it.
+fn small_loops(lines: &[Line]) -> Vec<(usize, usize)> {
+    let to = |l: &Line| match l {
+        Line::Inst { mode: Mode::Label(n), .. } => Some(n.clone()),
+        _ => None,
+    };
+    let mut out = vec![];
+    for (start, l) in lines.iter().enumerate().skip(1) {
+        let Line::Label(name) = l else { continue };
+        let Some(end) = lines[start + 1..].iter().position(|l| !matches!(l, Line::Inst { .. }) || to(l).is_some()) else { continue };
+        let end = start + 1 + end;
+        let comes_back = matches!(&lines[end], Line::Inst { mnem, mode: Mode::Label(n), .. } if is_cond_branch(mnem) && n == name);
+        let alone = lines.iter().filter(|l| to(l).as_ref() == Some(name)).count() == 1 && lines.iter().all(|l| !matches!(l, Line::Raw(_) | Line::Data(..)));
+        let entered = matches!(&lines[start - 1], Line::Inst { mnem, .. } if !matches!(*mnem, "bra" | "brl" | "jmp" | "jml" | "rtl" | "rts" | "rti"));
+        if comes_back && alone && entered {
+            out.push((start, end));
+        }
+    }
+    out
+}
+
+/// A small loop that works in 8 bits and steps an index stays in 8 bits: `txa /
+/// adc #4 / tax` is four `inx`. And a number that it loads in each pass, with
+/// nothing else in A, is loaded once.
+fn settle_loops(lines: &mut Vec<Line>, narrow: &[bool], live: &[Set], outside: Outside) -> bool {
+    let is = |l: &Line, m: &str| matches!(l, Line::Inst { mnem, mode: Mode::Imm(Expr::Num(0x20)), .. } if *mnem == m);
+    for (start, end) in small_loops(lines) {
+        let body = start + 1..end;
+        let seps: Vec<usize> = body.clone().filter(|&k| is(&lines[k], "sep")).collect();
+        let reps: Vec<usize> = body.clone().filter(|&k| is(&lines[k], "rep")).collect();
+        if let ([sep], [rep], false) = (&seps[..], &reps[..], narrow[start]) {
+            let index_only = |k: usize| {
+                let Line::Inst { mnem, .. } = &lines[k] else { return false };
+                matches!(*mnem, "ldx" | "ldy" | "stx" | "sty" | "cpx" | "cpy" | "inx" | "iny" | "dex" | "dey" | "txy" | "tyx" | "clc" | "sec" | "nop")
+            };
+            let mut new: Vec<Line> = vec![];
+            let mut k = rep + 1;
+            let mut fits = sep < rep && (start + 1..*sep).all(index_only);
+            while fits && k < end {
+                if index_only(k) {
+                    new.push(lines[k].clone());
+                    k += 1;
+                    continue;
+                }
+                let part = |n: usize| match &lines[k + n] {
+                    Line::Inst { mnem, mode, .. } => (*mnem, mode),
+                    _ => ("", &Mode::Implied),
+                };
+                let last = k + 3;
+                if last >= end {
+                    fits = false;
+                    break;
+                }
+                let by = match (part(1).0, part(2)) {
+                    ("clc", ("adc", Mode::Imm(Expr::Num(n)))) => *n as u16 as i16,
+                    ("sec", ("sbc", Mode::Imm(Expr::Num(n)))) => (*n as u16 as i16).wrapping_neg(),
+                    _ => 0,
+                };
+                let one = match (part(0).0, part(3).0, by > 0) {
+                    ("txa", "tax", true) => "inx",
+                    ("txa", "tax", false) => "dex",
+                    ("tya", "tay", true) => "iny",
+                    ("tya", "tay", false) => "dey",
+                    _ => "",
+                };
+                fits = !one.is_empty() && (1..=6).contains(&by.unsigned_abs()) && live[last] & (A | C | V) == 0;
+                new.extend((0..by.unsigned_abs()).map(|_| Line::inst(one, Mode::Implied)));
+                k = last + 1;
+            }
+            if fits {
+                let narrow = |m| Line::inst(m, Mode::Imm(Expr::Num(0x20)));
+                new.extend([lines[end].clone(), narrow("rep")]);
+                lines.splice(*rep..=end, new);
+                lines.remove(*sep);
+                lines.insert(start, narrow("sep"));
+                return true;
+            }
+        }
+        // The one line that sets A, before any that reads it.
+        let touch = |k: &usize| match &lines[*k] {
+            Line::Inst { mnem, mode, .. } => effect(mnem, mode, narrow[*k], outside),
+            _ => (ALL, ALL),
+        };
+        let mut uses = body.clone().filter(|k| (touch(k).0 | touch(k).1) & A != 0);
+        let Some(first) = uses.next() else { continue };
+        let number = matches!(&lines[first], Line::Inst { mnem: "lda", mode: Mode::Imm(_), .. });
+        let same_width = narrow[start] == narrow[first];
+        if number && same_width && live[first] & NZ == 0 && uses.all(|k| touch(&k).1 & A == 0) {
+            let l = lines.remove(first);
+            lines.insert(start, l);
+            return true;
+        }
+    }
+    false
+}
+
 /// `cmp #1 / beq a / cmp #2 / beq b`, with nobody after A, counts down:
 /// `dec a / beq a / dec a / beq b`.
 fn count_down(lines: &mut [Line], narrow: &[bool], live: &[Set]) {
@@ -594,6 +691,10 @@ pub fn tidy(lines: &mut Vec<Line>, volatile: &HashSet<String>, outside: Outside)
         loaded_again(lines, &narrow, &live, &mut gone);
         if !gone.contains(&true) {
             let free = |k: usize| (live[k] & NZ == 0, live[k] & V == 0);
+            // (Before the next one, after which an `adc #3` may well add 4.)
+            if round < 15 && settle_loops(lines, &narrow, &live, outside) {
+                continue;
+            }
             if round < 15 && crate::bounds::use_bounds(lines, &narrow, &free) {
                 continue;
             }
@@ -697,5 +798,41 @@ mod tests {
         assert_eq!(run(&[("lda", 7), ("lda", 14)], C), "lda 7, lda 14");
         // Somebody asks N and Z about the second one.
         assert_eq!(run(&[("lda", 7), ("lda", 7)], NZ), "lda 7, lda 7");
+    }
+
+    /// A loop, tidied.
+    fn round(body: Vec<Line>) -> String {
+        let mut lines = vec![i("ldx", num(0)), Line::Label("l".into())];
+        lines.extend(body);
+        lines.extend([i("cpx", num(0x200)), i("bcc", Mode::Label("l".into())), i("rtl", Mode::Implied)]);
+        tidy(&mut lines, &HashSet::new(), Outside { results: 0, taken: &HashMap::new() });
+        let text = |l: &Line| match l {
+            Line::Inst { mnem, mode: Mode::Imm(Expr::Num(n)), .. } => format!("{mnem} #{n}"),
+            Line::Inst { mnem, .. } => mnem.to_string(),
+            _ => "l:".to_string(),
+        };
+        lines.iter().map(text).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn a_loop_of_bytes_has_one_width() {
+        let table = || Mode::AbsX(Expr::Sym("t".into(), 0));
+        let step = |with, op, n| vec![i("txa", Mode::Implied), i(with, Mode::Implied), i(op, num(n)), i("tax", Mode::Implied)];
+        let bytes = |then: Vec<Line>| [vec![i("sep", num(32)), i("lda", num(240)), i("sta", table()), i("rep", num(32))], then].concat();
+        let all = |s: &str| format!("ldx #0 sep #32 lda #240 l: sta {s} cpx #512 bcc rep #32 rtl");
+        assert_eq!(round(bytes(step("clc", "adc", 4))), all("inx inx inx inx"));
+        assert_eq!(round(bytes(step("sec", "sbc", 2))), all("dex dex"));
+        assert_eq!(round(bytes(vec![i("inx", Mode::Implied)])), all("inx"));
+        // So many steps take longer than the change of the width.
+        let far = round(bytes(step("clc", "adc", 7)));
+        assert!(far.starts_with("ldx #0 l: sep #32 lda #240 sta rep #32 txa"), "{far}");
+        // Two numbers: neither can stay.
+        let two = vec![i("lda", num(1)), i("sta", table()), i("lda", num(9)), i("sta", var("v")), i("inx", Mode::Implied)];
+        assert_eq!(round(two), "ldx #0 l: lda #1 sta lda #9 sta inx cpx #512 bcc rtl");
+        let one = vec![i("lda", num(9)), i("sta", table()), i("inx", Mode::Implied), i("inx", Mode::Implied)];
+        assert_eq!(round(one), "ldx #0 lda #9 l: sta inx inx cpx #512 bcc rtl");
+        // A sum needs its number each time.
+        let sum = vec![i("lda", num(9)), i("clc", Mode::Implied), i("adc", table()), i("sta", table()), i("inx", Mode::Implied)];
+        assert_eq!(round(sum), "ldx #0 l: lda #9 clc adc sta inx cpx #512 bcc rtl");
     }
 }

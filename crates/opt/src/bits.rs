@@ -85,7 +85,7 @@ impl Ones {
         self.operand(o, t) & sign(t) == 0
     }
 
-    fn result(&self, f: &Func, i: &Inst, t: IrTy, at: (usize, usize)) -> u64 {
+    pub fn result(&self, f: &Func, i: &Inst, t: IrTy, at: (usize, usize)) -> u64 {
         let m = t.mask();
         match i {
             Inst::Mov { src, .. } => self.operand_at(src, t, at),
