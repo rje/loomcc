@@ -26,6 +26,10 @@ options:
   -nostdinc             leave out loomcc's own standard headers
   -O0, -O1, -O2         optimisation level (default -O2; -Os and -O3 are -O2)
   -std=STANDARD         accepted for c89 to c17; loomcc always compiles C17
+  -g                    label the code with the C lines it comes from, for a
+                        debugger or loomcc-emu's --profile; the code stays the same
+  --report=FILE         write how many bytes of ROM and RAM each function, table
+                        and variable takes
   -w                    no warnings
   -Wno-pointer-sign     no warnings for char * given as unsigned char * and so on
   -Werror               a warning is an error
@@ -72,6 +76,10 @@ pub struct Args {
     pub output: Option<PathBuf>,
     pub opt: u8,
     pub quiet: crate::Quiet,
+    /// -g: label code with the lines it comes from.
+    pub places: bool,
+    /// Where to write what takes how many bytes.
+    pub report: Option<PathBuf>,
     pub warnings_are_errors: bool,
     /// Where to write make dependencies.
     pub depfile: Option<PathBuf>,
@@ -123,6 +131,8 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
         output: None,
         opt: 2,
         quiet: Default::default(),
+        places: false,
+        report: None,
         warnings_are_errors: false,
         depfile: None,
         hirom: false,
@@ -196,6 +206,10 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
             a.entry = n.into();
             continue;
         }
+        if let Some(f) = arg.strip_prefix("--report=") {
+            a.report = Some(f.into());
+            continue;
+        }
         if let Some(s) = arg.strip_prefix("-std=") {
             if !STANDARDS.contains(&s) {
                 return Err(format!("unknown standard '{s}' (loomcc compiles C17)"));
@@ -223,6 +237,7 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     "--long-long=64" => a.pp.long_long_64 = true,
                     "--whole-program" => a.whole_program = true,
                     "-w" => a.quiet.all = true,
+                    "-g" => a.places = true,
                     "-Werror" => a.warnings_are_errors = true,
                     "-MMD" | "-MD" => deps = true,
                     "-F" | "-ansi" | "-pedantic" => {}

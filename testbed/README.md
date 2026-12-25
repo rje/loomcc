@@ -17,6 +17,7 @@ below describes them.
 | `conformance/c-testsuite/` | 151 of the 220 single-exec tests (the 69 LGPL TinyCC ones are fetched, not vendored) | c-testsuite `5c727565` | MIT runners; tests ISC (scc) — see `conformance/README.md` |
 | `conformance/chibicc/` | 41 tests + `test.h`, `common`, `include/` | chibicc `90d1f7f1` | MIT |
 | `pvsneslib/examples/` | 9 PVSnesLib example programs (C and the headers they include) | Loom toolchain v0, PVSnesLib 4.6.0 | zlib (`pvsneslib/LICENSE.pvsneslib-zlib.txt`) |
+| `faults/` | `faults.py` leaves out the conditions of loomcc's optimisations one by one and lists those that no test notices | ours | MIT |
 | `games/` | six games as test targets, see [games/README.md](games/README.md) | ours | MIT |
 | `scripts/` | `make-units.py`, `check-units.py`, `classify-conformance.py` | ours | MIT |
 

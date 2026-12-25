@@ -238,6 +238,9 @@ pub struct Unit {
     /// Functions this unit makes interrupt handlers (passed to nmiSet, or
     /// named by `#pragma loomcc interrupt`); another unit may define them.
     pub interrupt_roots: Vec<String>,
+    /// The names of its source files, by the number in a `Loc`; empty if
+    /// the code need not know where it comes from.
+    pub files: Vec<String>,
 }
 
 impl Unit {

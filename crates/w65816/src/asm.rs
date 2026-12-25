@@ -2,6 +2,7 @@
 //! typed operand, so sizes are known (branch relaxation) and a peephole pass
 //! can reason about them. Printed in WLA-DX syntax.
 
+use loomcc_ir::Place;
 use std::fmt::Write as _;
 
 /// An operand expression: a symbol plus a constant, or a plain number.
@@ -69,6 +70,8 @@ pub enum Line {
         mnem: &'static str,
         mode: Mode,
         wide_imm: bool,
+        /// Where it comes from.
+        at: Place,
     },
     /// Assembler directive or data, printed verbatim.
     Raw(String),
@@ -79,7 +82,7 @@ pub enum Line {
 
 impl Line {
     pub fn inst(mnem: &'static str, mode: Mode) -> Line {
-        Line::Inst { mnem, mode, wide_imm: true }
+        Line::Inst { mnem, mode, wide_imm: true, at: Place::default() }
     }
 
     pub fn is_branch(&self) -> bool {
@@ -211,7 +214,7 @@ pub fn print_line(l: &Line, out: &mut String) {
         Line::Label(s) => {
             let _ = writeln!(out, "{}:", s);
         }
-        Line::Inst { mnem, mode, wide_imm } => {
+        Line::Inst { mnem, mode, wide_imm, .. } => {
             let t = mode_text(mode);
             let sfx = suffix(mnem, mode);
             // Immediate width: WLA infers from .accu/.index; be explicit.
@@ -260,7 +263,7 @@ pub fn relax_branches(lines: &mut Vec<Line>, fresh: &mut u32) {
                 Line::Label(s) => {
                     label_at.insert(s.clone(), pos);
                 }
-                Line::Inst { mnem, mode, wide_imm } => pos += size(mnem, mode, *wide_imm),
+                Line::Inst { mnem, mode, wide_imm, .. } => pos += size(mnem, mode, *wide_imm),
                 Line::Data(_, n) => pos += n,
                 _ => {}
             }

@@ -72,7 +72,9 @@ fn thread_jumps(f: &mut Func) -> bool {
             if tb.insts.is_empty() && t.0 as usize != i {
                 if let Term::Ret(_) | Term::BrCmp { .. } | Term::Br { .. } = tb.term {
                     let nt = tb.term.clone();
+                    let place = f.blocks[t.0 as usize].place;
                     f.blocks[i].term = nt;
+                    f.blocks[i].place = place;
                     changed = true;
                 }
             }
@@ -91,9 +93,10 @@ fn merge_blocks(f: &mut Func) -> bool {
             if t == i || t == 0 || preds[t].len() != 1 || f.blocks[t].insts.is_empty() {
                 break;
             }
-            let moved = std::mem::replace(&mut f.blocks[t], Block { insts: vec![], term: Term::Unreachable });
+            let moved = std::mem::replace(&mut f.blocks[t], Block { insts: vec![], term: Term::Unreachable, place: Place::default() });
             f.blocks[i].insts.extend(moved.insts);
             f.blocks[i].term = moved.term;
+            f.blocks[i].place = moved.place;
             changed = true;
         }
     }

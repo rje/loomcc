@@ -136,9 +136,18 @@ fn the_verifier_finds_broken_functions() {
     broken("a byte moved to a word", &|f| push(f, Inst::Mov { dst: word, src: Operand::Reg(byte) }));
     broken("a sum of a byte and a word", &|f| push(f, Inst::Bin { op: BinOp::Add, dst: word, a: Operand::Reg(word), b: Operand::Reg(byte) }));
     broken("a widening of a word", &|f| push(f, Inst::Conv { kind: ConvKind::Zext, dst: word, src: Operand::Reg(word), from: IrTy::I8 }));
-    broken("an integer as an address", &|f| push(f, Inst::Load { dst: byte, addr: Addr { base: Base::Reg(word), offset: 0, index: None }, volatile: false }));
+    broken("an integer as an address", &|f| {
+        push(f, Inst::Load { dst: byte, addr: Addr { base: Base::Reg(word), offset: 0, index: None, place: Place::default() }, volatile: false })
+    });
     broken("a byte as an index", &|f| {
-        push(f, Inst::Load { dst: byte, addr: Addr { base: Base::Global("a".into()), offset: 0, index: Some((byte, 1)) }, volatile: false })
+        push(
+            f,
+            Inst::Load {
+                dst: byte,
+                addr: Addr { base: Base::Global("a".into()), offset: 0, index: Some((byte, 1)), place: Place::default() },
+                volatile: false,
+            },
+        )
     });
     broken("a register that does not exist", &|f| push(f, Inst::Mov { dst: VReg(999), src: Operand::Imm(0) }));
     broken("a block that does not exist", &|f| f.blocks[0].term = Term::Jmp(BlockId(99)));

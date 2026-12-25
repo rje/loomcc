@@ -145,12 +145,13 @@ pub fn inline_module(m: &mut Module, no_inline_into: &std::collections::HashSet<
 /// Replaces the call at `f.blocks[bi].insts[k]` with a copy of `g`.
 pub fn inline_call(f: &mut Func, bi: usize, k: usize, g: &Func) {
     let call = f.blocks[bi].insts[k].clone();
-    let Inst::Call { dst, args, sret, .. } = call else { return };
+    let Inst::Call { dst, args, sret, place: call_place, .. } = call else { return };
     // Registers, slots and blocks of the copy.
     let rbase = f.vregs.len() as u32;
     for (i, t) in g.vregs.iter().enumerate() {
         f.vregs.push(*t);
         f.signed.push(g.signed.get(i).copied().unwrap_or(false));
+        f.places.push(g.places.get(i).copied().unwrap_or_default());
     }
     let sbase = f.slots.len() as u32;
     for s in &g.slots {
@@ -161,9 +162,10 @@ pub fn inline_call(f: &mut Func, bi: usize, k: usize, g: &Func) {
     // Split the caller block.
     let tail: Vec<Inst> = f.blocks[bi].insts.split_off(k + 1);
     f.blocks[bi].insts.pop(); // the call
+    let cont_place = std::mem::replace(&mut f.blocks[bi].place, call_place);
     let cont_term = std::mem::replace(&mut f.blocks[bi].term, Term::Unreachable);
     let cont = BlockId(f.blocks.len() as u32);
-    f.blocks.push(Block { insts: tail, term: cont_term });
+    f.blocks.push(Block { insts: tail, term: cont_term, place: cont_place });
     let bbase = f.blocks.len() as u32;
     // Parameter passing.
     let mut pre = Vec::new();
@@ -178,12 +180,12 @@ pub fn inline_call(f: &mut Func, bi: usize, k: usize, g: &Func) {
             ParamKind::Aggregate(n) => {
                 if let Some(ps) = g.param_slots[i] {
                     let src = match a {
-                        Operand::Reg(x) => Addr { base: Base::Reg(*x), offset: 0, index: None },
-                        Operand::Global(gl, o) => Addr { base: Base::Global(gl.clone()), offset: *o, index: None },
-                        Operand::Slot(s, o) => Addr { base: Base::Slot(*s), offset: *o, index: None },
-                        Operand::Imm(v) => Addr { base: Base::Abs(*v as u32), offset: 0, index: None },
+                        Operand::Reg(x) => Addr { base: Base::Reg(*x), offset: 0, index: None, place: Place::default() },
+                        Operand::Global(gl, o) => Addr { base: Base::Global(gl.clone()), offset: *o, index: None, place: Place::default() },
+                        Operand::Slot(s, o) => Addr { base: Base::Slot(*s), offset: *o, index: None, place: Place::default() },
+                        Operand::Imm(v) => Addr { base: Base::Abs(*v as u32), offset: 0, index: None, place: Place::default() },
                     };
-                    pre.push(Inst::Memcpy { dst: Addr { base: Base::Slot(sl(ps)), offset: 0, index: None }, src, size: *n });
+                    pre.push(Inst::Memcpy { dst: Addr { base: Base::Slot(sl(ps)), offset: 0, index: None, place: Place::default() }, src, size: *n });
                 }
             }
         }
@@ -203,6 +205,7 @@ pub fn inline_call(f: &mut Func, bi: usize, k: usize, g: &Func) {
             },
             offset: a.offset,
             index: a.index.map(|(x, s)| (r(x), s)),
+            place: a.place,
         }
     };
     let map_op = |o: &Operand| -> Operand {
@@ -224,7 +227,8 @@ pub fn inline_call(f: &mut Func, bi: usize, k: usize, g: &Func) {
                 Inst::Load { dst, addr, volatile } => Inst::Load { dst: r(*dst), addr: map_addr(addr), volatile: *volatile },
                 Inst::Store { addr, src, ty, volatile } => Inst::Store { addr: map_addr(addr), src: map_op(src), ty: *ty, volatile: *volatile },
                 Inst::Lea { dst, addr } => Inst::Lea { dst: r(*dst), addr: map_addr(addr) },
-                Inst::Call { dst, callee, args, arg_tys, arg_kinds, sret } => Inst::Call {
+                Inst::Call { dst, callee, args, arg_tys, arg_kinds, sret, place } => Inst::Call {
+                    place: *place,
                     arg_kinds: arg_kinds.clone(),
                     dst: dst.map(r),
                     callee: match callee {
@@ -255,7 +259,7 @@ pub fn inline_call(f: &mut Func, bi: usize, k: usize, g: &Func) {
             }
             Term::Unreachable => Term::Unreachable,
         };
-        f.blocks.push(Block { insts, term });
+        f.blocks.push(Block { insts, term, place: b.place });
     }
 }
 

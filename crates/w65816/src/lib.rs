@@ -292,6 +292,44 @@ pub struct Output {
     pub oversized: Vec<(String, u32)>,
     /// Bytes of compiled stack (static frames) this module reserves.
     pub cstack_bytes: u32,
+    pub sizes: Sizes,
+}
+
+/// What takes how many bytes: names and sizes.
+#[derive(Default)]
+pub struct Sizes {
+    pub code: Vec<(String, u32)>,
+    pub constants: Vec<(String, u32)>,
+    /// Variables that start with a value, which is in ROM too, and the others.
+    pub initialised: Vec<(String, u32)>,
+    pub zeroed: Vec<(String, u32)>,
+}
+
+impl Sizes {
+    /// A text for people, largest first. `cstack`: bytes of static frames.
+    pub fn report(&self, cstack: u32) -> String {
+        let sum = |v: &[(String, u32)]| v.iter().map(|x| x.1).sum::<u32>();
+        let (code, constants) = (sum(&self.code), sum(&self.constants));
+        let (initialised, zeroed) = (sum(&self.initialised), sum(&self.zeroed));
+        let mut out = format!(
+            "ROM: {:6} bytes: code {code}, constants {constants}, first values of variables {initialised}\nRAM: {:6} bytes: variables {}, locals and arguments {cstack}\n(Of this program's C, without the library and assembly.)\n",
+            code + constants + initialised,
+            initialised + zeroed + cstack,
+            initialised + zeroed,
+        );
+        let variables: Vec<_> = self.initialised.iter().chain(&self.zeroed).cloned().collect();
+        for (title, list) in [("code", &self.code), ("constants", &self.constants), ("variables", &variables)] {
+            let mut list: Vec<_> = list.iter().filter(|x| x.1 > 0).collect();
+            list.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            if !list.is_empty() {
+                let _ = writeln!(out, "\n bytes  {title}");
+            }
+            for (name, bytes) in list {
+                let _ = writeln!(out, "{bytes:6}  {name}");
+            }
+        }
+        out
+    }
 }
 
 /// A LoROM bank: the most code one function (one SUPERFREE section) can hold.
@@ -303,7 +341,7 @@ fn code_bytes(lines: &[Line]) -> u32 {
     lines
         .iter()
         .map(|l| match l {
-            Line::Inst { mnem, mode, wide_imm } => asm::size(mnem, mode, *wide_imm),
+            Line::Inst { mnem, mode, wide_imm, .. } => asm::size(mnem, mode, *wide_imm),
             Line::Data(_, n) => *n,
             _ => 0,
         })
@@ -645,6 +683,15 @@ fn pad_arguments(m: &mut Module) {
     }
 }
 
+/// The label that marks code as from a line of a file (`-g`): the module's
+/// prefix, `at_main_c_120_7` for main.c, line 120, and a number.
+fn place_label(m: &Module, (file, line): (u32, u32), n: u32) -> String {
+    let path = m.files.get(file as usize).map_or("", |f| f.as_str());
+    let name = path.rsplit(['/', '\\']).next().unwrap_or("");
+    let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    format!("{}at_{name}_{line}_{n}:", m.private)
+}
+
 /// In interrupt code, turns each call through a pointer into a comparison
 /// with the functions it may reach (`targets`) and a direct call of the
 /// interrupt copy, falling back to the pointer itself (foreign code).
@@ -657,8 +704,9 @@ fn dispatch_pointer_calls(f: &mut Func, targets: &[Func], copied: &HashSet<Strin
         let call = f.blocks[bi].insts.pop().unwrap();
         let Inst::Call { callee: Callee::Indirect(ptr), .. } = &call else { unreachable!() };
         let ptr = ptr.clone();
+        let place = call.place();
         let push = |f: &mut Func, insts: Vec<Inst>, term: Term| {
-            f.blocks.push(Block { insts, term });
+            f.blocks.push(Block { insts, term, place });
             BlockId(f.blocks.len() as u32 - 1)
         };
         let term = std::mem::replace(&mut f.blocks[bi].term, Term::Unreachable);
@@ -939,7 +987,9 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
     let _ = writeln!(out, ".BASE ${:02X}", opts.rom_base);
     let cstack = format!("lcc_cstack_{}", tag);
     let mut helpers: BTreeSet<Helper> = BTreeSet::new();
+    let mut sizes = Sizes::default();
     let mut fresh = 0u32;
+    let mut places = 0u32;
     for (fi, (f, a)) in m.funcs.iter().zip(&allocs).enumerate() {
         let info = &mi.funcs[&f.name];
         let mut g = Gen::new(f, a, &mi, format!("{}f{}", tag, fi));
@@ -979,6 +1029,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         } else {
             vec![lines]
         };
+        sizes.code.push((c_name(&f.name).to_string(), chunks.iter().map(|c| code_bytes(c)).sum()));
         for (ci, chunk) in chunks.iter().enumerate() {
             let _ = write!(out, "\n; {}: {} bytes", f.name, code_bytes(chunk));
             if ci == 0 {
@@ -986,7 +1037,15 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
             } else {
                 let _ = writeln!(out, "\n.SECTION \"lcc.{}.part{}\" SUPERFREE", f.name, ci);
             }
+            let mut last = None;
             for l in chunk {
+                if let Line::Inst { at, .. } = l {
+                    if let Some(at) = at.get().filter(|at| last != Some(*at)) {
+                        last = Some(at);
+                        places += 1;
+                        let _ = writeln!(out, "{}", place_label(m, at, places));
+                    }
+                }
                 print_line(&resolve_frames(l, &frame_base, &cstack), &mut out);
             }
             out.push_str(".ENDS\n");
@@ -1067,7 +1126,9 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         out.push_str(".ENDS\n");
     }
     let _ = writeln!(out, ".BASE ${:02X}", opts.rom_base);
-    Output { asm: out, errors, warnings, cstack_bytes, oversized }
+    let list = |v: &[&Global]| v.iter().map(|g| (c_name(&g.name).to_string(), g.size)).collect();
+    (sizes.constants, sizes.initialised, sizes.zeroed) = (list(&rodata), list(&data), list(&bss));
+    Output { asm: out, errors, warnings, cstack_bytes, oversized, sizes }
 }
 
 fn emit_bytes(out: &mut String, g: &Global) {
@@ -1120,7 +1181,7 @@ fn resolve_frames(l: &Line, bases: &HashMap<String, u32>, cstack: &str) -> Line 
         }
     };
     match l {
-        Line::Inst { mnem, mode, wide_imm } => {
+        Line::Inst { mnem, mode, wide_imm, at } => {
             let mode = match mode {
                 Mode::Imm(e) => Mode::Imm(fix(e)),
                 Mode::Abs(e) => Mode::Abs(fix(e)),
@@ -1130,7 +1191,7 @@ fn resolve_frames(l: &Line, bases: &HashMap<String, u32>, cstack: &str) -> Line 
                 Mode::LongX(e) => Mode::LongX(fix(e)),
                 other => other.clone(),
             };
-            Line::Inst { mnem, mode, wide_imm: *wide_imm }
+            Line::Inst { mnem, mode, wide_imm: *wide_imm, at: *at }
         }
         other => other.clone(),
     }
@@ -1318,13 +1379,13 @@ fn peephole(lines: &mut Vec<Line>, volatile: &HashSet<String>) {
             }
             // and #a ; and #b  →  and #(a & b)
             if let (
-                Line::Inst { mnem: "and", mode: Mode::Imm(asm::Expr::Num(a)), wide_imm: wa },
-                Line::Inst { mnem: "and", mode: Mode::Imm(asm::Expr::Num(b)), wide_imm: wb },
+                Line::Inst { mnem: "and", mode: Mode::Imm(asm::Expr::Num(a)), wide_imm: wa, at },
+                Line::Inst { mnem: "and", mode: Mode::Imm(asm::Expr::Num(b)), wide_imm: wb, .. },
             ) = (&lines[i], &lines[i + 1])
             {
                 if wa == wb {
                     let mode = Mode::Imm(asm::Expr::Num(a & b));
-                    lines[i] = Line::Inst { mnem: "and", mode, wide_imm: *wa };
+                    lines[i] = Line::Inst { mnem: "and", mode, wide_imm: *wa, at: *at };
                     lines.remove(i + 1);
                     changed = true;
                     continue;

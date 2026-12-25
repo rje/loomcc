@@ -84,7 +84,7 @@ pub fn materialize_slot_addresses(f: &mut Func) {
             for o in value_operands(&mut inst) {
                 if let Operand::Slot(s, off) = *o {
                     let t = f.new_vreg(IrTy::Ptr);
-                    leas.push(Inst::Lea { dst: t, addr: Addr { base: Base::Slot(s), offset: off, index: None } });
+                    leas.push(Inst::Lea { dst: t, addr: Addr { base: Base::Slot(s), offset: off, index: None, place: Place::default() } });
                     *o = Operand::Reg(t);
                 }
             }
@@ -95,7 +95,7 @@ pub fn materialize_slot_addresses(f: &mut Func) {
         for o in term_operands(&mut term) {
             if let Operand::Slot(s, off) = *o {
                 let t = f.new_vreg(IrTy::Ptr);
-                out.push(Inst::Lea { dst: t, addr: Addr { base: Base::Slot(s), offset: off, index: None } });
+                out.push(Inst::Lea { dst: t, addr: Addr { base: Base::Slot(s), offset: off, index: None, place: Place::default() } });
                 *o = Operand::Reg(t);
             }
         }

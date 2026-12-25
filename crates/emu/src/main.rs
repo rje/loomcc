@@ -1,6 +1,7 @@
 //! `loomcc-emu`: runs a SNES ROM without a window.
 
 use loomcc_emu::ppu::WIDTH;
+use loomcc_emu::profile::Profile;
 use loomcc_emu::Snes;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -23,6 +24,12 @@ loomcc-emu: runs a SNES ROM without a window
       --vram FILE          write video memory at the end (64 KB)
       --hash               print a hash of every different frame
       --stats              print instructions, clocks, interrupts and DMA
+      --profile SYM        print which functions take the time, and, in a program
+                           compiled with loomcc -g, which lines of C. SYM is the
+                           .sym file that wlalink writes beside the ROM
+      --profile-from N     leave out the first N frames
+      --source DIR[,...]   where the C files are, to show the text of the lines
+      --rows N             how many functions and lines (default 25)
       --allow-faults       faults (a write to ROM, BRK, running data) are
                            printed but do not make the exit status 1
 
@@ -150,7 +157,11 @@ fn shots(a: &Args) -> Result<Option<(&str, u64)>, String> {
 }
 
 fn run(args: &[String]) -> Result<ExitCode, String> {
-    let a = Args::parse(args, &["frames", "until", "watch", "pad", "ppm", "fill", "shots", "vram"], &["hash", "stats", "allow-faults"])?;
+    let a = Args::parse(
+        args,
+        &["frames", "until", "watch", "pad", "ppm", "fill", "shots", "vram", "profile", "profile-from", "source", "rows"],
+        &["hash", "stats", "allow-faults"],
+    )?;
     let [rom] = &a.rest[..] else { return Err("run takes one ROM".into()) };
     let mut s = load(Path::new(rom), hex(a.get("fill").unwrap_or("55"))? as u8)?;
     let frames = a.number("frames", 600)?;
@@ -165,6 +176,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     let shots = shots(&a)?;
     let mut last = None;
     let mut reached = until.is_none();
+    let symbols = a.get("profile").map(|p| std::fs::read(p).map_err(|e| format!("{p}: {e}"))).transpose()?;
+    let from = a.number("profile-from", 0)?;
+    let mut profile = Profile::default();
     while s.frame < frames && !s.cpu.stopped {
         if let Some(b) = pads.get(&s.frame) {
             s.pads[0] = *b;
@@ -172,7 +186,14 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         // Every picture is needed for hashes, else only those written.
         let shot = shots.is_some_and(|(_, n)| (s.frame + 1) % n == 0);
         s.draw = a.get("hash").is_some() || shot || a.get("ppm").is_some() && (until.is_some() || s.frame + 1 == frames);
-        s.run_frame();
+        if symbols.is_some() && s.frame >= from {
+            let frame = s.frame;
+            while s.frame == frame && !s.cpu.stopped {
+                profile.step(&mut s);
+            }
+        } else {
+            s.run_frame();
+        }
         if let Some((dir, _)) = shots.filter(|(_, n)| s.frame % n == 0) {
             let f = format!("{dir}/{:05}.ppm", s.frame);
             std::fs::write(&f, ppm(&s)).map_err(|e| format!("{f}: {e}"))?;
@@ -210,6 +231,10 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         if s.ppu.lost_writes > 0 {
             println!("{} bytes written to video memory while the picture was being drawn: a console ignores them", s.ppu.lost_writes);
         }
+    }
+    if let Some(symbols) = symbols {
+        let sources: Vec<&Path> = a.get("source").unwrap_or("").split(',').filter(|d| !d.is_empty()).map(Path::new).collect();
+        print!("{}", profile.report(&String::from_utf8_lossy(&symbols), &sources, a.number("rows", 25)? as usize));
     }
     for f in &s.faults {
         eprintln!("fault: ${:02x}:{:04x} {}", f.pc >> 16, f.pc & 0xffff, f.what);

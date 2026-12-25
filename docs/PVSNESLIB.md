@@ -99,6 +99,38 @@ their C names, except `static` ones.
 - A function larger than a bank is split, with a warning. Only one that has
   more than a bank of code without a branch is an error.
 
+`--report=sizes.txt` (in `LOOMCCFLAGS`) writes how many bytes each function,
+table and variable takes, the largest first.
+
+## Finding what is slow
+
+Add `-g` and build again:
+
+```make
+LOOMCCFLAGS := -g -Wno-pointer-sign
+```
+
+The ROM stays the same to the byte, but `game.sym` now also has a label for each
+line of C that code comes from. `loomcc-emu` plays the ROM without a window and shows
+where the time goes:
+
+```
+loomcc-emu run game.sfc --frames 1200 --pad 60=start,70=,200=right \
+    --profile game.sym --source src
+
+  % of a frame  % of all  function
+        11.44%     35.1%  main
+         5.21%     16.0%  enemies_tick
+
+  % of a frame  % of all  times a frame  line
+         1.29%      4.0%           9.30  level.c:105 (blocked)   return level[y >> 4][x >> 4];
+         1.03%      3.2%          11.96  actors.c:233 (enemies_tick) if (e->kind == NONE) continue;
+```
+
+A line of a function that was inlined has the name of the function it is in now. The
+time includes that of interrupts and DMA. `--profile-from N` leaves out the first N
+frames. Mesen shows the same labels, named `..._at_level_c_105_...`, in its debugger.
+
 ## When something is wrong
 
 Compile with `LOOMCCFLAGS := -O0 -Wno-pointer-sign`. If that changes the

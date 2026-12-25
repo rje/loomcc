@@ -153,6 +153,7 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
             no_inline_into: no_inline,
             public: public.as_ref(),
             quiet: args.quiet,
+            places: args.places,
         })
     };
     let c = compile(&no_inline);
@@ -214,6 +215,9 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
             }
             if !o.errors.is_empty() {
                 return Err(String::new());
+            }
+            if let Some(f) = &args.report {
+                std::fs::write(f, o.sizes.report(o.cstack_bytes)).map_err(|e| format!("{}: {e}", f.display()))?;
             }
             o.asm
         }

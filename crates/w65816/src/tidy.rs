@@ -179,7 +179,7 @@ pub fn tidy(lines: &mut Vec<Line>, volatile: &HashSet<String>) {
             if gone[k] {
                 continue;
             }
-            let Line::Inst { mnem, mode, .. } = &lines[k] else { continue };
+            let Line::Inst { mnem, mode, at, .. } = &lines[k] else { continue };
             let unused = |s: Set| live[k] & s == 0;
             // Stores to direct page and loads whose result nothing reads. (An
             // 8-bit load changes half of A, so it counts as if all.)
@@ -211,7 +211,7 @@ pub fn tidy(lines: &mut Vec<Line>, volatile: &HashSet<String>) {
             };
             if to == mode && live[k + 2] & A == 0 {
                 let (step, mode) = (*step, mode.clone());
-                lines[k] = Line::inst(step, mode);
+                lines[k] = Line::Inst { mnem: step, mode, wide_imm: false, at: *at };
                 gone[k + 1] = true;
                 gone[k + 2] = true;
             }

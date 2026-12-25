@@ -8,6 +8,7 @@ pub mod cart;
 pub mod cpu;
 pub mod dma;
 pub mod ppu;
+pub mod profile;
 pub mod snes;
 pub mod spc700;
 

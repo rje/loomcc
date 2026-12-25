@@ -52,7 +52,7 @@ enum Block {
 
 /// Where a memory access goes after address preparation.
 #[derive(Clone, Debug)]
-enum Place {
+enum Spot {
     Abs(Expr),
     Long(Expr),
     AbsX(Expr),
@@ -120,6 +120,10 @@ pub struct Gen<'a> {
     /// N and Z reflect A.
     flags_a: bool,
     prefix: String,
+    /// Where in the source the code at hand comes from.
+    place: Place,
+    /// By register: set in one place only.
+    once: Vec<bool>,
     local: u32,
     pub helpers: BTreeSet<Helper>,
     pub errors: Vec<String>,
@@ -158,6 +162,9 @@ fn w(n: i64) -> Expr {
 
 impl<'a> Gen<'a> {
     pub fn new(f: &'a Func, al: &'a Alloc, mi: &'a ModuleInfo, prefix: String) -> Gen<'a> {
+        let mut defs = vec![0u32; f.vregs.len()];
+        f.blocks.iter().flat_map(|b| &b.insts).filter_map(|i| i.def()).for_each(|d| defs[d.0 as usize] += 1);
+        let once = defs.iter().map(|&n| n == 1).collect();
         Gen {
             f,
             al,
@@ -169,6 +176,8 @@ impl<'a> Gen<'a> {
             yv: None,
             flags_a: false,
             prefix,
+            place: Place::default(),
+            once,
             local: 0,
             helpers: BTreeSet::new(),
             errors: Vec::new(),
@@ -197,7 +206,7 @@ impl<'a> Gen<'a> {
     /// when the CPU is in 16-bit mode).
     fn begin8(&mut self) {
         if !self.m8 {
-            self.lines.push(Line::Inst { mnem: "sep", mode: Mode::Imm(Expr::Num(0x20)), wide_imm: false });
+            self.lines.push(Line::Inst { mnem: "sep", mode: Mode::Imm(Expr::Num(0x20)), wide_imm: false, at: self.place });
             self.m8 = true;
         }
         self.in8 = true;
@@ -212,7 +221,7 @@ impl<'a> Gen<'a> {
 
     fn ensure16(&mut self) {
         if self.m8 && !self.in8 {
-            self.lines.push(Line::Inst { mnem: "rep", mode: Mode::Imm(Expr::Num(0x20)), wide_imm: false });
+            self.lines.push(Line::Inst { mnem: "rep", mode: Mode::Imm(Expr::Num(0x20)), wide_imm: false, at: self.place });
             self.m8 = false;
         }
     }
@@ -254,7 +263,7 @@ impl<'a> Gen<'a> {
         if self.in8 && !index_only {
             if let Mode::Imm(Expr::Num(n)) = mode {
                 if !matches!(mnem, "sep" | "rep") {
-                    self.lines.push(Line::Inst { mnem, mode: Mode::Imm(Expr::Num(n & 0xff)), wide_imm: false });
+                    self.lines.push(Line::Inst { mnem, mode: Mode::Imm(Expr::Num(n & 0xff)), wide_imm: false, at: self.place });
                     return;
                 }
             }
@@ -315,7 +324,7 @@ impl<'a> Gen<'a> {
             let now = self.held();
             self.arrivals.entry(l.clone()).and_modify(|h| h.meet(&now)).or_insert(now);
         }
-        self.lines.push(Line::inst(mnem, mode));
+        self.lines.push(Line::Inst { mnem, mode, wide_imm: true, at: self.place });
     }
 
     fn i8(&mut self, mnem: &'static str, mode: Mode) {
@@ -325,7 +334,7 @@ impl<'a> Gen<'a> {
         if !matches!(mnem, "sep" | "rep" | "cmp") {
             self.acc = None;
         }
-        self.lines.push(Line::Inst { mnem, mode, wide_imm: false });
+        self.lines.push(Line::Inst { mnem, mode, wide_imm: false, at: self.place });
     }
 
     fn label(&mut self, l: String) {
@@ -721,11 +730,14 @@ impl<'a> Gen<'a> {
             (self.flags_a, self.scratch_ptr) = (held.flags_a, held.scratch_ptr);
             let block = &f.blocks[b];
             self.cur_bi = b;
+            self.place = block.insts.iter().map(|i| self.place_of(i)).find(|p| p.get().is_some()).unwrap_or(block.place).or(self.place);
             for (k, inst) in block.insts.iter().enumerate() {
                 self.cur_k = k;
+                self.place = self.place_of(inst).or(self.place);
                 self.gen_inst(inst);
             }
             let before = self.errors.len();
+            self.place = block.place.or(self.place);
             self.gen_term(&block.term);
             if self.errors.len() > before {
                 let t = print_term(&block.term);
@@ -987,6 +999,13 @@ impl<'a> Gen<'a> {
 
     // ------------------------------------------------------------------ instructions
 
+    /// Where an instruction comes from: a register that is set more than once
+    /// does not know.
+    fn place_of(&self, i: &Inst) -> Place {
+        let of = |d: VReg| if self.once[d.0 as usize] { self.f.places[d.0 as usize] } else { Place::default() };
+        i.place().or(i.def().map(of).unwrap_or_default())
+    }
+
     fn gen_inst(&mut self, inst: &Inst) {
         let before = self.errors.len();
         // The scratch pointer's copy of a register this instruction
@@ -1193,7 +1212,7 @@ impl<'a> Gen<'a> {
                 }
                 self.gen_lea_into(addr, *dst);
             }
-            Inst::Call { dst, callee, args, arg_tys, arg_kinds, sret } => {
+            Inst::Call { dst, callee, args, arg_tys, arg_kinds, sret, .. } => {
                 self.call_kinds = arg_kinds.clone();
                 self.gen_call(*dst, callee, args, arg_tys, sret.as_ref())
             }
@@ -2035,7 +2054,7 @@ impl<'a> Gen<'a> {
     /// Emits what an access to `addr` needs (index into X or Y, pointer
     /// staging) and returns where the words are. `keep_a`: A holds a value
     /// that must survive (it is saved in scratch and reloaded).
-    fn place(&mut self, addr: &Addr, keep_a: bool) -> Place {
+    fn place(&mut self, addr: &Addr, keep_a: bool) -> Spot {
         let saved = if keep_a && self.place_needs_a(addr) {
             self.i("sta", Mode::Dp(SAVE_A));
             Some(self.acc.clone())
@@ -2089,21 +2108,21 @@ impl<'a> Gen<'a> {
         self.acc = None;
     }
 
-    fn place_inner(&mut self, addr: &Addr) -> Place {
+    fn place_inner(&mut self, addr: &Addr) -> Spot {
         if let (Base::Slot(s), Some(_)) = (&addr.base, self.dynf) {
             // A slot of a frame on the hardware stack: direct page, or
             // `0,x` with X holding the offset from D when out of reach.
             let d = self.dyn_base as i64 + self.al.slot_offsets[s.0 as usize] as i64 + addr.offset;
             let near = d >= 0 && d + 4 <= 256;
             return match (addr.index, near) {
-                (None, true) => Place::Dp(d as u8),
+                (None, true) => Spot::Dp(d as u8),
                 (None, false) => {
                     if !self.dyn_slot_x {
                         self.errors.push("internal: a frame slot out of direct-page reach".into());
                     }
                     self.i("ldx", Mode::Imm(w(d)));
                     self.xv = None;
-                    Place::DpX(0)
+                    Spot::DpX(0)
                 }
                 (Some((r, sc)), true) => {
                     if sc == 1 && !self.al.forwarded[r.0 as usize] {
@@ -2113,13 +2132,13 @@ impl<'a> Gen<'a> {
                         self.i("tax", Mode::Implied);
                         self.xv = None;
                     }
-                    Place::DpX(d as u8)
+                    Spot::DpX(d as u8)
                 }
                 (Some((r, sc)), false) => {
                     self.scaled_index_in_a(r, sc, d);
                     self.i("tax", Mode::Implied);
                     self.xv = None;
-                    Place::DpX(0)
+                    Spot::DpX(0)
                 }
             };
         }
@@ -2141,9 +2160,9 @@ impl<'a> Gen<'a> {
                 match addr.index {
                     None => {
                         if near {
-                            Place::Abs(expr)
+                            Spot::Abs(expr)
                         } else {
-                            Place::Long(expr)
+                            Spot::Long(expr)
                         }
                     }
                     Some((r, s)) => {
@@ -2155,9 +2174,9 @@ impl<'a> Gen<'a> {
                             self.xv = None;
                         }
                         if near {
-                            Place::AbsX(expr)
+                            Spot::AbsX(expr)
                         } else {
-                            Place::LongX(expr)
+                            Spot::LongX(expr)
                         }
                     }
                 }
@@ -2185,7 +2204,7 @@ impl<'a> Gen<'a> {
                     self.xv = None;
                 }
                 match addr.index {
-                    None => Place::Ind(SCRATCH_PTR),
+                    None => Spot::Ind(SCRATCH_PTR),
                     Some((r, s)) => {
                         if s == 1 && !self.al.forwarded[r.0 as usize] {
                             self.ldy(&Operand::Reg(r));
@@ -2194,7 +2213,7 @@ impl<'a> Gen<'a> {
                             self.i("tay", Mode::Implied);
                             self.yv = None;
                         }
-                        Place::IndY(SCRATCH_PTR)
+                        Spot::IndY(SCRATCH_PTR)
                     }
                 }
             }
@@ -2230,10 +2249,10 @@ impl<'a> Gen<'a> {
                 match addr.index {
                     None => {
                         if addr.offset == 0 {
-                            Place::Ind(dp)
+                            Spot::Ind(dp)
                         } else {
                             self.ldy_imm(addr.offset);
-                            Place::IndY(dp)
+                            Spot::IndY(dp)
                         }
                     }
                     Some((r, s)) => {
@@ -2244,7 +2263,7 @@ impl<'a> Gen<'a> {
                             self.i("tay", Mode::Implied);
                             self.yv = None;
                         }
-                        Place::IndY(dp)
+                        Spot::IndY(dp)
                     }
                 }
             }
@@ -2253,7 +2272,7 @@ impl<'a> Gen<'a> {
 
     /// `mnem` on word k of a place. For IndY, word k > 0 advances Y first
     /// (callers go through words in order).
-    fn mem_op(&mut self, mnem: &'static str, p: &Place, k: u32) {
+    fn mem_op(&mut self, mnem: &'static str, p: &Spot, k: u32) {
         let add = |e: &Expr, k: u32| -> Expr {
             match e {
                 Expr::Sym(s, o) => Expr::Sym(s.clone(), o + 2 * k as i64),
@@ -2262,8 +2281,8 @@ impl<'a> Gen<'a> {
             }
         };
         match p {
-            Place::Abs(e) => self.i(mnem, Mode::Abs(add(e, k))),
-            Place::Long(e) => {
+            Spot::Abs(e) => self.i(mnem, Mode::Abs(add(e, k))),
+            Spot::Long(e) => {
                 if mnem == "stz" {
                     self.i("lda", Mode::Imm(w(0)));
                     self.acc = Some(Val::Imm(0));
@@ -2272,8 +2291,8 @@ impl<'a> Gen<'a> {
                     self.i(mnem, Mode::Long(add(e, k)));
                 }
             }
-            Place::AbsX(e) => self.i(mnem, Mode::AbsX(add(e, k))),
-            Place::LongX(e) => {
+            Spot::AbsX(e) => self.i(mnem, Mode::AbsX(add(e, k))),
+            Spot::LongX(e) => {
                 if mnem == "stz" {
                     self.i("lda", Mode::Imm(w(0)));
                     self.acc = Some(Val::Imm(0));
@@ -2282,9 +2301,9 @@ impl<'a> Gen<'a> {
                     self.i(mnem, Mode::LongX(add(e, k)));
                 }
             }
-            Place::Dp(d) => self.i(mnem, Mode::Dp(d + 2 * k as u8)),
-            Place::DpX(d) => self.i(mnem, Mode::DpX(d + 2 * k as u8)),
-            Place::IndY(d) => {
+            Spot::Dp(d) => self.i(mnem, Mode::Dp(d + 2 * k as u8)),
+            Spot::DpX(d) => self.i(mnem, Mode::DpX(d + 2 * k as u8)),
+            Spot::IndY(d) => {
                 if k > 0 {
                     self.i("iny", Mode::Implied);
                     self.i("iny", Mode::Implied);
@@ -2298,7 +2317,7 @@ impl<'a> Gen<'a> {
                     self.i(mnem, Mode::DpIndLongY(*d));
                 }
             }
-            Place::Ind(d) => {
+            Spot::Ind(d) => {
                 if k > 0 {
                     self.ldy_imm(2 * k as i64);
                     if mnem == "stz" {
@@ -2324,7 +2343,7 @@ impl<'a> Gen<'a> {
         let place = self.place(addr, src_in_a);
         let n = self.width(ty);
         if ty == IrTy::I8 {
-            if src.imm() == Some(0) && !matches!(place, Place::Long(_) | Place::LongX(_) | Place::IndY(_) | Place::Ind(_)) {
+            if src.imm() == Some(0) && !matches!(place, Spot::Long(_) | Spot::LongX(_) | Spot::IndY(_) | Spot::Ind(_)) {
                 self.begin8();
                 self.mem_op("stz", &place, 0);
                 self.end8();
@@ -2700,10 +2719,10 @@ impl<'a> Gen<'a> {
                 ParamKind::Aggregate(n) => {
                     let po = info.param_offsets[i];
                     let addr = match a {
-                        Operand::Reg(r) => Addr { base: Base::Reg(*r), offset: 0, index: None },
-                        Operand::Global(g, o) => Addr { base: Base::Global(g.clone()), offset: *o, index: None },
-                        Operand::Slot(s, o) => Addr { base: Base::Slot(*s), offset: *o, index: None },
-                        Operand::Imm(v) => Addr { base: Base::Abs(*v as u32), offset: 0, index: None },
+                        Operand::Reg(r) => Addr { base: Base::Reg(*r), offset: 0, index: None, place: Place::default() },
+                        Operand::Global(g, o) => Addr { base: Base::Global(g.clone()), offset: *o, index: None, place: Place::default() },
+                        Operand::Slot(s, o) => Addr { base: Base::Slot(*s), offset: *o, index: None, place: Place::default() },
+                        Operand::Imm(v) => Addr { base: Base::Abs(*v as u32), offset: 0, index: None, place: Place::default() },
                     };
                     self.addr_to_dp(&addr, SCRATCH_PTR2);
                     let mut k = 0;
@@ -2895,10 +2914,10 @@ impl<'a> Gen<'a> {
                 ParamKind::Aggregate(n) => {
                     let po = info.param_offsets[i];
                     let addr = match a {
-                        Operand::Reg(r) => Addr { base: Base::Reg(*r), offset: 0, index: None },
-                        Operand::Global(g, o) => Addr { base: Base::Global(g.clone()), offset: *o, index: None },
-                        Operand::Slot(s, o) => Addr { base: Base::Slot(*s), offset: *o, index: None },
-                        Operand::Imm(v) => Addr { base: Base::Abs(*v as u32), offset: 0, index: None },
+                        Operand::Reg(r) => Addr { base: Base::Reg(*r), offset: 0, index: None, place: Place::default() },
+                        Operand::Global(g, o) => Addr { base: Base::Global(g.clone()), offset: *o, index: None, place: Place::default() },
+                        Operand::Slot(s, o) => Addr { base: Base::Slot(*s), offset: *o, index: None, place: Place::default() },
+                        Operand::Imm(v) => Addr { base: Base::Abs(*v as u32), offset: 0, index: None, place: Place::default() },
                     };
                     self.addr_to_dp(&addr, SCRATCH_PTR2);
                     let mut k = 0;
@@ -3250,10 +3269,10 @@ impl<'a> Gen<'a> {
             if let Some(ParamKind::Aggregate(n)) = kinds.get(i) {
                 let n = *n;
                 let addr = match a {
-                    Operand::Reg(r) => Addr { base: Base::Reg(*r), offset: 0, index: None },
-                    Operand::Global(g, o) => Addr { base: Base::Global(g.clone()), offset: *o, index: None },
-                    Operand::Slot(sl, o) => Addr { base: Base::Slot(*sl), offset: *o, index: None },
-                    Operand::Imm(v) => Addr { base: Base::Abs(*v as u32), offset: 0, index: None },
+                    Operand::Reg(r) => Addr { base: Base::Reg(*r), offset: 0, index: None, place: Place::default() },
+                    Operand::Global(g, o) => Addr { base: Base::Global(g.clone()), offset: *o, index: None, place: Place::default() },
+                    Operand::Slot(sl, o) => Addr { base: Base::Slot(*sl), offset: *o, index: None, place: Place::default() },
+                    Operand::Imm(v) => Addr { base: Base::Abs(*v as u32), offset: 0, index: None, place: Place::default() },
                 };
                 self.addr_to_dp(&addr, SCRATCH_PTR2);
                 self.i("tsc", Mode::Implied);

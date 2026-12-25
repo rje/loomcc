@@ -23,6 +23,7 @@ pub fn lower_units_prefixed(units: &[hir::Unit], prefix: &str) -> (Module, Vec<(
     for (ui, u) in units.iter().enumerate() {
         let mut ds = Vec::new();
         lower_unit(u, ui, &mut m, &mut ds);
+        m.files.extend(u.files.iter().cloned());
         diags.extend(ds.into_iter().map(|d| (ui, d)));
     }
     // Globals declared in one unit and defined in another: keep the
@@ -190,10 +191,14 @@ struct Lowerer<'a> {
     ret_ty: Ty,
     /// In a variadic function, a pointer to the first variable argument.
     va_first: Option<VReg>,
+    /// The number of the unit's first file, if places are wanted.
+    files: Option<u32>,
+    /// The expression or statement at hand.
+    place: Place,
 }
 
 impl<'a> Lowerer<'a> {
-    fn new(u: &'a hir::Unit, ui: usize, gid: GlobalId, hf: &'a hir::Function, _m: &Module) -> Lowerer<'a> {
+    fn new(u: &'a hir::Unit, ui: usize, gid: GlobalId, hf: &'a hir::Function, m: &Module) -> Lowerer<'a> {
         let g = u.global(gid);
         let sig = u.types.sig(g.ty).unwrap().clone();
         let f = Func {
@@ -207,11 +212,12 @@ impl<'a> Lowerer<'a> {
             sret_reg: None,
             vregs: Vec::new(),
             slots: Vec::new(),
-            blocks: vec![Block { insts: vec![], term: Term::Unreachable }],
+            blocks: vec![Block { insts: vec![], term: Term::Unreachable, place: Place::default() }],
             interrupt: hf.interrupt,
             variadic: hf.variadic,
             address_taken: g.address_taken,
             signed: Vec::new(),
+            places: Vec::new(),
         };
         Lowerer {
             u,
@@ -228,6 +234,8 @@ impl<'a> Lowerer<'a> {
             diags: vec![],
             ret_ty: sig.ret,
             va_first: None,
+            files: (!u.files.is_empty()).then_some(m.files.len() as u32),
+            place: Place::default(),
         }
     }
 
@@ -255,11 +263,21 @@ impl<'a> Lowerer<'a> {
     }
 
     fn new_block(&mut self) -> BlockId {
-        self.f.blocks.push(Block { insts: vec![], term: Term::Unreachable });
+        self.f.blocks.push(Block { insts: vec![], term: Term::Unreachable, place: Place::default() });
         BlockId((self.f.blocks.len() - 1) as u32)
     }
 
-    fn emit(&mut self, i: Inst) {
+    fn at(&mut self, loc: Loc) {
+        if let Some(first) = self.files {
+            self.place = Place::new(first + loc.file, loc.line).or(self.place);
+        }
+    }
+
+    fn emit(&mut self, mut i: Inst) {
+        i.set_place(self.place);
+        if let Some(d) = i.def() {
+            self.f.places[d.0 as usize] = self.place;
+        }
         self.f.blocks[self.cur.0 as usize].insts.push(i);
     }
 
@@ -267,6 +285,7 @@ impl<'a> Lowerer<'a> {
         let b = &mut self.f.blocks[self.cur.0 as usize];
         if matches!(b.term, Term::Unreachable) {
             b.term = t;
+            b.place = self.place;
         }
     }
 
@@ -314,7 +333,12 @@ impl<'a> Lowerer<'a> {
                     let size = self.types().size(l.ty) as u32;
                     let align = self.types().align(l.ty) as u32;
                     let s = self.slot(size, align, &l.name);
-                    self.emit(Inst::Store { addr: Addr { base: Base::Slot(s), offset: 0, index: None }, src: Operand::Reg(r), ty: it, volatile: false });
+                    self.emit(Inst::Store {
+                        addr: Addr { base: Base::Slot(s), offset: 0, index: None, place: Place::default() },
+                        src: Operand::Reg(r),
+                        ty: it,
+                        volatile: false,
+                    });
                     self.homes[lid.0 as usize] = Some(Home::Slot(s));
                 } else {
                     self.homes[lid.0 as usize] = Some(Home::Reg(r));
@@ -389,6 +413,7 @@ impl<'a> Lowerer<'a> {
     // ------------------------------------------------------------------ statements
 
     fn stmt(&mut self, s: &hir::Stmt) {
+        self.at(s.loc);
         match &s.kind {
             StmtKind::Block(v) => {
                 for st in v {
@@ -548,7 +573,7 @@ impl<'a> Lowerer<'a> {
                     if self.f.sret.is_some() {
                         let src = self.agg_addr(e);
                         let size = self.f.sret.unwrap();
-                        let dst = Addr { base: Base::Reg(self.f.sret_reg.unwrap()), offset: 0, index: None };
+                        let dst = Addr { base: Base::Reg(self.f.sret_reg.unwrap()), offset: 0, index: None, place: Place::default() };
                         self.emit(Inst::Memcpy { dst, src, size });
                         self.seal(Term::Ret(None));
                     } else {
@@ -575,6 +600,7 @@ impl<'a> Lowerer<'a> {
 
     /// Evaluates for side effects only.
     fn effect(&mut self, e: &hir::Expr) {
+        self.at(e.loc);
         match &e.kind {
             ExprKind::Cast(inner) if self.types().is_void(e.ty) => self.effect(inner),
             ExprKind::Comma(a, b) => {
@@ -1090,10 +1116,10 @@ impl<'a> Lowerer<'a> {
         let new = if it == IrTy::Ptr {
             let delta = if inc { step as i64 } else { -(step as i64) };
             let addr = match &cur {
-                Operand::Reg(r) => Addr { base: Base::Reg(*r), offset: delta, index: None },
-                Operand::Global(g, o) => Addr { base: Base::Global(g.clone()), offset: o + delta, index: None },
-                Operand::Slot(s, o) => Addr { base: Base::Slot(*s), offset: o + delta, index: None },
-                Operand::Imm(v) => Addr { base: Base::Abs(*v as u32), offset: delta, index: None },
+                Operand::Reg(r) => Addr { base: Base::Reg(*r), offset: delta, index: None, place: Place::default() },
+                Operand::Global(g, o) => Addr { base: Base::Global(g.clone()), offset: o + delta, index: None, place: Place::default() },
+                Operand::Slot(s, o) => Addr { base: Base::Slot(*s), offset: o + delta, index: None, place: Place::default() },
+                Operand::Imm(v) => Addr { base: Base::Abs(*v as u32), offset: delta, index: None, place: Place::default() },
             };
             self.addr_value(addr)
         } else {
@@ -1124,17 +1150,17 @@ impl<'a> Lowerer<'a> {
                 Home::Reg(r) => LV::Reg(r),
                 Home::Slot(s) => {
                     let mt = mem_ty(self, e.ty);
-                    LV::Mem(Addr { base: Base::Slot(s), offset: 0, index: None }, mt, vol)
+                    LV::Mem(Addr { base: Base::Slot(s), offset: 0, index: None, place: Place::default() }, mt, vol)
                 }
                 Home::Global(g) => {
                     let mt = mem_ty(self, e.ty);
-                    LV::Mem(Addr { base: Base::Global(g), offset: 0, index: None }, mt, vol)
+                    LV::Mem(Addr { base: Base::Global(g), offset: 0, index: None, place: Place::default() }, mt, vol)
                 }
             },
             ExprKind::Global(g) | ExprKind::Str(g) => {
                 let name = self.sym(*g);
                 let mt = mem_ty(self, e.ty);
-                LV::Mem(Addr { base: Base::Global(name), offset: 0, index: None }, mt, vol)
+                LV::Mem(Addr { base: Base::Global(name), offset: 0, index: None, place: Place::default() }, mt, vol)
             }
             ExprKind::Deref(p) => {
                 let a = self.ptr_addr(p);
@@ -1181,9 +1207,9 @@ impl<'a> Lowerer<'a> {
                 let h = self.home_of(*l);
                 let mt = mem_ty(self, e.ty);
                 match h {
-                    Home::Slot(s) => LV::Mem(Addr { base: Base::Slot(s), offset: 0, index: None }, mt, false),
+                    Home::Slot(s) => LV::Mem(Addr { base: Base::Slot(s), offset: 0, index: None, place: Place::default() }, mt, false),
                     Home::Reg(r) => LV::Reg(r),
-                    Home::Global(g) => LV::Mem(Addr { base: Base::Global(g), offset: 0, index: None }, mt, false),
+                    Home::Global(g) => LV::Mem(Addr { base: Base::Global(g), offset: 0, index: None, place: Place::default() }, mt, false),
                 }
             }
             _ => {
@@ -1204,10 +1230,10 @@ impl<'a> Lowerer<'a> {
                     let at = self.vreg(IrTy::Ptr);
                     self.emit(Inst::Mov { dst: at, src: list });
                     let size = self.types().size(e.ty).max(2) as i64;
-                    let next = self.addr_value(Addr { base: Base::Reg(at), offset: size, index: None });
+                    let next = self.addr_value(Addr { base: Base::Reg(at), offset: size, index: None, place: Place::default() });
                     self.store(&ap, next);
                     let mt = mem_ty(self, e.ty);
-                    return LV::Mem(Addr { base: Base::Reg(at), offset: 0, index: None }, mt, false);
+                    return LV::Mem(Addr { base: Base::Reg(at), offset: 0, index: None, place: Place::default() }, mt, false);
                 }
                 self.error(e.loc, "expression is not an lvalue");
                 LV::Reg(self.vreg(IrTy::I16))
@@ -1222,7 +1248,7 @@ impl<'a> Lowerer<'a> {
                 let n = self.types().size(e.ty) as u32;
                 let a = self.types().align(e.ty) as u32;
                 let s = self.slot(n, a, "sret");
-                let addr = Addr { base: Base::Slot(s), offset: 0, index: None };
+                let addr = Addr { base: Base::Slot(s), offset: 0, index: None, place: Place::default() };
                 self.call(e, Some(addr.clone()));
                 addr
             }
@@ -1235,14 +1261,14 @@ impl<'a> Lowerer<'a> {
                         }
                         dst
                     }
-                    _ => Addr { base: Base::Abs(0), offset: 0, index: None },
+                    _ => Addr { base: Base::Abs(0), offset: 0, index: None, place: Place::default() },
                 }
             }
             ExprKind::Cond(c, a, b) => {
                 let n = self.types().size(e.ty) as u32;
                 let al = self.types().align(e.ty) as u32;
                 let s = self.slot(n, al, "cond");
-                let dst = Addr { base: Base::Slot(s), offset: 0, index: None };
+                let dst = Addr { base: Base::Slot(s), offset: 0, index: None, place: Place::default() };
                 let (bt, bf, end) = (self.new_block(), self.new_block(), self.new_block());
                 self.cond_branch(c, bt, bf);
                 self.cur = bt;
@@ -1266,14 +1292,14 @@ impl<'a> Lowerer<'a> {
                 }
                 match last {
                     Some(l) => self.agg_addr(l),
-                    None => Addr { base: Base::Abs(0), offset: 0, index: None },
+                    None => Addr { base: Base::Abs(0), offset: 0, index: None, place: Place::default() },
                 }
             }
             _ => match self.lvalue(e) {
                 LV::Mem(a, _, _) => a,
                 _ => {
                     self.error(e.loc, "unsupported aggregate expression");
-                    Addr { base: Base::Abs(0), offset: 0, index: None }
+                    Addr { base: Base::Abs(0), offset: 0, index: None, place: Place::default() }
                 }
             },
         }
@@ -1287,7 +1313,7 @@ impl<'a> Lowerer<'a> {
                 LV::Mem(a, _, _) => a,
                 _ => {
                     self.error(p.loc, "cannot take this address");
-                    Addr { base: Base::Abs(0), offset: 0, index: None }
+                    Addr { base: Base::Abs(0), offset: 0, index: None, place: Place::default() }
                 }
             },
             ExprKind::PtrAdd(base, idx, scale) => {
@@ -1319,10 +1345,10 @@ impl<'a> Lowerer<'a> {
 
     fn operand_addr(&mut self, v: Operand) -> Addr {
         match v {
-            Operand::Reg(r) => Addr { base: Base::Reg(r), offset: 0, index: None },
-            Operand::Global(g, o) => Addr { base: Base::Global(g), offset: o, index: None },
-            Operand::Slot(s, o) => Addr { base: Base::Slot(s), offset: o, index: None },
-            Operand::Imm(v) => Addr { base: Base::Abs((v as u32) & 0xff_ffff), offset: 0, index: None },
+            Operand::Reg(r) => Addr { base: Base::Reg(r), offset: 0, index: None, place: Place::default() },
+            Operand::Global(g, o) => Addr { base: Base::Global(g), offset: o, index: None, place: Place::default() },
+            Operand::Slot(s, o) => Addr { base: Base::Slot(s), offset: o, index: None, place: Place::default() },
+            Operand::Imm(v) => Addr { base: Base::Abs((v as u32) & 0xff_ffff), offset: 0, index: None, place: Place::default() },
         }
     }
 
@@ -1497,19 +1523,20 @@ impl<'a> Lowerer<'a> {
             Some(sret.unwrap_or_else(|| {
                 let n = self.types().size(sig.ret) as u32;
                 let s = self.slot(n, 2, "sret");
-                Addr { base: Base::Slot(s), offset: 0, index: None }
+                Addr { base: Base::Slot(s), offset: 0, index: None, place: Place::default() }
             }))
         } else {
             None
         };
         let dst = ret.map(|t| self.vreg(t));
-        self.emit(Inst::Call { dst, callee: c, args: ops, arg_tys, arg_kinds, sret });
+        self.emit(Inst::Call { dst, callee: c, args: ops, arg_tys, arg_kinds, sret, place: self.place });
         dst.map(Operand::Reg)
     }
 
     // ------------------------------------------------------------------ conditions
 
     fn cond_branch(&mut self, e: &hir::Expr, t: BlockId, f: BlockId) {
+        self.at(e.loc);
         match &e.kind {
             ExprKind::IntConst(v) => {
                 self.seal_to(if *v != 0 { t } else { f });

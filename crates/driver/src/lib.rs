@@ -139,6 +139,8 @@ pub struct Request<'a> {
     /// function not among them is as good as `static`.
     pub public: Option<&'a std::collections::HashSet<String>>,
     pub quiet: Quiet,
+    /// Mark code with the lines it comes from.
+    pub places: bool,
 }
 
 /// The result of compiling a set of files.
@@ -177,7 +179,11 @@ pub fn compile_ir(r: &Request) -> Compiled {
                 }
                 out.included.extend(pre.included);
                 sources.push(pre.sources);
-                units.push(c.unit);
+                let mut unit = c.unit;
+                if r.places {
+                    unit.files = sources.last().unwrap().files.iter().map(|f| f.name.clone()).collect();
+                }
+                units.push(unit);
             }
             Err(e) => {
                 out.messages.push_str(&format!("loomcc: {e}\n"));

@@ -35,6 +35,10 @@ First release for PVSnesLib projects.
   its neighbours on 32-bit numbers move whole bytes; small local structures
   live in registers; range checks take one compare; signed `s8` counters are
   as good as `u8` ones; `n++` is one instruction where the CPU has one.
+- `-g` labels the code with the lines of C it comes from, and `loomcc-emu run
+  --profile game.sym` shows which functions and lines take the time; see
+  [docs/PVSNESLIB.md](docs/PVSNESLIB.md#finding-what-is-slow).
+- `--report=FILE` lists the size of each function, table and variable.
 - Six games ([testbed/games](testbed/games/README.md)) are played with both
   compilers' builds and compared tick by tick, with the new `loomcc-emu ticks`; its `--costs` writes
   the time spent at each address.

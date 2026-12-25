@@ -60,7 +60,7 @@ fn preheader(f: &mut Func, l: &Loop) -> Option<usize> {
         }
     }
     let ph = f.blocks.len();
-    f.blocks.push(Block { insts: vec![], term: Term::Jmp(BlockId(l.header as u32)) });
+    f.blocks.push(Block { insts: vec![], term: Term::Jmp(BlockId(l.header as u32)), place: f.blocks[l.header].place });
     for p in outside {
         for s in f.blocks[p].term.succs_mut() {
             if s.0 as usize == l.header {

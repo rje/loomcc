@@ -110,17 +110,64 @@ pub enum Base {
     Abs(u32),
 }
 
+/// A place in the C source: a file of [`Module::files`] and a line, or 0 if
+/// not known. It says where an instruction comes from and is no part of what
+/// it does: all places are equal.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Place(pub u32);
+
+impl Place {
+    const LINE_BITS: u32 = 20;
+
+    pub fn new(file: u32, line: u32) -> Place {
+        let line = line.min((1 << Self::LINE_BITS) - 1);
+        // (Files past the 4095th have no places.)
+        if file >> (32 - Self::LINE_BITS) == 0 && line > 0 {
+            Place(file << Self::LINE_BITS | line)
+        } else {
+            Place(0)
+        }
+    }
+
+    /// File and line.
+    pub fn get(self) -> Option<(u32, u32)> {
+        (self.0 != 0).then_some((self.0 >> Self::LINE_BITS, self.0 & ((1 << Self::LINE_BITS) - 1)))
+    }
+
+    pub fn or(self, other: Place) -> Place {
+        if self.0 != 0 {
+            self
+        } else {
+            other
+        }
+    }
+}
+
+impl PartialEq for Place {
+    fn eq(&self, _: &Place) -> bool {
+        true
+    }
+}
+
+impl Eq for Place {}
+
+impl std::hash::Hash for Place {
+    fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Addr {
     pub base: Base,
     pub offset: i64,
     /// A register index multiplied by a constant scale (bytes).
     pub index: Option<(VReg, u32)>,
+    /// Where the access is in the source.
+    pub place: Place,
 }
 
 impl Addr {
     pub fn global(name: &str, offset: i64) -> Addr {
-        Addr { base: Base::Global(name.to_string()), offset, index: None }
+        Addr { base: Base::Global(name.to_string()), offset, index: None, place: Place::default() }
     }
 
     pub fn regs(&self) -> Vec<VReg> {
@@ -346,6 +393,7 @@ pub enum Inst {
         arg_tys: Vec<IrTy>,
         arg_kinds: Vec<ParamKind>,
         sret: Option<Addr>,
+        place: Place,
     },
     Memcpy {
         dst: Addr,
@@ -375,6 +423,31 @@ impl Inst {
     }
 
     /// Its operands, without the registers in addresses.
+    /// Where it comes from, if it says so itself.
+    pub fn place(&self) -> Place {
+        match self {
+            Inst::Load { addr: a, .. }
+            | Inst::Store { addr: a, .. }
+            | Inst::Lea { addr: a, .. }
+            | Inst::Memcpy { dst: a, .. }
+            | Inst::Memset { dst: a, .. } => a.place,
+            Inst::Call { place, .. } => *place,
+            _ => Place::default(),
+        }
+    }
+
+    pub fn set_place(&mut self, to: Place) {
+        match self {
+            Inst::Load { addr: a, .. }
+            | Inst::Store { addr: a, .. }
+            | Inst::Lea { addr: a, .. }
+            | Inst::Memcpy { dst: a, .. }
+            | Inst::Memset { dst: a, .. } => a.place = to,
+            Inst::Call { place, .. } => *place = to,
+            _ => {}
+        }
+    }
+
     pub fn operands(&self) -> Vec<&Operand> {
         match self {
             Inst::Mov { src, .. } | Inst::Conv { src, .. } | Inst::Store { src, .. } => vec![src],
@@ -614,6 +687,8 @@ impl Term {
 pub struct Block {
     pub insts: Vec<Inst>,
     pub term: Term,
+    /// Where its last instruction, the branch, comes from.
+    pub place: Place,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -656,12 +731,15 @@ pub struct Func {
     /// Registers that hold values of a signed C type, where arithmetic
     /// overflow is undefined (used by range analysis).
     pub signed: Vec<bool>,
+    /// Where each register gets its value, if in one place.
+    pub places: Vec<Place>,
 }
 
 impl Func {
     pub fn new_vreg(&mut self, ty: IrTy) -> VReg {
         self.vregs.push(ty);
         self.signed.push(false);
+        self.places.push(Place::default());
         VReg((self.vregs.len() - 1) as u32)
     }
 
@@ -726,6 +804,8 @@ pub struct Module {
     /// What the names of the module's private symbols start with, so that
     /// they differ from those of other object files.
     pub private: String,
+    /// The names of the source files that a [`Place`] can name.
+    pub files: Vec<String>,
     pub globals: Vec<Global>,
     pub funcs: Vec<Func>,
     /// Functions referenced but not defined in the module, with their

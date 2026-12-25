@@ -34,7 +34,7 @@ pub fn eliminate(f: &mut Func) -> bool {
     }
     // The body moves to a new block, the loop head; the entry jumps to it.
     let head = BlockId(f.blocks.len() as u32);
-    let body = std::mem::replace(&mut f.blocks[0], Block { insts: Vec::new(), term: Term::Jmp(head) });
+    let body = std::mem::replace(&mut f.blocks[0], Block { insts: Vec::new(), term: Term::Jmp(head), place: Place::default() });
     f.blocks.push(body);
     // Branches back to the old entry now mean the head.
     for b in f.blocks.iter_mut().skip(1) {

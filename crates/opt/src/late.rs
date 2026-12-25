@@ -58,7 +58,7 @@ fn shifts_of_constants(f: &mut Func, private: &str, tables: &mut Tables) {
                 f.blocks[b].insts.insert(k - 1, Inst::Conv { kind: ConvKind::Zext, dst: index, src: Operand::Reg(r), from: IrTy::I8 });
                 k += 1;
             }
-            let addr = Addr { base: Base::Global(name), offset: 0, index: Some((index, 2)) };
+            let addr = Addr { base: Base::Global(name), offset: 0, index: Some((index, 2)), place: Place::default() };
             f.blocks[b].insts[k - 1] = Inst::Load { dst, addr, volatile: false };
         }
     }
@@ -148,7 +148,7 @@ fn index_globals(f: &mut Func) {
             }
             for (ub, uk) in places {
                 if let Inst::Load { addr, .. } | Inst::Store { addr, .. } = &mut f.blocks[ub].insts[uk] {
-                    *addr = Addr { offset: from.offset + addr.offset, ..from.clone() };
+                    *addr = Addr { offset: from.offset + addr.offset, place: addr.place, ..from.clone() };
                 }
             }
         }
