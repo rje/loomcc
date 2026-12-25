@@ -335,6 +335,24 @@ fn compare(ones: &Ones, cc: Cond, ty: IrTy, a: &Operand, b: &Operand) -> Option<
     }
 }
 
+/// Is it zero, asked of what `a` was made from: a comparison with zero, a bit
+/// flipped, a shift that lost nothing.
+fn compare_source(f: &Func, ones: &Ones, from: &Origin, cc: Cond, a: &Operand, b: &Operand, at: (usize, usize)) -> Option<(Cond, IrTy, Operand)> {
+    if !matches!(cc, Cond::Eq | Cond::Ne) || b.imm() != Some(0) {
+        return None;
+    }
+    match from.find(f, a, at)? {
+        Inst::Cmp { cc: c @ (Cond::Eq | Cond::Ne), ty: ty @ (IrTy::I8 | IrTy::I16), a: x, b: y, .. } if y.imm().is_some_and(|v| ty.zext(v) == 0) => {
+            Some((if cc == Cond::Ne { *c } else { c.negate() }, *ty, x.clone()))
+        }
+        Inst::Bin { op: BinOp::Xor, dst, a: x, b: Operand::Imm(1) } if ones.operand(x, f.ty(*dst)) == 1 => Some((cc.negate(), f.ty(*dst), x.clone())),
+        Inst::Bin { op: BinOp::ShrU, dst, a: x, b: Operand::Imm(k) } if (1..16).contains(k) && f.ty(*dst) == IrTy::I16 => {
+            (ones.operand(x, IrTy::I16).trailing_zeros() as i64 >= *k).then(|| (cc, IrTy::I16, x.clone()))
+        }
+        _ => None,
+    }
+}
+
 fn rewrite(f: &Func, ones: &Ones, from: &Origin, at: (usize, usize)) -> Option<Inst> {
     let i = &f.blocks[at.0].insts[at.1];
     let made = |o: &Operand| from.find(f, o, at);
@@ -358,6 +376,11 @@ fn rewrite(f: &Func, ones: &Ones, from: &Origin, at: (usize, usize)) -> Option<I
                 (BinOp::Shl, Some((BinOp::Shl, y, j))) if j < bits && k < bits => match j + k < bits {
                     true => bin(BinOp::Shl, y, j + k),
                     false => same(&Operand::Imm(0)),
+                },
+                // (The bits that the first shift would have lost are zero.)
+                (BinOp::Shl, Some((BinOp::ShrU, y, j))) if j < bits && k < bits && ones.operand(y, t).trailing_zeros() as i64 >= j => match j > k {
+                    true => bin(BinOp::ShrU, y, j - k),
+                    false => bin(BinOp::Shl, y, k - j),
                 },
                 (BinOp::ShrU, _) if k < bits && p >> k == 0 => same(&Operand::Imm(0)),
                 (BinOp::ShrU, Some((BinOp::Shl, y, j))) if j == k && k < bits => bin(BinOp::And, y, m >> k),
@@ -421,10 +444,25 @@ fn rewrite(f: &Func, ones: &Ones, from: &Origin, at: (usize, usize)) -> Option<I
                 _ => None,
             }
         }
-        Inst::Cmp { cc, ty, dst, a, b } => match compare(ones, *cc, *ty, a, b)? {
-            Compared::Known(v) => Some(Inst::Mov { dst: *dst, src: Operand::Imm(v as i64) }),
-            Compared::As(cc, a, b) => Some(Inst::Cmp { cc, ty: *ty, dst: *dst, a, b }),
-        },
+        Inst::Cmp { cc, ty, dst, a, b } => {
+            match compare(ones, *cc, *ty, a, b) {
+                Some(Compared::Known(v)) => return Some(Inst::Mov { dst: *dst, src: Operand::Imm(v as i64) }),
+                Some(Compared::As(cc, a, b)) => return Some(Inst::Cmp { cc, ty: *ty, dst: *dst, a, b }),
+                None => {}
+            }
+            if let Some((cc, ty, a)) = compare_source(f, ones, from, *cc, a, b, at) {
+                return Some(Inst::Cmp { cc, ty, dst: *dst, a, b: Operand::Imm(0) });
+            }
+            // One bit at most: it is the answer, or its opposite.
+            let whole = b.imm() == Some(0) && *ty == IrTy::I16 && f.ty(*dst) == IrTy::I16;
+            let (bit, op) = (ones.operand(a, *ty), |op, k| Some(Inst::Bin { op, dst: *dst, a: a.clone(), b: Operand::Imm(k) }));
+            match cc {
+                Cond::Ne if whole && bit == 1 => Some(Inst::Mov { dst: *dst, src: a.clone() }),
+                Cond::Eq if whole && bit == 1 => op(BinOp::Xor, 1),
+                Cond::Ne if whole && bit.is_power_of_two() && bit <= 16 => op(BinOp::ShrU, bit.trailing_zeros() as i64),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -712,6 +750,11 @@ pub fn simplify(f: &mut Func) -> bool {
                 f.blocks[b].insts[k] = new;
                 did = true;
             }
+        }
+        while let Term::BrCmp { cc, a, b: with, t, f: no, .. } = &f.blocks[b].term {
+            let Some((cc, ty, a)) = compare_source(f, &ones, &from, *cc, a, with, (b, f.blocks[b].insts.len())) else { break };
+            f.blocks[b].term = Term::BrCmp { cc, ty, a, b: Operand::Imm(0), t: *t, f: *no };
+            did = true;
         }
         if let Term::BrCmp { cc, ty, a, b: with, t, f: no } = &f.blocks[b].term {
             let new = match compare(&ones, *cc, *ty, a, with) {

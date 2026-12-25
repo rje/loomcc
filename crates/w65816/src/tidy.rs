@@ -6,7 +6,7 @@
 //! `inc n`, and what nothing reads can go.
 
 use crate::alloc::Home;
-use crate::asm::{is_cond_branch, Expr, Line, Mode};
+use crate::asm::{invert_branch, is_cond_branch, Expr, Line, Mode};
 use crate::FuncInfo;
 use loomcc_ir::{Func, IrTy};
 use std::collections::{HashMap, HashSet};
@@ -201,6 +201,121 @@ fn liveness(lines: &[Line], narrow: &[bool], outside: Outside) -> Vec<Set> {
     }
 }
 
+/// Loads of a direct-page word that A holds already.
+fn loaded_again(lines: &[Line], narrow: &[bool], live: &[Set], gone: &mut [bool]) {
+    // The words that A equals, by their first byte, and whether N and Z tell
+    // of it.
+    let (mut same, mut flags): (Set, bool) = (0, false);
+    let around = |d: u8| dp(d, 1) | dp(d + 1, 1) | if d > 0 { dp(d - 1, 1) } else { 0 };
+    for k in 0..lines.len() {
+        let Line::Inst { mnem, mode, .. } = &lines[k] else {
+            if !matches!(lines[k], Line::Inst { .. }) {
+                same = 0;
+            }
+            continue;
+        };
+        if gone[k] {
+            continue;
+        }
+        match (*mnem, mode) {
+            ("lda", Mode::Dp(d)) if same & dp(*d, 1) != 0 && (flags && !narrow[k] || live[k] & NZ == 0) => gone[k] = true,
+            ("lda", Mode::Dp(d)) if !narrow[k] => (same, flags) = (dp(*d, 1), true),
+            ("sta", Mode::Dp(d)) if !narrow[k] => same = same & !around(*d) | dp(*d, 1),
+            ("sta" | "stx" | "sty" | "stz" | "inc" | "dec" | "asl" | "lsr" | "rol" | "ror", Mode::Dp(d)) => {
+                same &= !around(*d);
+                flags &= mnem.starts_with("st");
+            }
+            ("sta" | "stx" | "sty" | "stz", Mode::DpInd(_) | Mode::DpIndY(_) | Mode::DpIndLong(_) | Mode::DpIndLongY(_)) => {}
+            ("sta" | "stx" | "sty" | "stz", Mode::Abs(Expr::Sym(..)) | Mode::AbsX(Expr::Sym(..)) | Mode::AbsY(Expr::Sym(..))) => {}
+            ("sta", Mode::Long(Expr::Sym(..)) | Mode::LongX(Expr::Sym(..))) => {}
+            ("tax" | "tay", _) => flags = !narrow[k],
+            ("ldx" | "ldy" | "cpx" | "cpy" | "cmp" | "inx" | "iny" | "dex" | "dey" | "txy" | "tyx", _) => flags = false,
+            ("bit", _) => flags = false,
+            ("clc" | "sec" | "nop" | "sep" | "rep", _) => {}
+            (m, _) if is_cond_branch(m) => {}
+            _ => (same, flags) = (0, false),
+        }
+    }
+}
+
+/// `cmp #1 / beq a / cmp #2 / beq b`, with nobody after A, counts down:
+/// `dec a / beq a / dec a / beq b`.
+fn count_down(lines: &mut [Line], narrow: &[bool], live: &[Set]) {
+    let labels: HashMap<String, usize> =
+        lines.iter().enumerate().filter_map(|(k, l)| if let Line::Label(n) = l { Some((n.clone(), k)) } else { None }).collect();
+    let test = |lines: &[Line], k: usize| match (lines.get(k), lines.get(k + 1)) {
+        (Some(Line::Inst { mnem: "cmp", mode: Mode::Imm(Expr::Num(n)), .. }), Some(Line::Inst { mnem: "beq" | "bne", mode: Mode::Label(l), .. })) => {
+            let to = *labels.get(l)?;
+            (live[to] & (A | C) == 0 && live[k + 1] & C == 0).then_some(*n)
+        }
+        _ => None,
+    };
+    let mut k = 0;
+    while k < lines.len() {
+        let start = k;
+        let mut chain = vec![];
+        while let Some(n) = test(lines, k) {
+            chain.push(n);
+            k += 2;
+        }
+        if chain.is_empty() || live[k - 1] & A != 0 {
+            k = k.max(start + 1);
+            continue;
+        }
+        let mask = if narrow[start] { 0xff } else { 0xffff };
+        // What A has gone down by.
+        let mut down = 0;
+        for (j, n) in chain.into_iter().enumerate() {
+            let Line::Inst { mnem, mode, wide_imm, .. } = &mut lines[start + 2 * j] else { unreachable!() };
+            match (n - down) & mask {
+                1 => {
+                    (*mnem, *mode, *wide_imm) = ("dec", Mode::Acc, false);
+                    down += 1;
+                }
+                d if d == mask => {
+                    (*mnem, *mode, *wide_imm) = ("inc", Mode::Acc, false);
+                    down -= 1;
+                }
+                d if down != 0 => *mode = Mode::Imm(Expr::Num(d)),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// `bcc a / bra b / a:` is `bcs b`.
+fn branch_once(lines: &mut Vec<Line>) {
+    let mut named: HashSet<&str> = HashSet::new();
+    let mut other = String::new();
+    for l in lines.iter() {
+        match l {
+            Line::Inst { mode: Mode::Label(n), .. } => _ = named.insert(n),
+            Line::Raw(t) | Line::Data(t, _) => other.push_str(t),
+            _ => {}
+        }
+    }
+    let quiet = |l: &Line| matches!(l, Line::Label(n) if !named.contains(n.as_str()) && !other.contains(n.as_str()));
+    let mut found = vec![];
+    for (k, l) in lines.iter().enumerate() {
+        let Line::Inst { mnem, mode: Mode::Label(a), .. } = l else { continue };
+        if !is_cond_branch(mnem) {
+            continue;
+        }
+        let bra = k + 1 + lines[k + 1..].iter().take_while(|l| quiet(l)).count();
+        if !matches!(lines.get(bra), Some(Line::Inst { mnem: "bra", mode: Mode::Label(_), .. })) {
+            continue;
+        }
+        if lines[bra + 1..].iter().map_while(|l| if let Line::Label(n) = l { Some(n) } else { None }).any(|n| n == a) {
+            found.push((k, bra));
+        }
+    }
+    for (k, bra) in found.into_iter().rev() {
+        let Line::Inst { mode: to, .. } = lines.remove(bra) else { unreachable!() };
+        let Line::Inst { mnem, mode, .. } = &mut lines[k] else { unreachable!() };
+        (*mnem, *mode) = (invert_branch(mnem), to);
+    }
+}
+
 /// `volatile`: symbols whose every access must stay as it is.
 pub fn tidy(lines: &mut Vec<Line>, volatile: &HashSet<String>, outside: Outside) {
     // With a frame on the hardware stack, direct page is somewhere else.
@@ -280,7 +395,10 @@ pub fn tidy(lines: &mut Vec<Line>, volatile: &HashSet<String>, outside: Outside)
                 gone[k + 2] = true;
             }
         }
+        loaded_again(lines, &narrow, &live, &mut gone);
         if !gone.contains(&true) {
+            count_down(lines, &narrow, &live);
+            branch_once(lines);
             return;
         }
         let mut k = 0;

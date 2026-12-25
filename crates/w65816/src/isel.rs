@@ -1312,7 +1312,14 @@ impl<'a> Gen<'a> {
                     if !clean {
                         self.extend8(false);
                     }
-                    if bzero && matches!(cc, Cond::Eq | Cond::Ne) {
+                    let small = *ty == IrTy::I8
+                        || self.is_clean8(a)
+                        || matches!(self.lines.last(), Some(Line::Inst { mnem: "and", mode: Mode::Imm(Expr::Num(k)), .. }) if (0..=0x8000).contains(k));
+                    if bzero && *cc == Cond::Eq && small {
+                        // Only from zero does the step down reach the sign.
+                        self.i("dec", Mode::Acc);
+                        self.i("asl", Mode::Acc);
+                    } else if bzero && matches!(cc, Cond::Eq | Cond::Ne) {
                         self.i("cmp", Mode::Imm(w(1)));
                     } else {
                         let sb = self.src(b, 0);
@@ -1321,7 +1328,7 @@ impl<'a> Gen<'a> {
                     // C = (a >= b) unsigned; for `!= 0`, C = (a >= 1).
                     self.i("lda", Mode::Imm(w(0)));
                     self.i("rol", Mode::Acc);
-                    if matches!(cc, Cond::Eq | Cond::LtU) {
+                    if *cc == Cond::Eq && !small || *cc == Cond::LtU {
                         self.i("eor", Mode::Imm(w(1)));
                     }
                     self.acc = None;
