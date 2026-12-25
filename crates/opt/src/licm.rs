@@ -46,7 +46,7 @@ pub fn find_loops(f: &Func) -> Vec<Loop> {
 
 /// Returns a preheader: the single block outside the loop that jumps to the
 /// header (created when needed).
-fn preheader(f: &mut Func, l: &Loop) -> Option<usize> {
+pub fn preheader(f: &mut Func, l: &Loop) -> Option<usize> {
     let preds = f.preds();
     let outside: Vec<usize> = preds[l.header].iter().map(|p| p.0 as usize).filter(|p| !l.body.contains(p)).collect();
     if outside.is_empty() || l.header == 0 {
@@ -189,11 +189,16 @@ fn step_pointer(f: &mut Func, l: &Loop) -> bool {
 /// Basic induction variables (`i = i +/- c` once in the loop, 16-bit) make
 /// `i*K` and scaled indexes `[b + i*s]` into variables stepped by `c*K`.
 pub fn strength_reduce(f: &mut Func) {
+    reduce(f, 1)
+}
+
+/// The same for what a loop has at least `least` scaled indexes of.
+pub fn reduce(f: &mut Func, least: usize) {
     for _ in 0..8 {
         let loops = find_loops(f);
         let mut did = false;
         for l in &loops {
-            if reduce_one(f, l) || step_pointer(f, l) {
+            if reduce_one(f, l, least) || least == 1 && step_pointer(f, l) {
                 did = true;
                 break;
             }
@@ -204,7 +209,7 @@ pub fn strength_reduce(f: &mut Func) {
     }
 }
 
-fn reduce_one(f: &mut Func, l: &Loop) -> bool {
+fn reduce_one(f: &mut Func, l: &Loop, least: usize) -> bool {
     // Find a basic IV.
     let mut defined_in = vec![0u32; f.vregs.len()];
     for &b in &l.body {
@@ -235,21 +240,25 @@ fn reduce_one(f: &mut Func, l: &Loop) -> bool {
         // Multiplying by a small power of two is a shift or two: cheaper than
         // another loop variable.
         let cheap = |m: &Operand| matches!(m, Operand::Imm(v) if { let v = v & 0xffff; v != 0 && v & (v - 1) == 0 && v <= 8 });
+        let scaled = |f: &Func, iv: VReg, s: u32| {
+            let all = l.body.iter().flat_map(|&b| &f.blocks[b].insts);
+            all.filter(|i| i.addrs().iter().any(|a| a.index == Some((iv, s)))).count()
+        };
         let mut factor: Option<Operand> = None;
         'scan: for &b in &l.body {
             for i in &f.blocks[b].insts {
                 match i {
-                    Inst::Bin { op: BinOp::Mul, a, b: m, .. } if *a == Operand::Reg(iv) && invariant(m) && !cheap(m) => {
+                    Inst::Bin { op: BinOp::Mul, a, b: m, .. } if *a == Operand::Reg(iv) && invariant(m) && !cheap(m) && least == 1 => {
                         factor = Some(m.clone());
                         break 'scan;
                     }
-                    Inst::Bin { op: BinOp::Mul, a: m, b, .. } if *b == Operand::Reg(iv) && invariant(m) && !cheap(m) => {
+                    Inst::Bin { op: BinOp::Mul, a: m, b, .. } if *b == Operand::Reg(iv) && invariant(m) && !cheap(m) && least == 1 => {
                         factor = Some(m.clone());
                         break 'scan;
                     }
                     Inst::Load { addr, .. } | Inst::Store { addr, .. } => {
                         if let Some((r, s)) = addr.index {
-                            if r == iv && s > 1 {
+                            if r == iv && s > 1 && (least == 1 || scaled(f, iv, s) >= least) {
                                 factor = Some(Operand::Imm(s as i64));
                                 break 'scan;
                             }

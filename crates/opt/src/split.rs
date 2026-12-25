@@ -192,3 +192,47 @@ pub fn split_slots(f: &mut Func) -> bool {
     }
     did
 }
+
+/// `heap[i] = heap[j]`: a small structure in an array is copied by words that
+/// are found with an index. (A block copy has a pointer of 24 bits for each
+/// side; to and from fixed places it is as good.)
+pub fn copy_by_words(f: &mut Func) -> bool {
+    let mut did = false;
+    for b in 0..f.blocks.len() {
+        if !f.blocks[b].insts.iter().any(|i| matches!(i, Inst::Memcpy { .. })) {
+            continue;
+        }
+        let mut out = vec![];
+        for i in std::mem::take(&mut f.blocks[b].insts) {
+            let Inst::Memcpy { dst, src, size: size @ 1..=16 } = &i else {
+                out.push(i);
+                continue;
+            };
+            if dst.index.is_none() && src.index.is_none() && *size > 2 {
+                out.push(i);
+                continue;
+            }
+            let ty = if *size == 1 { IrTy::I8 } else { IrTy::I16 };
+            let mut scaled = |a: &Addr| match a.index {
+                Some((r, by)) if by > 1 => {
+                    let t = f.new_vreg(IrTy::I16);
+                    f.signed[t.0 as usize] = true;
+                    out.push(Inst::Bin { op: BinOp::Mul, dst: t, a: Operand::Reg(r), b: Operand::Imm(by as i64) });
+                    Addr { index: Some((t, 1)), ..a.clone() }
+                }
+                _ => a.clone(),
+            };
+            let (dst, src) = (scaled(dst), scaled(src));
+            // (The last word of an odd size shares a byte with the one before.)
+            for at in (0..*size / 2 * 2).step_by(2).chain((size % 2 == 1).then(|| size.saturating_sub(2))) {
+                let v = f.new_vreg(ty);
+                let part = |a: &Addr| Addr { offset: a.offset + at as i64, ..a.clone() };
+                out.push(Inst::Load { dst: v, addr: part(&src), volatile: false });
+                out.push(Inst::Store { addr: part(&dst), src: Operand::Reg(v), ty, volatile: false });
+            }
+            did = true;
+        }
+        f.blocks[b].insts = out;
+    }
+    did
+}

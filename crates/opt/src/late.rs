@@ -15,8 +15,10 @@ type Tables = BTreeMap<(bool, bool, u16, usize), String>;
 pub fn finish(m: &mut Module, check: bool) {
     let mut tables = Tables::new();
     for f in &mut m.funcs {
+        crate::count::bytes_by_words(f);
         single_bits(f);
         shifts_of_constants(f, &m.private, &mut tables);
+        crate::licm::reduce(f, 3);
         offsets_in_place(f);
         whole_products(f);
         crate::bits::shift_once(f, false);

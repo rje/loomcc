@@ -5,7 +5,10 @@
 //! direct-page byte has its liveness, so `lda n / inc a / sta n` can be
 //! `inc n`, and what nothing reads can go.
 
+use crate::alloc::Home;
 use crate::asm::{is_cond_branch, Expr, Line, Mode};
+use crate::FuncInfo;
+use loomcc_ir::{Func, IrTy};
 use std::collections::{HashMap, HashSet};
 
 /// A set of registers, flags and direct-page bytes $00-$2F.
@@ -19,16 +22,48 @@ const NZ: Set = 1 << 52;
 const V: Set = 1 << 53;
 const DP: Set = (1 << 48) - 1;
 const ALL: Set = u64::MAX;
-/// What a caller may look at: result registers, and 816-tcc's.
-const RESULT: Set = A | X | Y | 0x3f;
+
+/// What a function's caller looks at: the result in registers and, when code
+/// of 816-tcc or assembly calls it, in that compiler's words too.
+pub fn results(f: &Func, abi_entry: bool) -> u64 {
+    match f.ret {
+        None => 0,
+        Some(_) if abi_entry => A | X | Y | 0x3f,
+        Some(IrTy::I32 | IrTy::Ptr) => A | X,
+        Some(_) => A,
+    }
+}
 
 fn dp(d: u8, n: u32) -> Set {
     (0..n).map(|k| d as u32 + k).filter(|b| *b < 48).fold(0, |s, b| s | 1 << b)
 }
 
+/// What each of the module's functions takes, by the label of its body: the
+/// registers and words its parameters live in. Those with a frame on the
+/// hardware stack are left out.
+pub fn taken(funcs: &HashMap<String, FuncInfo>) -> HashMap<String, u64> {
+    let place = |h: &Home| match h {
+        Home::Dp(d) => dp(*d, 4),
+        Home::X => X,
+        Home::Y => Y,
+        Home::None | Home::Frame(_) => 0,
+    };
+    let known = funcs.values().filter(|i| i.dyn_frame.is_none());
+    known.map(|i| (i.body_label.clone(), i.param_homes.iter().flatten().chain(&i.sret_home).fold(0, |s, h| s | place(h)))).collect()
+}
+
+/// What is known of the code around a function.
+#[derive(Clone, Copy)]
+pub struct Outside<'a> {
+    /// See `results`.
+    pub results: u64,
+    /// See `taken`.
+    pub taken: &'a HashMap<String, u64>,
+}
+
 /// What an instruction reads and what it certainly overwrites. `narrow`: A
 /// has 8 bits.
-fn effect(mnem: &str, mode: &Mode, narrow: bool) -> (Set, Set) {
+fn effect(mnem: &str, mode: &Mode, narrow: bool, outside: Outside) -> (Set, Set) {
     let index = matches!(mnem, "ldx" | "ldy" | "stx" | "sty" | "cpx" | "cpy");
     let width = if narrow && !index { 1 } else { 2 };
     // Reads of the address; the direct-page bytes of the operand itself.
@@ -101,7 +136,11 @@ fn effect(mnem: &str, mode: &Mode, narrow: bool) -> (Set, Set) {
         "bcc" | "bcs" => (C, 0),
         "beq" | "bne" | "bmi" | "bpl" => (NZ, 0),
         "bvc" | "bvs" => (V, 0),
-        "rtl" => (RESULT, 0),
+        "rtl" => (outside.results, 0),
+        "jsl" => match mode {
+            Mode::Label(l) => outside.taken.get(l).map_or((ALL, 0), |t| (*t, A | X | Y | C | NZ | V)),
+            _ => (ALL, 0),
+        },
         // Calls and all that is not in the list.
         _ => (ALL, 0),
     };
@@ -138,12 +177,12 @@ fn widths(lines: &[Line]) -> Vec<bool> {
 }
 
 /// What is live after each line.
-fn liveness(lines: &[Line], narrow: &[bool]) -> Vec<Set> {
+fn liveness(lines: &[Line], narrow: &[bool], outside: Outside) -> Vec<Set> {
     let labels: HashMap<String, usize> =
         lines.iter().enumerate().filter_map(|(k, l)| if let Line::Label(n) = l { Some((n.clone(), k)) } else { None }).collect();
     let nexts: Vec<Option<Vec<usize>>> = (0..lines.len()).map(|k| next(lines, &labels, k)).collect();
     let effects: Vec<(Set, Set)> =
-        lines.iter().zip(narrow).map(|(l, &n)| if let Line::Inst { mnem, mode, .. } = l { effect(mnem, mode, n) } else { (0, 0) }).collect();
+        lines.iter().zip(narrow).map(|(l, &n)| if let Line::Inst { mnem, mode, .. } = l { effect(mnem, mode, n, outside) } else { (0, 0) }).collect();
     let mut before = vec![0; lines.len()];
     let mut after = vec![0; lines.len()];
     loop {
@@ -161,7 +200,7 @@ fn liveness(lines: &[Line], narrow: &[bool]) -> Vec<Set> {
 }
 
 /// `volatile`: symbols whose every access must stay as it is.
-pub fn tidy(lines: &mut Vec<Line>, volatile: &HashSet<String>) {
+pub fn tidy(lines: &mut Vec<Line>, volatile: &HashSet<String>, outside: Outside) {
     // With a frame on the hardware stack, direct page is somewhere else.
     if lines.iter().any(|l| matches!(l, Line::Inst { mnem: "tcd", .. })) {
         return;
@@ -173,7 +212,7 @@ pub fn tidy(lines: &mut Vec<Line>, volatile: &HashSet<String>) {
     };
     for _ in 0..8 {
         let narrow = widths(lines);
-        let live = liveness(lines, &narrow);
+        let live = liveness(lines, &narrow, outside);
         let mut gone = vec![false; lines.len()];
         for k in 0..lines.len() {
             if gone[k] {

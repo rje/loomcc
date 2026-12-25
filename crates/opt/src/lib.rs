@@ -146,6 +146,7 @@ pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool, 
     }
     if level >= 2 {
         pass!(split::split_slots);
+        pass!(split::copy_by_words);
     }
     for round in 0..4 {
         // Values are reused when the loops have their final form: the passes

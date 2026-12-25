@@ -216,3 +216,110 @@ fn one(f: &mut Func, loops: &[Loop], l: &Loop, defs: &[u32], places: &Places, id
     }
     false
 }
+
+/// `for (i = 0; i < 64; i++) a[i] = b[i];` with bytes goes two at a time: a
+/// word costs one clock cycle more than a byte, and saves the change to 8
+/// bits. Only loops of nothing else, of an even number of passes, between
+/// places that are known to be apart.
+pub fn bytes_by_words(f: &mut Func) -> bool {
+    let (loops, idom, defs) = (find_loops(f), dominators(f), def_counts(f));
+    let mut did = false;
+    for l in loops.iter().filter(|l| l.body.len() == 1) {
+        let b = l.header;
+        let Term::BrCmp { cc, ty, a: Operand::Reg(r), b: Operand::Imm(with), t, .. } = &f.blocks[b].term else { continue };
+        let (r, cc, with, ty) = (*r, if t.0 as usize == b { *cc } else { cc.negate() }, *with, *ty);
+        let bytes = |i: &Inst| match i {
+            Inst::Load { dst, volatile, .. } => !volatile && f.ty(*dst) == IrTy::I8 && defs[dst.0 as usize] == 1,
+            Inst::Store { ty, volatile, .. } => !volatile && *ty == IrTy::I8,
+            _ => matches!(i, Inst::Bin { op: BinOp::Add | BinOp::Sub, dst, a: Operand::Reg(x), b: Operand::Imm(_) } if x == dst),
+        };
+        if !f.blocks[b].insts.iter().all(bytes) {
+            continue;
+        }
+        let places = Places::of(f);
+        let steps = stepped(f, &loops, l, &defs, &places, &idom);
+        let Some(count) = steps.iter().find(|s| s.reg == r && f.ty(r) == ty) else { continue };
+        let Inst::Mov { src: Operand::Imm(first), .. } = &f.blocks[count.start.0].insts[count.start.1] else { continue };
+        let Some(n) = passes(ty, *first, count.by, cc, with).filter(|n| n % 2 == 0 && *n >= 4) else { continue };
+        let end = ty.zext(first + n * count.by);
+        // Each step goes one on, and comes after the accesses.
+        let block = &f.blocks[b];
+        let mut step_of: Vec<(VReg, i64)> = vec![];
+        let (mut reads, mut writes): (Vec<&Addr>, Vec<&Addr>) = (vec![], vec![]);
+        let mut loaded: Vec<VReg> = vec![];
+        let mut kept: Vec<VReg> = vec![];
+        let mut fits = true;
+        for i in &block.insts {
+            match i {
+                Inst::Bin { op, dst, b: Operand::Imm(c), .. } => step_of.push((*dst, f.ty(*dst).sext(if *op == BinOp::Add { *c } else { -*c }))),
+                Inst::Load { dst, addr, .. } => {
+                    loaded.push(*dst);
+                    reads.push(addr);
+                }
+                Inst::Store { addr, src, .. } => {
+                    match src {
+                        Operand::Imm(_) => {}
+                        Operand::Reg(v) if loaded.contains(v) => {}
+                        Operand::Reg(v) if !block.insts.iter().any(|x| x.def() == Some(*v)) && f.ty(*v) == IrTy::I8 => kept.push(*v),
+                        _ => fits = false,
+                    }
+                    writes.push(addr);
+                }
+                _ => fits = false,
+            }
+            fits &= i.addrs().is_empty() || step_of.is_empty();
+        }
+        // What moves the place of an access has to move it by one byte.
+        let moves = |a: &Addr| {
+            let by = |r: VReg| step_of.iter().find(|s| s.0 == r).map_or(0, |s| s.1);
+            let base = if let Base::Reg(p) = &a.base { by(*p) } else { 0 };
+            base + a.index.map_or(0, |(i, s)| by(i) * s as i64)
+        };
+        let apart = |a: &Addr, b: &Addr| a == b || matches!((&a.base, &b.base), (Base::Global(x), Base::Global(y)) if x != y);
+        fits &= !writes.is_empty() && reads.iter().chain(&writes).all(|a| moves(a) == 1);
+        fits &= writes.iter().enumerate().all(|(k, w)| reads.iter().all(|r| apart(w, r)) && writes[..k].iter().all(|v| apart(w, v)));
+        fits &= loaded.iter().all(|v| places.reads[v.0 as usize].iter().all(|at| at.0 == b && at.1 != usize::MAX));
+        // Each steps once in a pass.
+        fits &= step_of.iter().enumerate().all(|(k, s)| step_of[..k].iter().all(|o| o.0 != s.0));
+        if !fits || !kept.is_empty() && n < 8 {
+            continue;
+        }
+        let Some(ph) = crate::licm::preheader(f, l) else { continue };
+        let mut new: Vec<(VReg, VReg)> = loaded.iter().map(|v| (*v, f.new_vreg(IrTy::I16))).collect();
+        kept.sort();
+        kept.dedup();
+        for v in kept {
+            // The byte in both halves.
+            let (z, s, w) = (f.new_vreg(IrTy::I16), f.new_vreg(IrTy::I16), f.new_vreg(IrTy::I16));
+            let whole = Operand::Reg(z);
+            f.blocks[ph].insts.extend([
+                Inst::Conv { kind: ConvKind::Zext, dst: z, src: Operand::Reg(v), from: IrTy::I8 },
+                Inst::Bin { op: BinOp::Shl, dst: s, a: whole.clone(), b: Operand::Imm(8) },
+                Inst::Bin { op: BinOp::Or, dst: w, a: Operand::Reg(s), b: whole },
+            ]);
+            new.push((v, w));
+        }
+        let to = |v: VReg| new.iter().find(|x| x.0 == v).unwrap().1;
+        for i in &mut f.blocks[b].insts {
+            match i {
+                Inst::Bin { b: Operand::Imm(c), .. } => *c *= 2,
+                Inst::Load { dst, .. } => *dst = to(*dst),
+                Inst::Store { src, ty, .. } => {
+                    *ty = IrTy::I16;
+                    match src {
+                        Operand::Imm(v) => *v = (*v & 0xff) * 0x101,
+                        Operand::Reg(v) => *v = to(*v),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Term::BrCmp { t, f: e, .. } = &f.blocks[b].term {
+            let out = if t.0 as usize == b { *e } else { *t };
+            f.blocks[b].term = Term::BrCmp { cc: Cond::Ne, ty, a: Operand::Reg(r), b: Operand::Imm(end), t: BlockId(b as u32), f: out };
+        }
+        did = true;
+    }
+    did
+}

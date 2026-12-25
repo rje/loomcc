@@ -64,6 +64,8 @@ pub struct ModuleInfo {
     pub clear_bss: Option<(String, String, u32)>,
     /// Functions whose 816-tcc entry looks which context calls it.
     pub nmi_entries: HashSet<String>,
+    /// What functions take in registers and direct page (tidy).
+    pub taken: HashMap<String, u64>,
 }
 
 impl ModuleInfo {
@@ -375,7 +377,7 @@ fn generate<'a>(f: &'a Func, a: &'a Alloc, mi: &'a ModuleInfo, prefix: String, a
         g.gen_function(abi_entry);
         let mut lines = g.lines.clone();
         peephole(&mut lines, volatile);
-        tidy::tidy(&mut lines, volatile);
+        tidy::tidy(&mut lines, volatile, tidy::Outside { results: tidy::results(f, abi_entry), taken: &mi.taken });
         let cost = if fast { clocks(&lines, &format!("__{prefix}b"), &weights) } else { code_bytes(&lines) as u64 };
         (g, cost)
     };
@@ -934,14 +936,16 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         }
         t
     };
+    let is_near = |g: &str| near_globals.contains(g);
+    let frames = |slot_x| alloc::Frames { slot_x, near: &is_near };
     for &v in &post {
         if dyn_cand[v] {
             // Its direct-page words are its own (relative to its frame), so
             // no call clobbers them.
             let none = |_: &Callee| Vec::new();
-            let mut a = alloc::allocate_ext(&m.funcs[v], DP_POOL, &none, &|_, _| None, false);
+            let mut a = alloc::allocate_ext(&m.funcs[v], DP_POOL, &none, &|_, _| None, frames(false));
             if dynframe::needs_slot_x(&a) {
-                a = alloc::allocate_ext(&m.funcs[v], DP_POOL, &none, &|_, _| None, true);
+                a = alloc::allocate_ext(&m.funcs[v], DP_POOL, &none, &|_, _| None, frames(true));
                 slot_x[v] = true;
             }
             if dynframe::homes_near(&a, &m.funcs[v]) {
@@ -968,7 +972,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
             let r = m.funcs[j].param_regs.get(k).copied().flatten()?;
             allocs_opt[j].as_ref().filter(|_| !is_dyn[j]).map(|a| a.homes[r.0 as usize])
         };
-        let a = alloc::allocate_ext(&m.funcs[v], DP_POOL, &clobber, &wants, false);
+        let a = alloc::allocate_ext(&m.funcs[v], DP_POOL, &clobber, &wants, frames(false));
         let mut t = a.dp_used.clone();
         for &w in abi_result_words(&m.funcs[v]) {
             if !t.contains(&w) {
@@ -1073,6 +1077,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
     let bss: Vec<&Global> = m.globals.iter().filter(|g| g.init.is_some() && g.section == Section::Bss).collect();
     let bss_bytes: u32 = bss.iter().map(|g| g.size.max(1)).sum();
     let clear_bss = bss.first().map(|g| (opts.entry.clone(), g.name.clone(), (bss_bytes + 1) & !1));
+    let taken = tidy::taken(&funcs);
     let mi = ModuleInfo {
         funcs,
         near_globals,
@@ -1084,6 +1089,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         scc_members,
         clear_bss,
         nmi_entries,
+        taken,
     };
 
     let mut out = String::new();
@@ -1113,7 +1119,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         helpers.extend(g.helpers.iter().copied());
         let mut lines = g.lines;
         peephole(&mut lines, &volatile);
-        tidy::tidy(&mut lines, &volatile);
+        tidy::tidy(&mut lines, &volatile, tidy::Outside { results: tidy::results(f, info.has_abi_entry), taken: &mi.taken });
         peephole(&mut lines, &volatile);
         let unsplit = lines.clone();
         tail_calls(&mut lines);

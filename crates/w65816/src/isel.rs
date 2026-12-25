@@ -1529,6 +1529,15 @@ impl<'a> Gen<'a> {
         if matches!(a, Operand::Imm(_)) && !matches!(b, Operand::Imm(_)) && op.commutative() && !self.fwd(&a) {
             std::mem::swap(&mut a, &mut b);
         }
+        // `x & table[i]` with x in memory: the load first, as its index needs A.
+        if let (true, Src::Mem(r), Src::Dp(_) | Src::Abs(_)) = (op.commutative(), self.src(&b, 0), self.src(&a, 0)) {
+            let addr = self.al.folded[r.0 as usize].clone().unwrap();
+            if self.acc.is_none() || self.acc != Self::val_of(&a, 0) {
+                if self.place_needs_a(&addr) {
+                    std::mem::swap(&mut a, &mut b);
+                }
+            }
+        }
         match op {
             BinOp::Add | BinOp::And | BinOp::Or | BinOp::Xor => {
                 if self.fwd(&b) {
@@ -2559,6 +2568,10 @@ impl<'a> Gen<'a> {
                             _ => expr,
                         };
                         if s == 1 && !self.al.forwarded[r.0 as usize] && under == 0 {
+                            let v = Self::val_of(&Operand::Reg(r), 0);
+                            if near && matches!(addr.base, Base::Global(_)) && self.xv != v && (self.home(r) == Home::Y || self.yv == v) {
+                                return Spot::AbsY(expr);
+                            }
                             self.ldx(&Operand::Reg(r));
                         } else {
                             self.scaled_index_in_a(r, s, under);
