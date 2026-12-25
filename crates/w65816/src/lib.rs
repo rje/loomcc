@@ -7,6 +7,7 @@ pub mod alloc;
 pub mod analysis;
 mod arith;
 pub mod asm;
+mod bounds;
 mod copies;
 pub mod dynframe;
 pub mod isel;

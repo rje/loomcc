@@ -151,7 +151,7 @@ fn effect(mnem: &str, mode: &Mode, narrow: bool, outside: Outside) -> (Set, Set)
 }
 
 /// Where control goes after a line, as line numbers; None: anywhere.
-fn next(lines: &[Line], labels: &HashMap<String, usize>, k: usize) -> Option<Vec<usize>> {
+pub fn next(lines: &[Line], labels: &HashMap<String, usize>, k: usize) -> Option<Vec<usize>> {
     let after = (k + 1 < lines.len()).then_some(k + 1);
     match &lines[k] {
         Line::Inst { mnem: "rtl" | "rts" | "rti", .. } => Some(vec![]),
@@ -327,7 +327,7 @@ pub fn tidy(lines: &mut Vec<Line>, volatile: &HashSet<String>, outside: Outside)
         Mode::Abs(Expr::Sym(n, _)) | Mode::AbsX(Expr::Sym(n, _)) => !volatile.contains(n),
         _ => false,
     };
-    for _ in 0..8 {
+    for round in 0..16 {
         let narrow = widths(lines);
         let live = liveness(lines, &narrow, outside);
         let mut gone = vec![false; lines.len()];
@@ -397,6 +397,10 @@ pub fn tidy(lines: &mut Vec<Line>, volatile: &HashSet<String>, outside: Outside)
         }
         loaded_again(lines, &narrow, &live, &mut gone);
         if !gone.contains(&true) {
+            let free = |k: usize| (live[k] & NZ == 0, live[k] & V == 0);
+            if round < 15 && crate::bounds::use_bounds(lines, &narrow, &free) {
+                continue;
+            }
             count_down(lines, &narrow, &live);
             branch_once(lines);
             return;
