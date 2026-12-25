@@ -32,25 +32,31 @@ fn sign(t: IrTy) -> u64 {
 }
 
 /// For each register the bits that may be one, over all its definitions.
-pub struct Ones(Vec<u64>);
+pub struct Ones {
+    bits: Vec<u64>,
+    /// Counters hold less than that until they are stepped.
+    counters: Vec<crate::count::Bound>,
+}
 
 impl Ones {
     pub fn of(f: &Func) -> Ones {
-        let mut o = Ones(vec![0; f.vregs.len()]);
+        let mut o = Ones { bits: vec![0; f.vregs.len()], counters: crate::count::bounds(f) };
         for r in f.param_regs.iter().flatten().chain(&f.sret_reg) {
-            o.0[r.0 as usize] = f.ty(*r).mask();
+            o.bits[r.0 as usize] = f.ty(*r).mask();
         }
         let mut most = vec![u64::MAX; f.vregs.len()];
-        for (r, n) in crate::count::bounds(f) {
-            most[r.0 as usize] &= fill(n);
+        for c in &o.counters {
+            most[c.reg.0 as usize] &= fill(c.most);
         }
         loop {
             let mut changed = false;
-            for i in f.blocks.iter().flat_map(|b| &b.insts) {
-                if let Some(d) = i.def() {
-                    let v = o.0[d.0 as usize] | o.result(f, i, f.ty(d)) & most[d.0 as usize];
-                    changed |= v != o.0[d.0 as usize];
-                    o.0[d.0 as usize] = v;
+            for (b, block) in f.blocks.iter().enumerate() {
+                for (k, i) in block.insts.iter().enumerate() {
+                    if let Some(d) = i.def() {
+                        let v = o.bits[d.0 as usize] | o.result(f, i, f.ty(d), (b, k)) & most[d.0 as usize];
+                        changed |= v != o.bits[d.0 as usize];
+                        o.bits[d.0 as usize] = v;
+                    }
                 }
             }
             if !changed {
@@ -62,23 +68,30 @@ impl Ones {
     /// The bits of an operand of type `t`; as a number, no less than its value.
     pub fn operand(&self, o: &Operand, t: IrTy) -> u64 {
         match o {
-            Operand::Reg(r) => self.0[r.0 as usize] & t.mask(),
+            Operand::Reg(r) => self.bits[r.0 as usize] & t.mask(),
             Operand::Imm(v) => t.zext(*v) as u64,
             _ => t.mask(),
         }
+    }
+
+    /// The same where instruction k of block b reads it.
+    pub fn operand_at(&self, o: &Operand, t: IrTy, (b, k): (usize, usize)) -> u64 {
+        let all = self.operand(o, t);
+        let before = |c: &&crate::count::Bound| o.reg() == Some(c.reg) && c.body.contains(&b) && !(b == c.step.0 && k > c.step.1);
+        self.counters.iter().filter(before).fold(all, |v, c| v & fill(c.inside))
     }
 
     pub fn positive(&self, o: &Operand, t: IrTy) -> bool {
         self.operand(o, t) & sign(t) == 0
     }
 
-    fn result(&self, f: &Func, i: &Inst, t: IrTy) -> u64 {
+    fn result(&self, f: &Func, i: &Inst, t: IrTy, at: (usize, usize)) -> u64 {
         let m = t.mask();
         match i {
-            Inst::Mov { src, .. } => self.operand(src, t),
+            Inst::Mov { src, .. } => self.operand_at(src, t, at),
             Inst::Cmp { .. } => 1,
             Inst::Conv { kind, src, from, .. } => {
-                let p = self.operand(src, f.op_ty(src, *from)) & from.mask();
+                let p = self.operand_at(src, f.op_ty(src, *from), at) & from.mask();
                 match kind {
                     ConvKind::Sext if p & sign(*from) != 0 => m & (p | !from.mask()),
                     ConvKind::Any => m & (p | !from.mask()),
@@ -88,7 +101,7 @@ impl Ones {
                 }
             }
             Inst::Bin { op, a, b, .. } if t != IrTy::Ptr => {
-                let (p, q) = (self.operand(a, t), self.operand(b, t));
+                let (p, q) = (self.operand_at(a, t, at), self.operand_at(b, t, at));
                 let k = b.imm().map(|v| t.zext(v) as u64);
                 let plus = p & sign(t) == 0;
                 match (op, k) {
@@ -329,7 +342,7 @@ fn rewrite(f: &Func, ones: &Ones, from: &Origin, at: (usize, usize)) -> Option<I
         Inst::Bin { op, dst, a, b: Operand::Imm(k) } if f.ty(*dst) != IrTy::Ptr => {
             let (dst, t) = (*dst, f.ty(*dst));
             let (m, bits) = (t.mask() as i64, t.bits() as i64);
-            let (k, p) = (t.zext(*k), ones.operand(a, t) as i64);
+            let (k, p) = (t.zext(*k), ones.operand_at(a, t, at) as i64);
             let bin = |op, a: &Operand, k: i64| Some(Inst::Bin { op, dst, a: a.clone(), b: Operand::Imm(t.zext(k)) });
             let same = |a: &Operand| Some(Inst::Mov { dst, src: a.clone() });
             let inner = match made(a) {

@@ -97,9 +97,18 @@ fn only_counts(f: &Func, places: &Places, l: &Loop, s: &Stepped) -> Option<(Cond
     }
 }
 
-/// The most that a counter ever holds, for those that a constant and a test
-/// right after the step keep in bounds.
-pub fn bounds(f: &Func) -> Vec<(VReg, u64)> {
+/// What is known of a counter that a constant and a test right after the step
+/// keep in bounds.
+pub struct Bound {
+    pub reg: VReg,
+    /// The most it ever holds, and what it holds in the loop until its step.
+    pub most: u64,
+    pub inside: u64,
+    pub step: (usize, usize),
+    pub body: std::collections::BTreeSet<usize>,
+}
+
+pub fn bounds(f: &Func) -> Vec<Bound> {
     let tested = |b: &Block| {
         let Term::BrCmp { a: Operand::Reg(r), b: Operand::Imm(_), .. } = &b.term else { return false };
         b.insts.iter().any(|i| matches!(i, Inst::Bin { op: BinOp::Add | BinOp::Sub, dst, a: Operand::Reg(x), b: Operand::Imm(_) } if dst == r && x == r))
@@ -121,16 +130,17 @@ pub fn bounds(f: &Func) -> Vec<(VReg, u64)> {
             let cc = if stays { *cc } else { cc.negate() };
             let (first, k, by) = (ty.zext(*first), ty.zext(*k), ty.sext(s.by));
             let half = ty.mask() as i64 >> 1;
-            let most = match cc {
-                Cond::LtU if by > 0 => k - 1 + by,
-                Cond::LtS if by > 0 && first <= half && k <= half && k - 1 + by <= half => k - 1 + by,
-                Cond::Ne if by > 0 && k > first && (k - first) % by == 0 => k,
-                Cond::Ne if by < 0 && k < first && (first - k) % by == 0 => first,
-                Cond::GtU if by < 0 && k >= -by - 1 => first,
+            let (most, inside) = match cc {
+                Cond::LtU if by > 0 && k > 0 => (k - 1 + by, k - 1),
+                Cond::LtS if by > 0 && k > 0 && first <= half && k <= half && k - 1 + by <= half => (k - 1 + by, k - 1),
+                Cond::Ne if by > 0 && k > first && (k - first) % by == 0 => (k, k - by),
+                Cond::Ne if by < 0 && k < first && (first - k) % by == 0 => (first, first),
+                Cond::GtU if by < 0 && k >= -by - 1 => (first, first),
                 _ => continue,
             };
             if (0..=ty.mask() as i64).contains(&most.max(first)) {
-                out.push((s.reg, most.max(first) as u64));
+                let (most, inside) = (most.max(first) as u64, inside.max(first) as u64);
+                out.push(Bound { reg: s.reg, most, inside, step: s.at, body: l.body.clone() });
             }
         }
     }
