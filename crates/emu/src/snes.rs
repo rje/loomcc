@@ -64,6 +64,8 @@ pub struct Snes {
     nmitimen: u8,
     nmi_flag: bool,
     nmi_pending: bool,
+    /// The stack pointer an injected NMI's handler returns to.
+    injected_nmi: Option<u16>,
     irq_flag: bool,
     htime: u16,
     vtime: u16,
@@ -114,6 +116,7 @@ impl Snes {
             nmitimen: 0,
             nmi_flag: false,
             nmi_pending: false,
+            injected_nmi: None,
             irq_flag: false,
             htime: 0x1ff,
             vtime: 0x1ff,
@@ -233,9 +236,12 @@ impl Snes {
         }
     }
 
-    /// An NMI arrives now, whatever $4200 says (to try every moment).
+    /// An NMI arrives now, whatever $4200 says (to try every moment). The
+    /// screen's own NMI is left out if it comes before the handler returns: a
+    /// console never has two so close together.
     pub fn inject_nmi(&mut self) {
         self.nmi_pending = true;
+        self.injected_nmi = Some(self.cpu.s);
     }
 
     /// Runs one instruction, or takes a pending interrupt.
@@ -259,6 +265,12 @@ impl Snes {
                 self.stats.instructions += 1;
             }
             cpu.step(self);
+        }
+        if let Some(s) = self.injected_nmi {
+            self.nmi_pending = false;
+            if cpu.s >= s {
+                self.injected_nmi = None;
+            }
         }
         self.cpu = cpu;
     }

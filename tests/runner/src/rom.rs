@@ -241,7 +241,13 @@ pub fn nmi_everywhere(dir: &Path, max_frames: u32, fill: u8) -> RomOutcome {
                     format!("status {}, main returned {}", t.peek16(status), t.peek16(result) as i16)
                 }
                 None => {
+                    // A real NMI's handler runs to its end: a console does
+                    // not interrupt it with another.
+                    let (sp, nmis) = (s.cpu.s, s.stats.nmis);
                     s.step();
+                    while s.stats.nmis != nmis && s.cpu.s < sp && s.peek16(done) != 1 {
+                        s.step();
+                    }
                     continue;
                 }
             };

@@ -20,27 +20,28 @@ The suite is `tests/` in the loomcc workspace; its runner (`tests/runner`,
 crate `loomcc-tests`) is a workspace member. From the repository root:
 
 ```sh
-CARGO_BUILD_JOBS=2 taskpolicy -b nice -n 19 cargo build      # loomcc and the runner
-./target/debug/loomcc-tests                                  # every tier, against target/debug/loomcc
-./target/debug/loomcc-tests --tier t1 -v                     # one tier, every result
-./target/debug/loomcc-tests tests/tests/t1-pp/variadic       # a directory or file
-./target/debug/loomcc-tests --refs-only --tier t1            # check the suite itself against clang/816-tcc
+tests/run-tests                              # build loomcc and the runner, run every tier
+tests/run-tests --tier t1 -v                 # one tier, every result
+tests/run-tests tests/tests/t1-pp/variadic   # a directory or file
+tests/run-tests -O0 -j 8                     # another optimisation level, 8 jobs
+tests/run-tests --refs-only --tier t1        # check the suite itself against clang/816-tcc
 ```
 
-`tests/run-tests` builds loomcc and the runner and then runs the runner with the same arguments.
+ROMs run in the emulator of this repository (`crates/emu`), inside the runner.
+A fault (a write to ROM, a wild jump, `brk`) fails the test, and RAM is full of
+$55 at power-on.
 
-The runner runs every tool under `taskpolicy -b nice -n 19` (the background
-QoS band: nice alone does not stop Loom's ROM suites starving), uses at most
-two jobs (`-j 2`), and runs at most one loom-emulator process at a time. The
-scripts under `scripts/`, `external/` and `tests/t7-random/` do the same.
+On a Mac every tool runs under `taskpolicy -b nice -n 19` (the background QoS
+band: nice alone does not stop Loom's ROM suites starving); elsewhere under
+`nice`. Two jobs run at a time unless `-j` says otherwise.
 
 ## Command line (stable)
 
 ```
 loomcc-tests [options] [test paths or directories...]
 
-  --loomcc PATH        loomcc binary (default: $LOOMCC, else the workspace's target/debug/loomcc,
-                       else target/release/loomcc)
+  --loomcc PATH        loomcc binary (default: $LOOMCC, else the workspace's target/release/loomcc,
+                       else target/debug/loomcc)
   --tier LIST          t1,t2,... or all (default all); prefixes match directory names
   --filter TEXT        only tests whose path contains TEXT
   --refs [LIST]        also run the reference tools: all that apply, or a list
@@ -50,6 +51,7 @@ loomcc-tests [options] [test paths or directories...]
   --xfail-list FILE    extra expected failures, one per line: `path [mode] # reason`
                        (mode: a loomcc mode, or ref:<tool> for a reference)
                        (a path may be a directory prefix)
+  -O0, -O1, -O2        loomcc's optimisation level (default: each test's own, else -O2)
   -j N                 parallel jobs (default 2)
   -v / -vv             print every result / also command lines and tool output on failure
   --json FILE          one JSON object per result
@@ -59,8 +61,8 @@ loomcc-tests [options] [test paths or directories...]
 ```
 
 Environment: `LOOMCC`, `PVSNESLIB_HOME` (default `~/Library/Loom/Toolchains/v0/artifacts/pvsneslib`),
-`LOOM_EMULATOR` (default `$LOOM_REPO/target/debug/loom-emulator`, with `LOOM_REPO`
-defaulting to a checkout named `loom` beside this repository), `LLVM_BIN`.
+`LLVM_BIN`. `--emulator PATH` runs the ROMs in a loom-emulator instead of the
+built-in one.
 Tests whose tools are missing report UNSUPPORTED.
 
 Exit status: 0 when no result is FAIL, XPASS or UNRESOLVED, 1 otherwise, 2 for
@@ -102,7 +104,7 @@ loomcc modes: E yes, S no, ir no, syntax no
 | `syntax` | `loomcc -I<harness/include> [options] -fsyntax-only test.c` | diagnostics match; exit status non-zero iff an error is expected |
 | `S` | `loomcc -I<harness/include> [options] -S test.c -o out.asm`, then `wla-65816` on it | exit 0 and the output assembles |
 | `ir` | `loomcc -I<harness/include> [options] --run-ir test.c [extra sources]` | exit status 0 |
-| `rom` | `loomcc -Dmain=loomcc_test_main -Dabort=loomcc_test_abort -Dexit=loomcc_test_exit -DLOOMCC_TEST_ROM=1 -I<harness/include> [options] -S test.c -o u0.asm`, assembled and linked with `harness/rom/harness.asm` and PVSnesLib's crt0/libc, run in loom-emulator | main returned 0 (or exit(0)) |
+| `rom` | `loomcc -Dmain=loomcc_test_main -Dabort=loomcc_test_abort -Dexit=loomcc_test_exit -DLOOMCC_TEST_ROM=1 -I<harness/include> [options] -S test.c -o u0.asm`, assembled and linked with `harness/rom/harness.asm` and PVSnesLib's crt0/libc, run in the built-in emulator | main returned 0 (or exit(0)) |
 
 `--run-ir` is the contract this suite proposes for loomcc's IR interpreter:
 compile the given sources, run `main` in the interpreter, and exit with main's
@@ -166,7 +168,7 @@ ignored.
 | `tcc` | 816-tcc: `-E` for preprocess (line markers stripped), `-c` for syntax/compile | preprocess, syntax, compile (default) |
 | `host` | host clang `-O1 -fsanitize=undefined -fsanitize-trap=all`, run natively | run tests marked `loomcc-int: agnostic` |
 | `host16` | LLVM clang `--target=msp430-none-elf -emit-llvm`, pointers widened in the data layout, run by `lli -force-interpreter` | run tests (16-bit int semantics on the host) |
-| `tcc-rom` | 816-tcc + 816-opt + wla-65816 + wlalink + loom-emulator, the same harness ROM loomcc's `rom` mode uses | run tests |
+| `tcc-rom` | 816-tcc + 816-opt + wla-65816 + wlalink + the emulator, the same harness ROM loomcc's `rom` mode uses | run tests |
 
 Printing: harness ROMs link `harness/rom/stdio.c` (always compiled by
 816-tcc): `printf` (`%d %i %u %x %X %o %c %s %p %%`, width, `-`/`0` flags,

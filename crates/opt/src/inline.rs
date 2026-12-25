@@ -11,6 +11,11 @@ const SMALL: usize = 16;
 const SINGLE_CALL: usize = 400;
 /// Stop growing a caller past this many instructions.
 const CALLER_LIMIT: usize = 2000;
+/// A small callee's own small callees are inlined with it, this many levels
+/// deep and while the caller has grown by less than this. Without limits
+/// every function of a long call chain gets a copy of all that is below it.
+const MAX_DEPTH: u32 = 4;
+const NESTED_GROWTH: usize = 200;
 
 fn size(f: &Func) -> usize {
     f.blocks.iter().map(|b| b.insts.len() + 1).sum()
@@ -80,9 +85,13 @@ pub fn inline_module(m: &mut Module, no_inline_into: &std::collections::HashSet<
             if no_inline_into.contains(&caller_name) {
                 continue;
             }
+            // How many inlined calls each block is inside of.
+            let mut depth = vec![0; m.funcs[fi].blocks.len()];
+            let nested_limit = size(&m.funcs[fi]) + NESTED_GROWTH;
             loop {
                 let f = &m.funcs[fi];
-                if size(f) > CALLER_LIMIT {
+                let caller_size = size(f);
+                if caller_size > CALLER_LIMIT {
                     break;
                 }
                 // Find a call to inline.
@@ -99,7 +108,8 @@ pub fn inline_module(m: &mut Module, no_inline_into: &std::collections::HashSet<
                             }
                             let single = sites.get(n).copied().unwrap_or(0) == 1 && !g.exported && !g.address_taken;
                             let sz = size(g);
-                            if sz <= SMALL || (single && sz <= SINGLE_CALL) {
+                            let nested = depth[bi] == 0 || depth[bi] < MAX_DEPTH && caller_size < nested_limit;
+                            if (sz <= SMALL && nested) || (single && sz <= SINGLE_CALL) {
                                 pick = Some((bi, k, g.clone()));
                                 break 'find;
                             }
@@ -108,6 +118,9 @@ pub fn inline_module(m: &mut Module, no_inline_into: &std::collections::HashSet<
                 }
                 let Some((bi, k, g)) = pick else { break };
                 inline_call(&mut m.funcs[fi], bi, k, &g);
+                // First the rest of the caller's block, then the callee's.
+                depth.push(depth[bi]);
+                depth.resize(m.funcs[fi].blocks.len(), depth[bi] + 1);
                 changed = true;
             }
         }

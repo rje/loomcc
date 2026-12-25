@@ -39,6 +39,8 @@ pub struct Checker {
     pub(crate) static_local_count: u32,
     pub unit_name: String,
     pub interrupt_roots: HashSet<String>,
+    /// The unit names handlers itself (`#pragma loomcc interrupt`).
+    pub(crate) interrupt_pragma: bool,
     pub(crate) kr_names: Vec<String>,
     /// Tags declared in the most recent function declarator's parameter
     /// list: a definition's body scope inherits them (6.2.1p4).
@@ -71,6 +73,7 @@ impl Checker {
             static_local_count: 0,
             unit_name: unit_name.to_string(),
             interrupt_roots: HashSet::new(),
+            interrupt_pragma: false,
             kr_names: Vec::new(),
             param_tags: HashMap::new(),
             global_index: HashMap::new(),
@@ -158,6 +161,7 @@ impl Checker {
         // `#pragma loomcc interrupt(name)`
         let t: Vec<&str> = p.split(|c: char| c.is_whitespace() || c == '(' || c == ')').filter(|s| !s.is_empty()).collect();
         if t.len() >= 3 && t[0] == "loomcc" && t[1] == "interrupt" {
+            self.interrupt_pragma = true;
             for n in &t[2..] {
                 self.interrupt_roots.insert(n.to_string());
             }

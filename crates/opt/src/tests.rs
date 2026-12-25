@@ -142,3 +142,17 @@ fn widening_is_deterministic() {
         }
     }
 }
+
+#[test]
+fn a_long_chain_of_small_functions_does_not_multiply() {
+    let mut src = String::from("extern volatile int v; int f0(int a) { return a + v; }\n");
+    for k in 1..60 {
+        src += &format!("int f{k}(int a) {{ return f{}(a * v) + {k}; }}\n", k - 1);
+    }
+    src += "int main(void) { return f59(1); }";
+    let mut m = compile(&src);
+    let size = |m: &loomcc_ir::Module| m.funcs.iter().flat_map(|f| &f.blocks).map(|b| b.insts.len()).sum::<usize>();
+    let before = size(&m);
+    crate::optimize_module(&mut m, &Default::default());
+    assert!(size(&m) < before * 6, "{} -> {}", before, size(&m));
+}

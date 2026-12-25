@@ -82,19 +82,19 @@ fn thread_jumps(f: &mut Func) -> bool {
 }
 
 fn merge_blocks(f: &mut Func) -> bool {
+    // A merge moves edges but does not change how many a block has.
     let preds = f.preds();
     let mut changed = false;
     for i in 0..f.blocks.len() {
-        if let Term::Jmp(t) = f.blocks[i].term {
+        while let Term::Jmp(t) = f.blocks[i].term {
             let t = t.0 as usize;
-            if t != i && t != 0 && preds[t].len() == 1 && !f.blocks[t].insts.is_empty() {
-                let moved = std::mem::replace(&mut f.blocks[t], Block { insts: vec![], term: Term::Unreachable });
-                f.blocks[i].insts.extend(moved.insts);
-                f.blocks[i].term = moved.term;
-                changed = true;
-                // Preds changed; stop and let the caller iterate.
-                return changed;
+            if t == i || t == 0 || preds[t].len() != 1 || f.blocks[t].insts.is_empty() {
+                break;
             }
+            let moved = std::mem::replace(&mut f.blocks[t], Block { insts: vec![], term: Term::Unreachable });
+            f.blocks[i].insts.extend(moved.insts);
+            f.blocks[i].term = moved.term;
+            changed = true;
         }
     }
     changed

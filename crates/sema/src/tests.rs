@@ -112,3 +112,21 @@ fn nmiset_marks_interrupt_root() {
     let v = u.globals.iter().find(|g| g.name == "vbl").unwrap();
     assert!(v.func.as_ref().unwrap().interrupt);
 }
+
+#[test]
+fn every_way_to_register_a_handler_is_seen() {
+    let interrupts = |body: &str| {
+        let src = format!(
+            "typedef void (*fn)(void); void nmiSet(fn f); extern void *nmi_handler; extern int k; fn saved;
+             static void a(void) {{}} static void b(void) {{}} static void c(void) {{}} void init(void) {{ {body} c(); }}"
+        );
+        let u = ok(&src);
+        let mut v: Vec<String> = u.globals.iter().filter(|g| g.func.as_ref().is_some_and(|f| f.interrupt)).map(|g| g.name.clone()).collect();
+        v.sort();
+        v.join(" ")
+    };
+    assert_eq!(interrupts("nmiSet(k ? a : b);"), "a b");
+    assert_eq!(interrupts("nmi_handler = a;"), "a");
+    assert_eq!(interrupts("nmi_handler = (void *)&b;"), "b");
+    assert_eq!(interrupts("nmiSet(0);"), "");
+}

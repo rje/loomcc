@@ -1042,6 +1042,10 @@ impl Checker {
         match op {
             None => {
                 let rhs = self.assign_convert(rhs, lt, loc, "assignment");
+                // PVSnesLib's variable behind nmiSet.
+                if matches!(&lhs.kind, ExprKind::Global(g) if self.globals[g.0 as usize].name == "nmi_handler") {
+                    self.registers_interrupt_handler(&rhs, loc);
+                }
                 mk(ExprKind::Assign(Box::new(lhs), Box::new(rhs)), lt, loc)
             }
             Some(op) => {
@@ -1267,20 +1271,30 @@ impl Checker {
         if let ExprKind::Global(g) = &fptr.kind {
             if self.globals[g.0 as usize].name == "nmiSet" {
                 if let Some(a) = out.first() {
-                    if let Some(name) = self.function_named_by(a) {
-                        self.interrupt_roots.insert(name);
-                    }
+                    self.registers_interrupt_handler(a, loc);
                 }
             }
         }
         mk(ExprKind::Call(Box::new(fptr), out), sig.ret, loc)
     }
 
-    fn function_named_by(&self, e: &hir::Expr) -> Option<String> {
+    /// The functions `e` may name run in interrupt context.
+    fn registers_interrupt_handler(&mut self, e: &hir::Expr, loc: Loc) {
         match &e.kind {
-            ExprKind::AddrOf(inner) | ExprKind::Cast(inner) => self.function_named_by(inner),
-            ExprKind::Global(g) if self.globals[g.0 as usize].is_func => Some(self.globals[g.0 as usize].name.clone()),
-            _ => None,
+            ExprKind::AddrOf(inner) | ExprKind::Cast(inner) | ExprKind::Comma(_, inner) => self.registers_interrupt_handler(inner, loc),
+            ExprKind::Cond(_, a, b) => {
+                self.registers_interrupt_handler(a, loc);
+                self.registers_interrupt_handler(b, loc);
+            }
+            ExprKind::Global(g) if self.globals[g.0 as usize].is_func => {
+                self.interrupt_roots.insert(self.globals[g.0 as usize].name.clone());
+            }
+            ExprKind::IntConst(_) => {}
+            _ if self.interrupt_pragma => {}
+            _ => self.diags.push(loomcc_pp::Diag::warning(
+                loc,
+                "cannot tell which function becomes the interrupt handler: name each one with '#pragma loomcc interrupt(function)'",
+            )),
         }
     }
 }

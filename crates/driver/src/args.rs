@@ -156,7 +156,8 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
             continue;
         }
         if let Some(v) = value("-o") {
-            a.output = Some(v?.into());
+            let v = v?;
+            a.output = (v != "-").then(|| v.into());
             continue;
         }
         if let Some(v) = value("-MF") {
@@ -258,6 +259,7 @@ mod tests {
         assert_eq!(a.pp.defines.len(), 2);
         assert_eq!(a.inputs.len(), 2);
         assert_eq!(a.output, Some("out.asm".into()));
+        assert_eq!(args("-S a.c -o -").unwrap().output, None);
     }
 
     #[test]

@@ -10,6 +10,7 @@ machine. An increase of 1% or more in one benchmark fails; an improvement
 only asks for --update. Needs `cargo build --release` and PVSNESLIB_HOME.
 """
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,12 @@ BASELINE = HERE / "baseline.json"
 
 
 def main(argv):
+    if argv[1:] not in ([], ["--update"]):
+        print(__doc__)
+        return 2
+    if not (Path(os.environ.get("PVSNESLIB_HOME", "/nowhere")) / "devkitsnes").is_dir():
+        print("PVSNESLIB_HOME does not name a PVSnesLib folder", file=sys.stderr)
+        return 2
     with tempfile.TemporaryDirectory(prefix="loomcc-bench-") as out:
         r = subprocess.run([sys.executable, str(HERE / "run_all.py"), out, "--variants", "tcc,asm,loomcc"],
                            capture_output=True, text=True)

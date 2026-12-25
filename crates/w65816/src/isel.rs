@@ -94,6 +94,9 @@ pub struct Gen<'a> {
     cur_block: usize,
     /// IR block and instruction being emitted.
     cur_bi: usize,
+    /// For save_range: computed at the first call that needs it.
+    liveness: Option<crate::analysis::Liveness>,
+    live_after: Option<(usize, Vec<crate::analysis::Bits>)>,
     /// Argument kinds of the call being emitted.
     call_kinds: Vec<ParamKind>,
     cur_k: usize,
@@ -136,6 +139,8 @@ impl<'a> Gen<'a> {
             errors: Vec::new(),
             cur_block: 0,
             cur_bi: 0,
+            liveness: None,
+            live_after: None,
             call_kinds: Vec::new(),
             cur_k: 0,
             order: Vec::new(),
@@ -2636,9 +2641,11 @@ impl<'a> Gen<'a> {
     /// restoring would undo that (the one case static frames cannot cover:
     /// see PLAN.md). Returns (offset, bytes).
     fn save_range(&mut self, dst: Option<VReg>) -> Option<(u32, u32)> {
-        let lv = crate::analysis::liveness(self.f);
-        let after = crate::analysis::live_after(self.f, &lv, self.cur_bi);
-        let live = &after[self.cur_k];
+        if self.live_after.as_ref().is_none_or(|(bi, _)| *bi != self.cur_bi) {
+            let lv = self.liveness.get_or_insert_with(|| crate::analysis::liveness(self.f));
+            self.live_after = Some((self.cur_bi, crate::analysis::live_after(self.f, lv, self.cur_bi)));
+        }
+        let live = &self.live_after.as_ref().unwrap().1[self.cur_k];
         let (mut lo, mut hi) = (u32::MAX, 0u32);
         for v in live.iter() {
             if Some(VReg(v)) == dst {

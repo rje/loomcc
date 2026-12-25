@@ -124,7 +124,8 @@ name, which costs more than the pattern is worth.
 ### Q2. PVSnesLib's `int32_t` under loomcc
 
 devkitsnes's `stddef.h` (and `stdint.h`) choose `typedef long long int
-int32_t;` when `__65816__` is defined; under loomcc `long long` is 64 bits.
+int32_t;` when `__65816__` is defined; `long long` was 64 bits in loomcc
+then. It has had 32 since F50, so either header gives the same type.
 loomcc now ships its own headers (1fc1258; `t3-sema/headers/stdint-widths.c`
 passes), but Loom's build puts devkitsnes/include on the `-I` path.
 Answered in 481d369: loomcc's headers win under Loom's include order;
@@ -545,6 +546,30 @@ was evaluated once for the copy and again for the value: `p` moved twice.
 Test: `t5-snes/unsupported/inline-asm.c`. `asm("...");` at file scope and
 `int f(void) asm("name")` were accepted and ignored. Both are errors now, as
 inside functions; 816-tcc has no inline assembly either.
+
+### F53. A handler stored in nmi_handler was not known to be one (1c79962, rom)
+
+Test: `t5-snes/nmi/handler-variable.c`. Only a function named in the
+argument of `nmiSet()` became an interrupt root. PVSnesLib documents
+`nmi_handler = f;` too, and `nmiSet(c ? f : g)` is possible: the handler then
+shared static frames with the code it interrupts. All are seen now, and a
+handler that cannot be told (`nmiSet(p)`) gives a warning that asks for
+`#pragma loomcc interrupt(f)`.
+
+### F54. Large programs took minutes to compile (1c79962)
+
+Test: `a_long_chain_of_small_functions_does_not_multiply` in `crates/opt`.
+Three causes, found with generated programs:
+
+- small functions were inlined through whole call chains into every function
+  of the chain: 300 of them gave 15 MB of assembly in 26 seconds. Nested
+  inlining now stops four levels deep or after 200 instructions;
+- the values live across a call that may re-enter its function were worked
+  out again, for the whole function, at each call;
+- merging blocks started over after each merge.
+
+600 functions with three calls each: over a minute before, 1.3 s now. No
+benchmark changed in size or speed.
 
 ### Extensions taken from 816-tcc
 
