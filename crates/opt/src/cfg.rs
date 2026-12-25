@@ -8,6 +8,7 @@ pub fn simplify(f: &mut Func) {
         let mut changed = false;
         changed |= fold_branches(f);
         changed |= thread_jumps(f);
+        changed |= thread_known(f);
         changed |= merge_blocks(f);
         changed |= remove_unreachable(f);
         if !changed {
@@ -79,6 +80,77 @@ fn thread_jumps(f: &mut Func) -> bool {
                 }
             }
         }
+    }
+    changed
+}
+
+/// `r = 3; goto check; ... check: if (r != 0)`: the block that sets `r` knows
+/// where the check goes, and jumps there. An inlined function that returns a
+/// status ends like this at each `return`.
+fn thread_known(f: &mut Func) -> bool {
+    let mut changed = false;
+    let mut readers: Option<Vec<Vec<usize>>> = None;
+    for i in 0..f.blocks.len() {
+        let Term::Jmp(t) = f.blocks[i].term else { continue };
+        let to = &f.blocks[t.0 as usize];
+        if t.0 as usize == i || to.insts.len() > 3 || !matches!(to.term, Term::BrCmp { .. } | Term::Br { .. }) {
+            continue;
+        }
+        // What the block leaves in a register.
+        let left = |r: VReg| match f.blocks[i].insts.iter().rev().find(|x| x.def() == Some(r)) {
+            Some(Inst::Mov { src: Operand::Imm(v), .. }) => Some(*v),
+            _ => None,
+        };
+        let mut made: Vec<(VReg, i64)> = vec![];
+        let value = |o: &Operand, made: &[(VReg, i64)]| match o {
+            Operand::Imm(v) => Some(*v),
+            Operand::Reg(r) => made.iter().find(|m| m.0 == *r).map(|m| m.1).or_else(|| left(*r)),
+            _ => None,
+        };
+        for x in &to.insts {
+            let v = match x {
+                Inst::Conv { kind: kind @ (ConvKind::Zext | ConvKind::Sext | ConvKind::Trunc), dst, src, from } if f.ty(*dst) != IrTy::Ptr => {
+                    value(src, &made).map(|v| f.ty(*dst).zext(if *kind == ConvKind::Sext { from.sext(v) } else { from.zext(v) }))
+                }
+                Inst::Mov { src, .. } => value(src, &made),
+                Inst::Cmp { cc, ty, a, b, .. } => match (value(a, &made), value(b, &made)) {
+                    (Some(a), Some(b)) => Some(cc.eval(*ty, a, b) as i64),
+                    _ => None,
+                },
+                Inst::Bin { op: BinOp::And, a, b, .. } => match (value(a, &made), value(b, &made)) {
+                    (Some(a), Some(b)) => Some(a & b),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let (Some(v), Some(d)) = (v, x.def()) else { break };
+            made.push((d, v));
+        }
+        if made.len() != to.insts.len() {
+            continue;
+        }
+        let next = match &to.term {
+            Term::BrCmp { cc, ty, a, b, t, f: e } => match (value(a, &made), value(b, &made)) {
+                (Some(a), Some(b)) => Some(if cc.eval(*ty, a, b) { *t } else { *e }),
+                _ => None,
+            },
+            Term::Br { cond, t, f: e } => value(cond, &made).map(|v| if v != 0 { *t } else { *e }),
+            _ => None,
+        };
+        let Some(next) = next.filter(|n| *n != t) else { continue };
+        // Nobody else may want what the block computes.
+        let readers = readers.get_or_insert_with(|| {
+            let mut at = vec![vec![]; f.vregs.len()];
+            for (b, block) in f.blocks.iter().enumerate() {
+                block.insts.iter().flat_map(|x| x.uses()).chain(block.term.uses()).for_each(|r| at[r.0 as usize].push(b));
+            }
+            at
+        });
+        if made.iter().any(|(r, _)| readers[r.0 as usize].iter().any(|b| *b != t.0 as usize)) {
+            continue;
+        }
+        f.blocks[i].term = Term::Jmp(next);
+        changed = true;
     }
     changed
 }

@@ -97,6 +97,46 @@ fn only_counts(f: &Func, places: &Places, l: &Loop, s: &Stepped) -> Option<(Cond
     }
 }
 
+/// The most that a counter ever holds, for those that a constant and a test
+/// right after the step keep in bounds.
+pub fn bounds(f: &Func) -> Vec<(VReg, u64)> {
+    let tested = |b: &Block| {
+        let Term::BrCmp { a: Operand::Reg(r), b: Operand::Imm(_), .. } = &b.term else { return false };
+        b.insts.iter().any(|i| matches!(i, Inst::Bin { op: BinOp::Add | BinOp::Sub, dst, a: Operand::Reg(x), b: Operand::Imm(_) } if dst == r && x == r))
+    };
+    if !f.blocks.iter().any(tested) {
+        return vec![];
+    }
+    let (loops, idom, defs, places) = (find_loops(f), dominators(f), def_counts(f), Places::of(f));
+    let mut out = vec![];
+    for l in &loops {
+        for s in stepped(f, &loops, l, &defs, &places, &idom) {
+            let ty = f.ty(s.reg);
+            let Inst::Mov { src: Operand::Imm(first), .. } = &f.blocks[s.start.0].insts[s.start.1] else { continue };
+            let Term::BrCmp { cc, ty: t, a: Operand::Reg(r), b: Operand::Imm(k), t: yes, f: no } = &f.blocks[s.at.0].term else { continue };
+            let (stays, leaves) = (l.body.contains(&(yes.0 as usize)), l.body.contains(&(no.0 as usize)));
+            if *r != s.reg || *t != ty || stays == leaves {
+                continue;
+            }
+            let cc = if stays { *cc } else { cc.negate() };
+            let (first, k, by) = (ty.zext(*first), ty.zext(*k), ty.sext(s.by));
+            let half = ty.mask() as i64 >> 1;
+            let most = match cc {
+                Cond::LtU if by > 0 => k - 1 + by,
+                Cond::LtS if by > 0 && first <= half && k <= half && k - 1 + by <= half => k - 1 + by,
+                Cond::Ne if by > 0 && k > first && (k - first) % by == 0 => k,
+                Cond::Ne if by < 0 && k < first && (first - k) % by == 0 => first,
+                Cond::GtU if by < 0 && k >= -by - 1 => first,
+                _ => continue,
+            };
+            if (0..=ty.mask() as i64).contains(&most.max(first)) {
+                out.push((s.reg, most.max(first) as u64));
+            }
+        }
+    }
+    out
+}
+
 /// How often the step runs before its test leaves the loop, if it does.
 fn passes(ty: IrTy, start: i64, by: i64, cc: Cond, with: i64) -> Option<i64> {
     let mut v = start;

@@ -151,10 +151,10 @@ fn offsets_in_place(f: &mut Func) {
                 (fits && (0..0x2000).contains(&(a.offset + n * s as i64))).then(|| Addr { offset: a.offset + n * s as i64, index: Some((*i, s)), ..a.clone() })
             };
             let new = match &f.blocks[b].insts[k] {
-                Inst::Load { addr, .. } | Inst::Store { addr, .. } => better(addr),
+                Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } => better(addr),
                 _ => None,
             };
-            if let (Some(new), Inst::Load { addr, .. } | Inst::Store { addr, .. }) = (new, &mut f.blocks[b].insts[k]) {
+            if let (Some(new), Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. }) = (new, &mut f.blocks[b].insts[k]) {
                 *addr = new;
             }
         }

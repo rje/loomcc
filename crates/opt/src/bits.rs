@@ -40,11 +40,15 @@ impl Ones {
         for r in f.param_regs.iter().flatten().chain(&f.sret_reg) {
             o.0[r.0 as usize] = f.ty(*r).mask();
         }
+        let mut most = vec![u64::MAX; f.vregs.len()];
+        for (r, n) in crate::count::bounds(f) {
+            most[r.0 as usize] &= fill(n);
+        }
         loop {
             let mut changed = false;
             for i in f.blocks.iter().flat_map(|b| &b.insts) {
                 if let Some(d) = i.def() {
-                    let v = o.0[d.0 as usize] | o.result(f, i, f.ty(d));
+                    let v = o.0[d.0 as usize] | o.result(f, i, f.ty(d)) & most[d.0 as usize];
                     changed |= v != o.0[d.0 as usize];
                     o.0[d.0 as usize] = v;
                 }
@@ -250,15 +254,16 @@ impl Origin {
         Origin { at, once, idom: dominators(f) }
     }
 
-    /// The instruction that made `o`, if it and what it reads have one
-    /// definition each and it comes before (b, k) on every way there: then
-    /// what it read is unchanged as well.
+    /// The instruction that made `o`, if it comes before (b, k) on every way
+    /// there and what it read is unchanged: with one definition each, or
+    /// with none in between in the same block.
     pub fn find<'a>(&self, f: &'a Func, o: &Operand, (b, k): (usize, usize)) -> Option<&'a Inst> {
         let r = o.reg()?;
         let (db, dk) = self.at[r.0 as usize].filter(|_| self.once[r.0 as usize])?;
         let before = if db == b { dk < k } else { dominates(&self.idom, db, b) };
         let i = &f.blocks[db].insts[dk];
-        (before && i.uses().iter().all(|u| self.once[u.0 as usize])).then_some(i)
+        let still = |u: &VReg| self.once[u.0 as usize] || db == b && k - dk < 100 && f.blocks[b].insts[dk..k].iter().all(|x| x.def() != Some(*u));
+        (before && i.uses().iter().all(still)).then_some(i)
     }
 }
 

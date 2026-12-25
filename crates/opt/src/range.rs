@@ -100,6 +100,9 @@ pub fn nonneg(f: &Func) -> Vec<bool> {
             }
         }
         if !changed {
+            // (Or the bits say so.)
+            let ones = crate::bits::Ones::of(f);
+            (0..n).filter(|&r| f.vregs[r] == IrTy::I16).for_each(|r| nn[r] |= ones.positive(&Operand::Reg(VReg(r as u32)), IrTy::I16));
             return nn;
         }
     }
