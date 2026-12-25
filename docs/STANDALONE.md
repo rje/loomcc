@@ -105,6 +105,8 @@ each line there is HDMA.
 - `<stdio.h>`: `printf vprintf fprintf puts putchar sprintf snprintf vsprintf vsnprintf`, with all of
   C's formats but those for floating point. They write a character at a time with
   `putchar`; a program may define its own.
+- `<math.h>`, in single precision, and `<float.h>`; see
+  [Floating point](PVSNESLIB.md#what-differs-from-816-tcc) for what it costs
 - `<stdint.h> <stddef.h> <stdbool.h> <limits.h> <stdarg.h> <assert.h>`
 
 A program may define any of these functions itself; then its own is used.

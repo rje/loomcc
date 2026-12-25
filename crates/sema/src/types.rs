@@ -372,8 +372,8 @@ impl Types {
                 IntKind::Long | IntKind::ULong => self.layout.long_size,
                 IntKind::LongLong | IntKind::ULongLong => self.layout.llong_size,
             },
-            TyKind::Float(FloatKind::Float) => 4,
-            TyKind::Float(_) => 8,
+            // As with 816-tcc, each of them is a `float`.
+            TyKind::Float(_) => 4,
             TyKind::Ptr(_) => self.layout.ptr_size,
             TyKind::Array(e, n) => self.size(*e).saturating_mul(n.unwrap_or(0)),
             TyKind::Func(_) => 1,

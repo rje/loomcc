@@ -9,7 +9,9 @@ pub mod testbed;
 pub(crate) const BUILTIN_DIR: &str = "<loomcc>";
 const BUILTIN_HEADERS: &[(&str, &str)] = &[
     ("assert.h", include_str!("../include/assert.h")),
+    ("float.h", include_str!("../include/float.h")),
     ("limits.h", include_str!("../include/limits.h")),
+    ("math.h", include_str!("../include/math.h")),
     ("snesio.h", include_str!("../include/snesio.h")),
     ("stdarg.h", include_str!("../include/stdarg.h")),
     ("stdbool.h", include_str!("../include/stdbool.h")),
@@ -117,6 +119,31 @@ pub fn layout(opts: &Options) -> Layout {
     // Nothing there was made with 816-tcc.
     let own = opts.defines.iter().any(|d| matches!(d, loomcc_pp::Define::Set(n, _) if n == "__LOOMCC_STANDALONE__"));
     Layout { packed: own, ..layout }
+}
+
+/// What the compiler has done by functions, floating point, is C too, and
+/// becomes part of the programs that need it.
+const RUNTIME: [(&str, &str); 2] = [("float.c", include_str!("../runtime/float.c")), ("math.c", include_str!("../runtime/math.c"))];
+/// The functions of math.c. (The program may have one of its own.)
+const MATH: &str = "acos asin atan atan2 ceil cos exp fabs floor fmax fmin fmod frexp hypot ldexp log log10 log2 modf pow round sin sqrt tan trunc";
+
+/// The runtime for a program that calls functions which it does not define.
+fn runtime(called: &[String], units: &[loomcc_sema::hir::Unit]) -> Vec<loomcc_sema::hir::Unit> {
+    // Not some other function of that name, in assembly.
+    let real = |name: &str| {
+        let math = MATH.split(' ').any(|n| n == name);
+        let mut all = units.iter().flat_map(|u| u.globals.iter().filter(|g| g.is_func && g.name == name).map(move |g| (u, g)));
+        math && all.any(|(u, g)| u.types.sig(g.ty).is_some_and(|s| u.types.is_float(s.ret) || s.params.iter().any(|p| u.types.is_float(*p))))
+    };
+    let math = called.iter().any(|n| real(n));
+    if !math && !called.iter().any(|n| n.starts_with("lcc_f") || n == "lcc_itof" || n == "lcc_utof") {
+        return vec![];
+    }
+    let mut opts = Options::default();
+    let path = |name: &str| Path::new(BUILTIN_DIR).join(name);
+    opts.virtual_files.extend(RUNTIME.map(|(n, text)| (path(n), text)));
+    let files = RUNTIME.iter().filter(|(n, _)| math || *n != "math.c");
+    files.filter_map(|(n, _)| check(&path(n), &opts).ok()).map(|c| loomcc_sema::hir::Unit { runtime: true, ..c.unit }).collect()
 }
 
 pub fn check(path: &Path, opts: &Options) -> Result<Checked, String> {
@@ -227,7 +254,18 @@ pub fn compile_ir(r: &Request) -> Compiled {
     if out.failed {
         return out;
     }
-    let (mut m, diags) = loomcc_ir::lower::lower_units_prefixed(&units, r.prefix);
+    let (mut m, mut diags) = loomcc_ir::lower::lower_units_prefixed(&units, r.prefix);
+    let called: Vec<String> = m.extern_funcs.iter().map(|e| e.0.clone()).collect();
+    let runtime = runtime(&called, &units);
+    if !runtime.is_empty() {
+        let n = units.len();
+        units.extend(runtime);
+        for g in units[n..].iter_mut().flat_map(|u| &mut u.globals).filter(|g| functions.contains(&g.name)) {
+            (g.func, g.defined) = (None, false);
+        }
+        (m, diags) = loomcc_ir::lower::lower_units_prefixed(&units, r.prefix);
+        diags.retain(|d| d.0 < n);
+    }
     m.near_externs = LIBRARY_VARIABLES.split_whitespace().filter(|n| !r.in_assembly.contains(*n)).map(String::from).collect();
     for (ui, d) in &diags {
         out.report(&sources[*ui], std::slice::from_ref(d), r.quiet);

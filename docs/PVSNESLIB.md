@@ -88,8 +88,15 @@ the type decides (`u8 k; k < 256`), a shift by more bits than there are, `if (x 
 an index outside its array, a value read before there is one, a function that may end
 without its result.
 
-**Not supported**, with an error: variable-length arrays, and `float` and `double` but in
-constants: `(int)(1.5 * 256)` is the number 384.
+**Floating point**: `float` and `double` are both IEEE single precision (816-tcc has them in 4 bytes
+too, in another format, so assembly made for its floats does not fit), and loomcc's `<math.h>` has
+`sqrtf`, `sinf`, `powf` and the rest. The CPU can do none of this: an addition or a multiplication
+takes about 1,000 cycles, a division 2,600, a sine 18,000, of the 50,000 in a frame; and the
+functions add 1 to 5 KB to a program, but only to one that uses them. Use them to fill
+tables when a level starts, and fixed-point numbers in what runs each frame. With constants
+it costs nothing: `(int)(1.5 * 256)` is the number 384.
+
+**Not supported**, with an error: variable-length arrays.
 
 Structures are laid out as 816-tcc does it, with `#pragma pack` too. `__attribute__((packed))` does
 nothing, also as there, but loomcc warns if it would have made a difference.

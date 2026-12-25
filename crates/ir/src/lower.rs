@@ -4,7 +4,7 @@ use crate::ir::*;
 use loomcc_pp::{Diag, Loc};
 use loomcc_sema::hir::{self, ExprKind, GlobalId, Linkage, LocalId, StmtKind};
 use loomcc_sema::types::{Ty, TyKind, Types};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Lowers checked units into one module (whole program). Statics are made
 /// unique per unit; external names are shared.
@@ -19,7 +19,15 @@ pub fn lower_units_prefixed(units: &[hir::Unit], prefix: &str) -> (Module, Vec<(
     let mut diags = Vec::new();
     let clean: String = prefix.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
     m.private = format!("lcs{clean}");
+    // (A function that the program defines itself is not taken from the runtime.)
+    let mut kept: HashSet<String> = HashSet::new();
+    for g in units.iter().filter(|u| u.runtime).flat_map(|u| &u.globals) {
+        if g.func.is_some() && g.linkage == Linkage::External {
+            kept.insert(g.name.clone());
+        }
+    }
     PREFIX.with(|p| *p.borrow_mut() = clean);
+    KEPT.with(|k| *k.borrow_mut() = kept);
     for (ui, u) in units.iter().enumerate() {
         let mut ds = Vec::new();
         lower_unit(u, ui, &mut m, &mut ds);
@@ -51,7 +59,7 @@ pub fn lower_units_prefixed(units: &[hir::Unit], prefix: &str) -> (Module, Vec<(
         }
     }
     m.globals = globals;
-    let defined: std::collections::HashSet<String> = m.funcs.iter().map(|f| f.name.clone()).collect();
+    let defined: HashSet<String> = m.funcs.iter().map(|f| f.name.clone()).collect();
     let mut ext: Vec<(String, Vec<ParamKind>, Option<IrTy>, bool)> = Vec::new();
     for e in std::mem::take(&mut m.extern_funcs) {
         if !defined.contains(&e.0) && !ext.iter().any(|x| x.0 == e.0) {
@@ -60,7 +68,7 @@ pub fn lower_units_prefixed(units: &[hir::Unit], prefix: &str) -> (Module, Vec<(
     }
     m.extern_funcs = ext;
     // What assembly names is not private any more.
-    let named: std::collections::HashSet<String> = m.asm_names().map(String::from).collect();
+    let named: HashSet<String> = m.asm_names().map(String::from).collect();
     m.globals.iter_mut().filter(|g| named.contains(&g.name)).for_each(|g| g.exported = true);
     m.funcs.iter_mut().filter(|f| named.contains(&f.name)).for_each(|f| f.exported = true);
     // A unit may take the address of a function another unit defines, or make
@@ -83,13 +91,22 @@ pub fn lower_units_prefixed(units: &[hir::Unit], prefix: &str) -> (Module, Vec<(
 
 thread_local! {
     static PREFIX: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    /// The functions of the runtime.
+    static KEPT: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+}
+
+/// A function of the runtime has a name of its own in each object: objects
+/// may each have one, and PVSnesLib too.
+fn runtime_name(name: &str) -> Option<String> {
+    let kept = KEPT.with(|k| k.borrow().contains(name));
+    kept.then(|| format!("lcs{}m_{}", PREFIX.with(|p| p.borrow().clone()), name.trim_start_matches("lcc_")))
 }
 
 /// The assembler symbol for a global.
 pub fn symbol_name(unit: &hir::Unit, unit_index: usize, g: GlobalId) -> String {
     let gl = unit.global(g);
     if gl.linkage == Linkage::External {
-        gl.name.clone()
+        runtime_name(&gl.name).unwrap_or_else(|| gl.name.clone())
     } else {
         let clean: String = gl.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
         let pre = PREFIX.with(|p| p.borrow().clone());
@@ -107,6 +124,8 @@ pub fn ir_ty(types: &Types, t: Ty) -> Option<IrTy> {
             _ => None,
         },
         TyKind::Ptr(_) => Some(IrTy::Ptr),
+        // (Its bits. Functions of the runtime work with them.)
+        TyKind::Float(_) => Some(IrTy::I32),
         _ => None,
     }
 }
@@ -234,7 +253,7 @@ impl<'a> Lowerer<'a> {
         let sig = u.types.sig(g.ty).unwrap().clone();
         let f = Func {
             name: symbol_name(u, ui, gid),
-            exported: g.linkage == Linkage::External,
+            exported: g.linkage == Linkage::External && runtime_name(&g.name).is_none(),
             params: Vec::new(),
             param_regs: Vec::new(),
             param_slots: Vec::new(),
@@ -283,22 +302,69 @@ impl<'a> Lowerer<'a> {
         self.diags.push(Diag::error(loc, msg));
     }
 
-    /// Once for each line.
-    fn no_floats(&mut self, loc: Loc) {
-        let m = "floating point is only for constants, such as (int)(1.5 * 256): the program itself works with fixed-point numbers";
-        if !self.diags.iter().any(|d| d.msg == m && (d.loc.file, d.loc.line) == (loc.file, loc.line)) {
-            self.error(loc, m);
+    /// Has the runtime work with floating-point numbers.
+    fn runtime(&mut self, name: &str, args: Vec<Operand>, ret: IrTy) -> Operand {
+        let name = runtime_name(name).unwrap_or_else(|| name.to_string());
+        let kinds = vec![ParamKind::Scalar(IrTy::I32); args.len()];
+        if !self.externs.iter().any(|e| e.0 == name) {
+            self.externs.push((name.clone(), kinds.clone(), Some(ret), false));
         }
+        let d = self.vreg(ret);
+        let arg_tys = vec![IrTy::I32; args.len()];
+        self.emit(Inst::Call { dst: Some(d), callee: Callee::Direct(name), args, arg_tys, arg_kinds: kinds, sret: None, place: self.place });
+        Operand::Reg(d)
+    }
+
+    fn float_binary(&mut self, op: hir::BinOp, a: Operand, b: Operand, loc: Loc) -> Operand {
+        let bits = |f: f32| Operand::Imm(f.to_bits() as i64);
+        let name = match op {
+            hir::BinOp::Add => "lcc_fadd",
+            hir::BinOp::Sub => "lcc_fsub",
+            hir::BinOp::Mul => "lcc_fmul",
+            hir::BinOp::Div => {
+                // By a power of two: a multiplication says the same, and sooner.
+                if let Operand::Imm(v) = b {
+                    let by = f32::from_bits(v as u32);
+                    if by.is_normal() && by.to_bits() & 0x7f_ffff == 0 && by.recip().is_normal() {
+                        return self.runtime("lcc_fmul", vec![a, bits(by.recip())], IrTy::I32);
+                    }
+                }
+                "lcc_fdiv"
+            }
+            _ => {
+                self.error(loc, "no such operation on floating-point numbers");
+                return Operand::Imm(0);
+            }
+        };
+        self.runtime(name, vec![a, b], IrTy::I32)
+    }
+
+    /// How to ask for `a op b`: a comparison of the result with a number.
+    fn float_cmp(&mut self, op: hir::CmpOp, a: Operand, b: Operand) -> (Cond, Operand, Operand) {
+        let r = self.runtime("lcc_fcmp", vec![a, b], IrTy::I16);
+        // (2: one of them is not a number, and only `!=` holds.)
+        let (cc, k) = match op {
+            hir::CmpOp::Eq => (Cond::Eq, 0),
+            hir::CmpOp::Ne => (Cond::Ne, 0),
+            hir::CmpOp::Lt => (Cond::LtS, 0),
+            hir::CmpOp::Le => (Cond::LeS, 0),
+            hir::CmpOp::Gt => (Cond::Eq, 1),
+            hir::CmpOp::Ge => (Cond::LtU, 2),
+        };
+        (cc, r, Operand::Imm(k))
+    }
+
+    /// 0 for 0.0 and -0.0 alone.
+    fn float_size(&mut self, v: Operand) -> Operand {
+        let d = self.vreg(IrTy::I32);
+        self.emit(Inst::Bin { op: BinOp::And, dst: d, a: v, b: Operand::Imm(0x7fff_ffff) });
+        Operand::Reg(d)
     }
 
     fn ity(&mut self, t: Ty, loc: Loc) -> IrTy {
         match ir_ty(self.types(), t) {
             Some(i) => i,
             None => {
-                if self.types().is_float(t) {
-                    self.no_floats(loc);
-                    return IrTy::I16;
-                }
                 let d = self.types().display(t);
                 self.error(loc, format!("type '{}' is not supported by the 65816 backend", d));
                 IrTy::I16
@@ -831,9 +897,11 @@ impl<'a> Lowerer<'a> {
                 let it = self.ity(ty, loc);
                 Operand::Imm(it.zext(*v))
             }
-            ExprKind::FloatConst(_) => {
-                self.no_floats(loc);
-                Operand::Imm(0)
+            ExprKind::FloatConst(v) => Operand::Imm((*v as f32).to_bits() as i64),
+            ExprKind::Binary(op, a, b) if self.types().is_float(ty) => {
+                let x = self.value(a);
+                let y = self.value(b);
+                self.float_binary(*op, x, y, loc)
             }
             ExprKind::Binary(op, a, b) => {
                 let it = self.ity(ty, loc);
@@ -890,10 +958,19 @@ impl<'a> Lowerer<'a> {
                         // !x == (x == 0)
                         let at = a.ty;
                         let it = self.ity(at, loc);
-                        let x = self.value(a);
+                        let mut x = self.value(a);
+                        if self.types().is_float(at) {
+                            x = self.float_size(x);
+                        }
                         let d = self.vreg(IrTy::I16);
                         self.emit(Inst::Cmp { cc: Cond::Eq, ty: it, dst: d, a: x, b: Operand::Imm(0) });
                         self.fit(Operand::Reg(d), IrTy::I16, ty, loc)
+                    }
+                    hir::UnOp::Neg if self.types().is_float(ty) => {
+                        let x = self.value(a);
+                        let d = self.vreg(IrTy::I32);
+                        self.emit(Inst::Bin { op: BinOp::Xor, dst: d, a: x, b: Operand::Imm(0x8000_0000) });
+                        Operand::Reg(d)
                     }
                     _ => {
                         let it = self.ity(ty, loc);
@@ -911,6 +988,12 @@ impl<'a> Lowerer<'a> {
                 let cc = cmp_cond(*op, signed);
                 let x = self.value(a);
                 let y = self.value(b);
+                let (cc, it, x, y) = if self.types().is_float(at) {
+                    let (cc, x, y) = self.float_cmp(*op, x, y);
+                    (cc, IrTy::I16, x, y)
+                } else {
+                    (cc, it, x, y)
+                };
                 let d = self.vreg(IrTy::I16);
                 self.emit(Inst::Cmp { cc, ty: it, dst: d, a: x, b: y });
                 self.fit(Operand::Reg(d), IrTy::I16, ty, loc)
@@ -996,6 +1079,13 @@ impl<'a> Lowerer<'a> {
                 let lit = self.ity(lt, loc);
                 let oit = self.ity(*op_ty, loc);
                 let cur = self.load(&lv);
+                if self.types().is_float(*op_ty) {
+                    let cur = self.cast_value(cur, lt, *op_ty, loc);
+                    let y = self.value(rhs);
+                    let v = self.float_binary(*op, cur, y, loc);
+                    let back = self.cast_value(v, *op_ty, lt, loc);
+                    return self.store(&lv, back);
+                }
                 let cur = self.conv(cur, lit, oit, self.is_signed(lt));
                 let signed = self.is_signed(*op_ty);
                 let bop = match op {
@@ -1118,8 +1208,13 @@ impl<'a> Lowerer<'a> {
             return Operand::Imm(0);
         }
         let v = self.value(inner);
+        self.cast_value(v, from, to, loc)
+    }
+
+    fn cast_value(&mut self, v: Operand, from: Ty, to: Ty, loc: Loc) -> Operand {
         let fi = self.ity(from, loc);
         let ti = self.ity(to, loc);
+        let v = if self.types().is_float(from) && matches!(self.types().kind(to), TyKind::Bool) { self.float_size(v) } else { v };
         if matches!(self.types().kind(to), TyKind::Bool) {
             if let Operand::Imm(x) = v {
                 return Operand::Imm((fi.zext(x) != 0) as i64);
@@ -1127,6 +1222,20 @@ impl<'a> Lowerer<'a> {
             let d = self.vreg(IrTy::I16);
             self.emit(Inst::Cmp { cc: Cond::Ne, ty: fi, dst: d, a: v, b: Operand::Imm(0) });
             return self.conv(Operand::Reg(d), IrTy::I16, IrTy::I8, false);
+        }
+        match (self.types().is_float(from), self.types().is_float(to)) {
+            (true, true) => return v,
+            (true, false) => {
+                let name = if ti == IrTy::I32 && !self.is_signed(to) { "lcc_ftou" } else { "lcc_ftoi" };
+                let n = self.runtime(name, vec![v], IrTy::I32);
+                return self.conv(n, IrTy::I32, ti, false);
+            }
+            (false, true) => {
+                let signed = self.is_signed(from);
+                let n = self.conv(v, fi, IrTy::I32, signed);
+                return self.runtime(if signed { "lcc_itof" } else { "lcc_utof" }, vec![n], IrTy::I32);
+            }
+            _ => {}
         }
         match (fi, ti) {
             (IrTy::Ptr, IrTy::Ptr) => v,
@@ -1217,6 +1326,9 @@ impl<'a> Lowerer<'a> {
                 Operand::Imm(v) => Addr { base: Base::Abs(*v as u32), offset: delta, index: None, place: Place::default() },
             };
             self.addr_value(addr)
+        } else if self.types().is_float(t) {
+            let one = Operand::Imm((if inc { 1f32 } else { -1f32 }).to_bits() as i64);
+            self.runtime("lcc_fadd", vec![cur, one], IrTy::I32)
         } else {
             let d = self.vreg(it);
             self.emit(Inst::Bin { op: if inc { BinOp::Add } else { BinOp::Sub }, dst: d, a: cur, b: Operand::Imm(1) });
@@ -1655,6 +1767,12 @@ impl<'a> Lowerer<'a> {
                 let cc = cmp_cond(*op, self.is_signed(at));
                 let x = self.value(a);
                 let y = self.value(b);
+                let (cc, it, x, y) = if self.types().is_float(at) {
+                    let (cc, x, y) = self.float_cmp(*op, x, y);
+                    (cc, IrTy::I16, x, y)
+                } else {
+                    (cc, it, x, y)
+                };
                 self.terminate(Term::BrCmp { cc, ty: it, a: x, b: y, t, f });
             }
             ExprKind::Cast(inner)
@@ -1669,7 +1787,10 @@ impl<'a> Lowerer<'a> {
             }
             _ => {
                 let it = self.ity(e.ty, e.loc);
-                let v = self.value(e);
+                let mut v = self.value(e);
+                if self.types().is_float(e.ty) {
+                    v = self.float_size(v);
+                }
                 self.terminate(Term::BrCmp { cc: Cond::Ne, ty: it, a: v, b: Operand::Imm(0), t, f });
             }
         }

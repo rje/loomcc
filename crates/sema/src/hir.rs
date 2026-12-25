@@ -256,6 +256,8 @@ pub struct Unit {
     /// The names of its source files, by the number in a `Loc`; empty if
     /// the code need not know where it comes from.
     pub files: Vec<String>,
+    /// Part of the compiler: what it defines keeps clear of the program's names.
+    pub runtime: bool,
 }
 
 impl Unit {

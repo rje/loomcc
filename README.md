@@ -71,7 +71,8 @@ first target; a toolchain of its own is the longer-term aim.
 - Deliberate differences from 816-tcc: `long` is 32 bits (816-tcc's is 16);
   internal calls use their own convention (only entry points follow
   816-tcc's). Struct layout matches 816-tcc, and `long long` has its 32 bits.
-- Not supported: floating point, 64-bit integers, variable-length arrays,
+- `float` and `double` are IEEE single precision, done in software.
+- Not supported: 64-bit integers, variable-length arrays,
   and most GNU extensions. Each gives an error.
 - `asm("...")` puts assembly between the C, and `#embed` a file's bytes into an
   array, or the tiles, map and palette made from a PNG picture; 816-tcc has neither.

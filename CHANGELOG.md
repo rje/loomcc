@@ -77,8 +77,9 @@ First release for PVSnesLib projects.
 - With `-g`, the symbol file of a ROM that loomcc makes has the line of C of each instruction, in
   wlalink's format for debuggers.
 - C23's `enum name : type`, `constexpr`, `auto x = value`, `bool`, `true`, `false`, `nullptr` and declarations
-  after labels; floating-point numbers in constant expressions anywhere, `if (v > (int)(2.5 * 256))`;
-  `aligned(n)` for variables.
+  after labels; `aligned(n)` for variables.
+- Floating point: `float` and `double` in IEEE single precision, with `<math.h>` and `<float.h>`. Only
+  programs that use it at run time have the code for it.
 - `#pragma pack` works as with 816-tcc: it was ignored without a word (F62).
 - `--report=FILE` lists the size of each function, table and variable; `--listing=FILE` writes
   the assembly of a ROM.

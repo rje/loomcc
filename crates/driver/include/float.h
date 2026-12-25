@@ -1,0 +1,44 @@
+/* loomcc's <float.h>: `float`, `double` and `long double` are all IEEE single
+ * precision. */
+#ifndef LOOMCC_FLOAT_H
+#define LOOMCC_FLOAT_H
+
+#define FLT_RADIX 2
+#define FLT_ROUNDS 1
+#define FLT_EVAL_METHOD (-1)
+#define DECIMAL_DIG 9
+
+#define FLT_MANT_DIG 24
+#define FLT_DIG 6
+#define FLT_DECIMAL_DIG 9
+#define FLT_MIN_EXP (-125)
+#define FLT_MIN_10_EXP (-37)
+#define FLT_MAX_EXP 128
+#define FLT_MAX_10_EXP 38
+#define FLT_MAX 3.40282347e+38F
+#define FLT_MIN 1.17549435e-38F
+#define FLT_EPSILON 1.19209290e-07F
+
+#define DBL_MANT_DIG FLT_MANT_DIG
+#define DBL_DIG FLT_DIG
+#define DBL_DECIMAL_DIG FLT_DECIMAL_DIG
+#define DBL_MIN_EXP FLT_MIN_EXP
+#define DBL_MIN_10_EXP FLT_MIN_10_EXP
+#define DBL_MAX_EXP FLT_MAX_EXP
+#define DBL_MAX_10_EXP FLT_MAX_10_EXP
+#define DBL_MAX 3.40282347e+38
+#define DBL_MIN 1.17549435e-38
+#define DBL_EPSILON 1.19209290e-07
+
+#define LDBL_MANT_DIG FLT_MANT_DIG
+#define LDBL_DIG FLT_DIG
+#define LDBL_DECIMAL_DIG FLT_DECIMAL_DIG
+#define LDBL_MIN_EXP FLT_MIN_EXP
+#define LDBL_MIN_10_EXP FLT_MIN_10_EXP
+#define LDBL_MAX_EXP FLT_MAX_EXP
+#define LDBL_MAX_10_EXP FLT_MAX_10_EXP
+#define LDBL_MAX 3.40282347e+38L
+#define LDBL_MIN 1.17549435e-38L
+#define LDBL_EPSILON 1.19209290e-07L
+
+#endif

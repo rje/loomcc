@@ -648,11 +648,16 @@ that addresses bank $80. The same went for `memory - 0x9000 + n`, a constant of
 +$7000 in 16 bits. Only offsets of less than $2000 are left to the CPU
 now; with others the address is worked out in 16 bits first.
 
-### F63. `(int)(2.5 * 256)` was an error outside static tables (all)
+### F63. `float` was an error (all)
 
-Test: `t4-exec/c23/declarations.c`. Constant floating-point numbers were only
-worked out in initialisers of static variables; in an expression they reached
-the back end, which has none. 816-tcc takes them.
+Tests: `t4-exec/float/`. Floating-point numbers were only worked out in
+initialisers of static variables. 816-tcc has them at run time too, with
+routines in PVSnesLib's `libm.asm`; a project that used one `float` did not
+compile with loomcc. Now `crates/driver/runtime/float.c` has the arithmetic, in
+IEEE single precision, and `math.c` the functions. Both were compared with a
+PC's own: the arithmetic in 60 million random cases of each kind, bit for bit
+(but numbers below 2^-126, which are 0 here); the functions are within 4 units in
+the last place, `pow` within 70.
 
 ### F62. `#pragma pack` was ignored (all)
 

@@ -175,7 +175,8 @@ point, varargs, `goto`, inline asm, `#` stringizing, `_Static_assert`.
 The spike implements C17 in the front end broadly (so conformance tests
 parse and check) and narrows the backend to what Loom needs first:
 8/16-bit integers, pointers, structs/arrays, calls, switch; then 32-bit
-integers; floating point and 64-bit are out of scope (diagnosed).
+integers; 64-bit is out of scope (diagnosed). (Floating point was too; it came later, in
+software.)
 
 ## 4. Deliberate differences from 816-tcc
 
