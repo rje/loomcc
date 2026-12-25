@@ -330,6 +330,8 @@ pub enum ConvKind {
     Part(u8),
     /// A byte in a word whose upper half may be anything.
     Any,
+    /// The two bytes of a word the other way round.
+    Swap,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -354,6 +356,13 @@ pub enum Inst {
         op: UnOp,
         dst: VReg,
         a: Operand,
+    },
+    /// dst (i32) = the whole product of two i16.
+    MulWide {
+        signed: bool,
+        dst: VReg,
+        a: Operand,
+        b: Operand,
     },
     /// dst (i16) = a cc b ? 1 : 0; operands compared at width `ty`.
     Cmp {
@@ -416,6 +425,7 @@ impl Inst {
             | Inst::Bin { dst, .. }
             | Inst::Un { dst, .. }
             | Inst::Cmp { dst, .. }
+            | Inst::MulWide { dst, .. }
             | Inst::Conv { dst, .. }
             | Inst::Load { dst, .. }
             | Inst::Lea { dst, .. } => Some(*dst),
@@ -462,7 +472,7 @@ impl Inst {
     pub fn operands(&self) -> Vec<&Operand> {
         match self {
             Inst::Mov { src, .. } | Inst::Conv { src, .. } | Inst::Store { src, .. } => vec![src],
-            Inst::Bin { a, b, .. } | Inst::Cmp { a, b, .. } => vec![a, b],
+            Inst::Bin { a, b, .. } | Inst::MulWide { a, b, .. } | Inst::Cmp { a, b, .. } => vec![a, b],
             Inst::Un { a, .. } => vec![a],
             Inst::Call { callee, args, .. } => match callee {
                 Callee::Indirect(o) => args.iter().chain([o]).collect(),
@@ -481,7 +491,7 @@ impl Inst {
         };
         match self {
             Inst::Mov { src, .. } => op(src, &mut v),
-            Inst::Bin { a, b, .. } | Inst::Cmp { a, b, .. } => {
+            Inst::Bin { a, b, .. } | Inst::MulWide { a, b, .. } | Inst::Cmp { a, b, .. } => {
                 op(a, &mut v);
                 op(b, &mut v);
             }
@@ -552,7 +562,7 @@ impl Inst {
         }
         match self {
             Inst::Mov { src, .. } => op(src, f),
-            Inst::Bin { a, b, .. } | Inst::Cmp { a, b, .. } => {
+            Inst::Bin { a, b, .. } | Inst::MulWide { a, b, .. } | Inst::Cmp { a, b, .. } => {
                 op(a, f);
                 op(b, f);
             }
@@ -822,6 +832,9 @@ pub struct Module {
     /// Functions referenced but not defined in the module, with their
     /// parameter kinds and result (called through the 816-tcc ABI).
     pub extern_funcs: Vec<(String, Vec<ParamKind>, Option<IrTy>, bool)>,
+    /// Variables defined elsewhere that are known to be in the bank of the
+    /// program's own ($7E, or its mirror at the start of bank 0).
+    pub near_externs: std::collections::BTreeSet<String>,
 }
 
 impl Module {
@@ -831,6 +844,11 @@ impl Module {
 
     pub fn global(&self, name: &str) -> Option<&Global> {
         self.globals.iter().find(|g| g.name == name)
+    }
+
+    /// The variables that the data bank register reaches.
+    pub fn near_globals(&self) -> impl Iterator<Item = &Global> {
+        self.globals.iter().filter(|g| g.section == Section::Bss && (g.init.is_some() || self.near_externs.contains(&g.name)))
     }
 }
 
@@ -874,6 +892,7 @@ pub fn print_inst(func: &Func, i: &Inst) -> String {
         Inst::Mov { dst, src } => format!("%{} = {} {}", dst.0, t(dst), src),
         Inst::Bin { op, dst, a, b } => format!("%{} = {} {} {}, {}", dst.0, op.name(), t(dst), a, b),
         Inst::Un { op, dst, a } => format!("%{} = {} {} {}", dst.0, if *op == UnOp::Neg { "neg" } else { "not" }, t(dst), a),
+        Inst::MulWide { signed, dst, a, b } => format!("%{} = mulwide.{} {}, {}", dst.0, if *signed { "s" } else { "u" }, a, b),
         Inst::Cmp { cc, ty, dst, a, b } => format!("%{} = cmp {} {} {}, {}", dst.0, cc.name(), ty, a, b),
         Inst::Conv { kind, dst, src, from } => format!(
             "%{} = {} {} {} to {}",
@@ -884,6 +903,7 @@ pub fn print_inst(func: &Func, i: &Inst) -> String {
                 ConvKind::Trunc => "trunc",
                 ConvKind::Part(n) => return format!("%{} = part {n} {from} {src} to {}", dst.0, t(dst)),
                 ConvKind::Any => "any",
+                ConvKind::Swap => "swap",
             },
             from,
             src,

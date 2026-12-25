@@ -13,78 +13,19 @@
 ///
 /// With a = a1:a0 (words): a0*b0 in full, and the low words of a0*b1 and a1*b0
 /// on top. A high word is mostly 0 or, for a small negative number, -1.
-pub(crate) fn mul32(name: &str) -> String {
-    let mut s = String::from(
-        "@:
-  sep #$20
-  lda.b $18
-  sta.l $004202
-  lda.b $1c
-  sta.l $004203
-  rep #$20
-  nop
-  nop
-  nop
-  lda.l $004216
-  sta.w ~
-  sep #$20
-  lda.b $1d
-  sta.l $004203
-  rep #$20
-  nop
-  nop
-  nop
-  lda.l $004216
-  tax
-  sep #$20
-  lda.b $19
-  sta.l $004202
-  lda.b $1c
-  sta.l $004203
-  rep #$20
-  nop
-  txa
-  clc
-  adc.l $004216
-  tax
-  lda.w #$0000
-  ror a
-  xba
-  asl a
-  sta.w ~+2
-  sep #$20
-  lda.b $1d
-  sta.l $004203
-  rep #$20
-  txa
-  xba
-  and.w #$00ff
-  clc
-  adc.w ~+2
-  adc.l $004216
-  sta.w ~+2
-  txa
-  xba
-  and.w #$ff00
-  clc
-  adc.w ~
-  sta.w ~
-  bcc @_low
-  inc.w ~+2
-@_low:
-",
-    );
+pub(crate) fn mul32(name: &str, words: &str) -> String {
+    let mut s = String::from("@:\n  stz.w ~\n");
     for (low, high, part) in [(0x18, 0x1e, "a"), (0x1c, 0x1a, "b")] {
-        // ~+2 += low word of (word at `low`) * (word at `high`).
+        // ~ += low word of (word at `low`) * (word at `high`).
         s += &format!(
             "  lda.b ${high:x}
   beq @_{part}
   inc a
   bne @_{part}1
-  lda.w ~+2
+  lda.w ~
   sec
   sbc.b ${low:x}
-  sta.w ~+2
+  sta.w ~
   bra @_{part}
 @_{part}1:
   sep #$20
@@ -94,29 +35,29 @@ pub(crate) fn mul32(name: &str) -> String {
   sta.l $004203
   rep #$20
   nop
-  lda.w ~+2
+  lda.w ~
   clc
   adc.l $004216
-  sta.w ~+2
+  sta.w ~
   sep #$20
   lda.b ${high1:x}
   sta.l $004203
   nop
   nop
-  lda.w ~+3
+  lda.w ~+1
   clc
   adc.l $004216
-  sta.w ~+3
+  sta.w ~+1
   lda.b ${low1:x}
   sta.l $004202
   lda.b ${high:x}
   sta.l $004203
   nop
   nop
-  lda.w ~+3
+  lda.w ~+1
   clc
   adc.l $004216
-  sta.w ~+3
+  sta.w ~+1
   rep #$20
 @_{part}:
 ",
@@ -124,8 +65,92 @@ pub(crate) fn mul32(name: &str) -> String {
             low1 = low + 1,
         );
     }
-    s += "  lda.w ~\n  ldx.w ~+2\n  rtl\n";
+    s += "  lda.b $18
+  ldx.b $1c
+  jsl %
+  tay
+  txa
+  clc
+  adc.w ~
+  tax
+  tya
+  rtl
+";
+    s.replace('@', name).replace('%', words)
+}
+
+/// A * X to A (low) and X (high). A word written to $4202 sets both factors,
+/// so that bytes laid out for it need no 8-bit mode; one written to $4203
+/// also reaches $4204, which means nothing until $4206 is written.
+pub(crate) fn mul_wide(name: &str, signed: bool) -> String {
+    // $18: a, $1a: b, $1c: the low bytes of both, $1e: b's high byte.
+    let mut s = String::from(
+        "@:
+  sta.b $18
+  sta.b $1c
+  stx.b $1a
+  stx.b $1d
+  lda.b $1c
+  sta.l $004202
+  ldy.b $1e
+  lda.l $004216
+  tax
+  tya
+  sta.l $004203
+  nop
+  nop
+  lda.l $004216
+  tay
+  lda.b $19
+  sta.l $004202
+  tya
+  clc
+  adc.l $004216
+  tay
+  lda.b $1b
+  sta.l $004203
+",
+    );
+    // X: low * low, Y and C: the two products in the middle, which go to
+    // $1c-$1e. A negative factor counts 65536 times the other too much.
+    s += "  sty.b $1c
+  lda.w #$0000
+  rol a
+  sta.b $1e
+";
+    if signed {
+        s += "  lda.w #$0000
+  ldy.b $18
+  bpl @_a
+  lda.b $1a
+@_a:
+  ldy.b $1a
+  bpl @_b
+  clc
+  adc.b $18
+@_b:
+  sta.b $18
+";
+    }
+    s += "  stz.b $1a
+  txa
+  clc
+  adc.b $1b
+  tay
+  lda.b $1d
+  adc.l $004216
+";
+    if signed {
+        s += "  sec\n  sbc.b $18\n";
+    }
+    s += "  tax\n  tya\n  rtl\n";
     s.replace('@', name)
+}
+
+/// `n` steps of a division of A and the word at `low` by the one at `by`, below
+/// $8000 or more than A gets: the last quotient bit comes and goes in C.
+fn steps(label: &str, low: &str, by: &str, n: u32) -> String {
+    (0..n).map(|k| format!("  rol.b {low}\n  rol a\n  cmp.b {by}\n  bcc {label}{k}\n  sbc.b {by}\n{label}{k}:\n")).collect()
 }
 
 /// $18/$1a / $1c/$1e, unsigned: the quotient to $18/$1a and A, X, the
@@ -206,8 +231,9 @@ pub(crate) fn divu32(name: &str, hardware: bool) -> String {
 @_word:
 ";
     }
-    // By a word: the remainder fits A. A carry out of it is a 17th bit, and
-    // the divisor goes into it then.
+    // By a word: the remainder fits A. The bits of the quotient go in as the
+    // dividend's go out. That of the high words is a byte, unless bytes were
+    // not dealt with above.
     s += "  stz.w ~+2
   lda.b $1a
   cmp.b $1c
@@ -215,34 +241,61 @@ pub(crate) fn divu32(name: &str, hardware: bool) -> String {
   stz.b $1a
   bra @_low
 @_high:
-  lda.w #$0000
-  ldy.w #$0010
+";
+    s += if hardware {
+        "  tax
+  xba
+  and.w #$ff00
+  sta.b $1a
+  txa
+  xba
+  and.w #$00ff
+  clc
+  ldy.w #$0002
 @_loop1:
-  asl.b $1a
-  rol a
-  bcs @_sub1
-  cmp.b $1c
-  bcc @_skip1
-@_sub1:
-  sbc.b $1c
-  inc.b $1a
-@_skip1:
-  dey
+"
+    } else {
+        "  lda.w #$0000
+  clc
+  ldy.w #$0004
+@_loop1:
+"
+    };
+    s += &steps("@_s", "$1a", "$1c", 4);
+    s += "  dey
   bne @_loop1
+  rol.b $1a
 @_low:
-  ldy.w #$0010
+  ldy.b $1c
+  bmi @_large
+  clc
+  ldy.w #$0004
 @_loop2:
+";
+    s += &steps("@_t", "$18", "$1c", 4);
+    // Twice the remainder may be a 17-bit number when the divisor has its
+    // highest bit.
+    s += "  dey
+  bne @_loop2
+  rol.b $18
+  sta.w ~
+  lda.b $18
+  ldx.b $1a
+  rtl
+@_large:
+  ldy.w #$0010
+@_loop3:
   asl.b $18
   rol a
-  bcs @_sub2
+  bcs @_sub
   cmp.b $1c
-  bcc @_skip2
-@_sub2:
+  bcc @_skip3
+@_sub:
   sbc.b $1c
   inc.b $18
-@_skip2:
+@_skip3:
   dey
-  bne @_loop2
+  bne @_loop3
   sta.w ~
   lda.b $18
   ldx.b $1a
@@ -280,7 +333,8 @@ pub(crate) fn divu32(name: &str, hardware: bool) -> String {
 /// A / X, unsigned: the quotient to A, the remainder to X. The quotient of a
 /// divisor from 256 up has eight bits, so eight steps give it.
 pub(crate) fn divu16(name: &str) -> String {
-    "@:
+    let mut s = String::from(
+        "@:
   cpx.w #$0100
   bcs @_soft
   sta.l $004204
@@ -308,20 +362,14 @@ pub(crate) fn divu16(name: &str) -> String {
   txa
   xba
   and.w #$00ff
-  ldx.w #$0008
-@_loop:
-  asl.b $18
-  rol a
-  cmp.b $1a
-  bcc @_skip
-  sbc.b $1a
-  inc.b $18
-@_skip:
-  dex
-  bne @_loop
-  tax
+  clc
+",
+    );
+    s += &steps("@_s", "$18", "$1a", 8);
+    s += "  tax
   lda.b $18
+  rol a
   rtl
-"
-    .replace('@', name)
+";
+    s.replace('@', name)
 }

@@ -6,6 +6,7 @@
 pub mod bits;
 pub mod bytes;
 pub mod cfg;
+pub mod choose;
 pub mod copy;
 pub mod count;
 mod dce;
@@ -158,7 +159,14 @@ pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool, 
         for _ in 0..6 {
             let before = f.clone();
             pass!(tailrec::eliminate);
+            if level >= 2 {
+                // Before the branches after a choice join its own.
+                pass!(choose::choose);
+            }
             pass!(cfg::simplify);
+            if level >= 2 && pass!(choose::choose) {
+                pass!(cfg::simplify);
+            }
             if level >= 2 {
                 pass!(webs::split_webs);
             }

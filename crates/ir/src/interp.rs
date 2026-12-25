@@ -309,6 +309,11 @@ impl<'m> Machine<'m> {
                     UnOp::Not => !x,
                 });
             }
+            Inst::MulWide { signed, dst, a, b } => {
+                let whole = |x: i64| if *signed { IrTy::I16.sext(x) } else { IrTy::I16.zext(x) };
+                let (x, y) = (v(a, regs, self), v(b, regs, self));
+                regs[dst.0 as usize] = IrTy::I32.zext(whole(x) * whole(y));
+            }
             Inst::Cmp { cc, ty, dst, a, b } => {
                 let x = v(a, regs, self);
                 let y = v(b, regs, self);
@@ -324,6 +329,7 @@ impl<'m> Machine<'m> {
                     ConvKind::Part(n) => t.zext(from.zext(x) >> n),
                     // Something that no program should depend on.
                     ConvKind::Any => from.zext(x) | 0xa500,
+                    ConvKind::Swap => (x as u16).swap_bytes() as i64,
                 };
             }
             Inst::Load { dst, addr, .. } => {

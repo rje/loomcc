@@ -106,6 +106,14 @@ impl Checker<'_> {
                 }
             }
             Inst::Un { dst, a, .. } => self.op(a, ty(dst)),
+            Inst::MulWide { dst, a, b, .. } => {
+                self.op(a, IrTy::I16)?;
+                self.op(b, IrTy::I16)?;
+                match ty(dst) {
+                    IrTy::I32 => Ok(()),
+                    t => err(format!("whole product in {t}")),
+                }
+            }
             Inst::Cmp { ty: t, dst, a, b, .. } => {
                 self.op(a, *t)?;
                 self.op(b, *t)?;
@@ -121,6 +129,7 @@ impl Checker<'_> {
                     ConvKind::Trunc if from.size() > to.size() || (*from, to) == (IrTy::I32, IrTy::Ptr) => Ok(()),
                     ConvKind::Sext | ConvKind::Zext if from.size() <= to.size() => Ok(()),
                     ConvKind::Part(1..=16) if (*from, to) == (IrTy::I32, IrTy::I16) => Ok(()),
+                    ConvKind::Swap if (*from, to) == (IrTy::I16, IrTy::I16) => Ok(()),
                     ConvKind::Any if (*from, to) == (IrTy::I8, IrTy::I16) => Ok(()),
                     _ => err(format!("conversion from {from} to {to}")),
                 }

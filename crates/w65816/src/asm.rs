@@ -304,3 +304,51 @@ pub fn relax_branches(lines: &mut Vec<Line>, fresh: &mut u32) {
         *lines = out;
     }
 }
+
+/// About how many clocks an instruction takes: 6 for a byte of code and for a
+/// cycle inside the CPU, 8 for a byte of memory. `wide`: A has 16 bits.
+pub fn clocks(mnem: &str, mode: &Mode, wide_imm: bool, wide: bool) -> u32 {
+    let data = |n: u32| 8 * n;
+    let index = matches!(mnem, "ldx" | "ldy" | "stx" | "sty" | "cpx" | "cpy");
+    let width = if wide || index { 2 } else { 1 };
+    let code = 6 * size(mnem, mode, wide_imm);
+    let memory = match mode {
+        Mode::Implied => match mnem {
+            "pha" | "php" | "phb" | "phk" => 6 + data(width),
+            "phx" | "phy" | "phd" => 6 + data(2),
+            "pla" => 12 + data(width),
+            "plx" | "ply" | "pld" => 12 + data(2),
+            "plb" | "plp" => 12 + data(1),
+            "rtl" => 12 + data(3),
+            "rts" => 18 + data(2),
+            _ => 6,
+        },
+        Mode::Acc => 6,
+        Mode::Imm(_) => {
+            if matches!(mnem, "sep" | "rep") {
+                6
+            } else {
+                0
+            }
+        }
+        // (A branch is taken every other time.)
+        Mode::Label(_) => match mnem {
+            "jsl" => 6 + data(3),
+            "jsr" => 6 + data(2),
+            "bra" => 6,
+            "jml" | "jmp" => 0,
+            _ => 3,
+        },
+        Mode::DpInd(_) => data(2 + width),
+        Mode::DpIndY(_) => data(2 + width) + 6,
+        Mode::DpIndLong(_) | Mode::DpIndLongY(_) => data(3 + width),
+        Mode::DpX(_) | Mode::Sr(_) => data(width) + 6,
+        Mode::AbsX(_) | Mode::AbsY(_) => data(width) + 6,
+        Mode::AbsIndX(_) => 6 + data(2),
+        Mode::Move(..) => 12 + data(2),
+        _ => data(width),
+    };
+    // It reads, works a cycle and writes.
+    let again = matches!(mnem, "inc" | "dec" | "asl" | "lsr" | "rol" | "ror" | "tsb" | "trb") && !matches!(mode, Mode::Acc | Mode::Implied);
+    code + memory + if again { 6 + data(width) } else { 0 }
+}

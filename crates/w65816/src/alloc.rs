@@ -84,6 +84,7 @@ fn inst_uses_reg(f: &Func, inst: &Inst, r: IdxReg, v: VReg, homes: &[Home], slot
         Inst::Load { dst, addr, .. } => addr_uses(addr, w2(f.ty(*dst))),
         Inst::Store { addr, ty, .. } => addr_uses(addr, w2(*ty)),
         Inst::Lea { .. } => false,
+        Inst::MulWide { .. } => true,
         Inst::Bin { op, a, b, dst } => {
             let t = f.ty(*dst);
             match op {
@@ -154,6 +155,7 @@ fn accepts_a(f: &Func, inst: &Inst, v: VReg) -> bool {
         Inst::Mov { dst, src } => is(src) && narrow(f.ty(*dst)),
         Inst::Bin { dst, a, b, .. } => (is(a) || is(b)) && narrow(f.ty(*dst)),
         Inst::Un { dst, a, .. } => is(a) && narrow(f.ty(*dst)),
+        Inst::MulWide { a, b, .. } => is(a) || is(b),
         Inst::Cmp { ty, .. } => narrow(*ty),
         Inst::Conv { src, .. } => is(src),
         Inst::Store { src, addr, .. } => is(src) || addr.index.is_some_and(|(r, _)| r == v) || near(addr),
@@ -189,12 +191,31 @@ fn defines_in_a(f: &Func, inst: &Inst) -> bool {
 /// `clobber` gives the direct-page words a call may overwrite (its callee
 /// tree's words; everything for code outside the module).
 pub fn allocate(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Vec<u8>) -> Alloc {
-    allocate_ext(f, dp_allowed, clobber, false)
+    allocate_ext(f, dp_allowed, clobber, &|_, _| None, false)
+}
+
+/// The home a callee has for an argument, if it is known.
+pub type Wants<'a> = &'a dyn Fn(&Callee, usize) -> Option<Home>;
+
+/// Destination and source of a `mov` between registers, or of a byte widened
+/// to 16 bits, whose high byte nobody misses: with the same home it is free.
+fn copied(f: &Func, i: &Inst) -> Option<(VReg, VReg)> {
+    match i {
+        Inst::Mov { dst, src: Operand::Reg(s) } if f.ty(*dst) == f.ty(*s) => Some((*dst, *s)),
+        Inst::Conv { kind: ConvKind::Zext | ConvKind::Any, dst, src: Operand::Reg(s), from: IrTy::I8 } if f.ty(*s) == IrTy::I8 && words(f.ty(*dst)) == 1 => {
+            Some((*dst, *s))
+        }
+        _ => None,
+    }
+}
+
+fn in_index_home(homes: &[Home], v: u32) -> bool {
+    matches!(homes[v as usize], Home::X | Home::Y)
 }
 
 /// allocate, with frame-slot accesses using X (`slot_x`, see
 /// inst_uses_reg).
-pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Vec<u8>, slot_x: bool) -> Alloc {
+pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Vec<u8>, wants: Wants, slot_x: bool) -> Alloc {
     let n = f.vregs.len();
     let uses = use_counts(f);
     let defs = def_counts(f);
@@ -262,7 +283,7 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
     };
     let mut cross_call = vec![false; n];
     let mut forbid: Vec<Vec<u8>> = vec![Vec::new(); n];
-    let weights = loop_weight(f);
+    let weights = frequency(f);
     let mut score = vec![0u64; n];
     for (bi, b) in f.blocks.iter().enumerate() {
         let after = live_after(f, &lv, bi);
@@ -273,8 +294,11 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
             if let Some(d) = inst.def() {
                 score[d.0 as usize] += weights[bi] as u64;
                 if needs[d.0 as usize] {
+                    // A copy and what it copies hold the same: only another
+                    // write to one of them keeps them apart.
+                    let same = copied(f, inst).map(|(_, s)| s.0);
                     for o in after[k].iter() {
-                        if needs[o as usize] {
+                        if needs[o as usize] && Some(o) != same {
                             add_edge(d.0, o, &mut adj);
                         }
                     }
@@ -283,7 +307,7 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
                     let wide = words(f.ty(d)) == 2 || inst.uses().iter().any(|u| words(f.ty(*u)) == 2);
                     if wide {
                         for u in inst.uses() {
-                            if needs[u.0 as usize] {
+                            if needs[u.0 as usize] && Some(u.0) != same {
                                 add_edge(d.0, u.0, &mut adj);
                             }
                         }
@@ -419,32 +443,82 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
 
     // 4. Colour: pointer bases and hot values first get direct page.
     let bases = pointer_bases(f);
-    // Copy partners: the two sides of a `mov` between registers or of a
-    // byte widened to 16 bits (the same home makes the copy free).
-    let mut partners: Vec<Vec<u32>> = vec![Vec::new(); n];
-    for b in &f.blocks {
+    // The words a value would like best, with how often: where a callee wants
+    // it as an argument, and where the other side of a copy is.
+    let mut likes: Vec<Vec<(u8, u64)>> = vec![Vec::new(); n];
+    let mut copies: Vec<(u64, u32, u32)> = Vec::new();
+    for (bi, b) in f.blocks.iter().enumerate() {
         for i in &b.insts {
-            let pair = match i {
-                Inst::Mov { dst, src: Operand::Reg(s) } => Some((*dst, *s)),
-                Inst::Conv { kind: ConvKind::Zext | ConvKind::Any, dst, src: Operand::Reg(s), from: IrTy::I8 } => Some((*dst, *s)),
-                _ => None,
-            };
-            if let Some((d, s)) = pair {
-                if d != s {
-                    partners[d.0 as usize].push(s.0);
-                    partners[s.0 as usize].push(d.0);
+            if let Some((d, s)) = copied(f, i).filter(|(d, s)| d != s) {
+                copies.push((weights[bi] as u64, d.0, s.0));
+            }
+            if let Inst::Call { callee, args, .. } = i {
+                for (k, a) in args.iter().enumerate() {
+                    if let (Operand::Reg(r), Some(Home::Dp(d))) = (a, wants(callee, k)) {
+                        likes[r.0 as usize].push((d, weights[bi] as u64));
+                    }
                 }
             }
         }
     }
-    let mut order: Vec<u32> = (0..n as u32).filter(|&i| needs[i as usize]).collect();
-    order.sort_by_key(|&i| {
-        let b = bases[i as usize] as u64;
-        std::cmp::Reverse((b << 40) + score[i as usize])
+    // Both sides of a copy become one value where nothing keeps them apart and
+    // the whole still finds a direct-page word for sure.
+    copies.sort_by_key(|c| std::cmp::Reverse(c.0));
+    let mut group: Vec<u32> = (0..n as u32).collect();
+    let mut members: Vec<Vec<u32>> = (0..n as u32).map(|v| vec![v]).collect();
+    let in_index = |v: u32| matches!(homes[v as usize], Home::X | Home::Y);
+    for &(_, d, s) in &copies {
+        let (a, b) = (group[d as usize], group[s as usize]);
+        if a == b || !needs[d as usize] || !needs[s as usize] || in_index(d) || in_index(s) || words(f.ty(VReg(d))) != words(f.ty(VReg(s))) {
+            continue;
+        }
+        let apart = |x: &u32| adj[*x as usize].iter().any(|o| group[*o as usize] == b);
+        if members[a as usize].iter().any(apart) {
+            continue;
+        }
+        let mut around: Vec<u32> = Vec::new();
+        let mut taken: Vec<u8> = Vec::new();
+        for &m in members[a as usize].iter().chain(&members[b as usize]) {
+            around.extend(adj[m as usize].iter().filter(|o| !in_index(**o)).map(|o| group[*o as usize]));
+            taken.extend(&forbid[m as usize]);
+        }
+        around.sort_unstable();
+        around.dedup();
+        taken.sort_unstable();
+        taken.dedup();
+        let busy: u32 = around.iter().map(|o| words(f.ty(VReg(*o)))).sum();
+        if busy as usize + taken.len() + words(f.ty(VReg(d))) as usize > dp_allowed.len() {
+            continue;
+        }
+        let moved = std::mem::take(&mut members[b as usize]);
+        for &m in &moved {
+            group[m as usize] = a;
+        }
+        members[a as usize].extend(moved);
+    }
+    let partners = |v: u32| {
+        copies.iter().filter_map(move |&(w, d, s)| {
+            if d == v {
+                Some((s, w))
+            } else if s == v {
+                Some((d, w))
+            } else {
+                None
+            }
+        })
+    };
+    // (The groups, then what found no word in one, by itself.)
+    let all = |v: &[u32], of: &[u64]| v.iter().map(|&m| of[m as usize]).sum::<u64>();
+    let mut order: Vec<Vec<u32>> = members.into_iter().filter(|m| m.iter().any(|&v| needs[v as usize])).collect();
+    order.sort_by_key(|m| {
+        let b = m.iter().map(|&v| bases[v as usize] as u64).max().unwrap_or(0);
+        std::cmp::Reverse((b << 40) + all(m, &score))
     });
+    let mut queue: std::collections::VecDeque<Vec<u32>> = order.into();
     let mut dp_used: Vec<u8> = Vec::new();
-    for &v in &order {
-        if matches!(homes[v as usize], Home::X | Home::Y) {
+    while let Some(vs) = queue.pop_front() {
+        let v = vs[0];
+        if in_index_home(&homes, v) {
             continue;
         }
         let t = f.ty(VReg(v));
@@ -453,12 +527,15 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
         {
             // Try direct page.
             // Precise: a neighbour's words.
-            let mut busy: Vec<u8> = forbid[v as usize].clone();
-            for &o in &adj[v as usize] {
-                if let Home::Dp(d) = homes[o as usize] {
-                    busy.push(d);
-                    if words(f.ty(VReg(o))) == 2 {
-                        busy.push(d + 2);
+            let mut busy: Vec<u8> = Vec::new();
+            for &m in &vs {
+                busy.extend(&forbid[m as usize]);
+                for &o in &adj[m as usize] {
+                    if let Home::Dp(d) = homes[o as usize] {
+                        busy.push(d);
+                        if words(f.ty(VReg(o))) == 2 {
+                            busy.push(d + 2);
+                        }
                     }
                 }
             }
@@ -470,17 +547,34 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
                     ok1 && dp_allowed.contains(&(d + 2)) && !busy.contains(&(d + 2))
                 }
             };
-            // A copy partner's word first (a `mov`, or a byte widened to
-            // 16 bits): when they do not interfere the copy disappears.
-            let partner = partners[v as usize].iter().find_map(|&p| match homes[p as usize] {
-                Home::Dp(d) if words(f.ty(VReg(p))) == w && free(d) => Some(d),
-                _ => None,
-            });
-            let pick = partner.or_else(|| dp_allowed.iter().copied().find(|&d| free(d)));
-            if let Some(d) = pick {
+            // A word that saves copies, else the first that no neighbour
+            // would save copies with.
+            let mut gain: Vec<(u8, u64)> = Vec::new();
+            for &m in &vs {
+                gain.extend(&likes[m as usize]);
+                for (p, w) in partners(m) {
+                    if let Home::Dp(d) = homes[p as usize] {
+                        gain.push((d, w));
+                    }
+                }
+            }
+            let sum = |l: &[(u8, u64)], d: u8| l.iter().filter(|x| x.0 == d).map(|x| x.1).sum::<u64>();
+            let loss = |d: u8| {
+                let of = |o: &u32| if homes[*o as usize] == Home::None { sum(&likes[*o as usize], d) } else { 0 };
+                vs.iter().flat_map(|m| &adj[*m as usize]).map(of).sum::<u64>()
+            };
+            let pick = dp_allowed
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(_, d)| free(d))
+                .max_by_key(|&(k, d)| (sum(&gain, d) as i64 - loss(d) as i64, std::cmp::Reverse(k)));
+            if let Some((_, d)) = pick {
                 // A value used once and not in a loop is not worth a DP word
                 // more than a frame word; take it anyway (DP is cheaper).
-                homes[v as usize] = Home::Dp(d);
+                for &m in &vs {
+                    homes[m as usize] = Home::Dp(d);
+                }
                 if !dp_used.contains(&d) {
                     dp_used.push(d);
                 }
@@ -489,6 +583,12 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
                 }
                 continue;
             }
+        }
+        if vs.len() > 1 {
+            for v in vs.into_iter().rev() {
+                queue.push_front(vec![v]);
+            }
+            continue;
         }
         if let Some(pi) = param_slot {
             homes[v as usize] = Home::Frame(param_offsets[pi]);

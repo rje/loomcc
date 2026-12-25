@@ -11,7 +11,7 @@ use loomcc_ir::*;
 fn movable(i: &Inst) -> bool {
     match i {
         Inst::Bin { op, .. } => !matches!(op, BinOp::DivS | BinOp::DivU | BinOp::RemS | BinOp::RemU),
-        Inst::Mov { .. } | Inst::Un { .. } | Inst::Cmp { .. } | Inst::Conv { .. } | Inst::Lea { .. } => true,
+        Inst::Mov { .. } | Inst::Un { .. } | Inst::MulWide { .. } | Inst::Cmp { .. } | Inst::Conv { .. } | Inst::Lea { .. } => true,
         _ => false,
     }
 }

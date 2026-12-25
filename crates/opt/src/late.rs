@@ -8,18 +8,24 @@ use crate::range::nonneg;
 use loomcc_ir::*;
 use std::collections::BTreeMap;
 
-/// Tables of `k << n` or `k >> n`, by operation, constant and length.
-type Tables = BTreeMap<(bool, u16, usize), String>;
+/// Tables of `k << n` or `k >> n`, or of what is left without those bits, by
+/// operation, constant and length.
+type Tables = BTreeMap<(bool, bool, u16, usize), String>;
 
 pub fn finish(m: &mut Module, check: bool) {
     let mut tables = Tables::new();
     for f in &mut m.funcs {
+        single_bits(f);
         shifts_of_constants(f, &m.private, &mut tables);
+        offsets_in_place(f);
+        whole_products(f);
         while crate::sink::sink(f) {}
         index_globals(f);
+        crate::bits::simplify(f);
         signed_by_flipping(f);
         use_low_bytes(f);
         use_widened(f);
+        crate::bits::shift_by_swapping(f);
         crate::bits::widen_loosely(f);
         crate::copy::propagate(f);
         crate::dce::dce(f);
@@ -29,16 +35,53 @@ pub fn finish(m: &mut Module, check: bool) {
             }
         }
     }
-    for ((left, k, n), name) in tables {
-        let bytes = (0..n).flat_map(|i| if left { k << i } else { k >> i }.to_le_bytes()).collect::<Vec<u8>>();
+    for ((left, others, k, n), name) in tables {
+        let word = |i| if left { k << i } else { k >> i } ^ if others { 0xffff } else { 0 };
+        let bytes = (0..n).flat_map(|i| word(i).to_le_bytes()).collect::<Vec<u8>>();
         m.globals.push(Global { name, size: bytes.len() as u32, align: 2, section: Section::Rodata, exported: false, init: Some((bytes, vec![])) });
     }
 }
 
+/// `x >> n & 1`: the bit is found by a mask from a table instead of being
+/// brought down step by step.
+fn single_bits(f: &mut Func) {
+    let (ones, from) = (Ones::of(f), Origin::of(f));
+    let mut uses = vec![0u32; f.vregs.len()];
+    f.blocks.iter().flat_map(|b| b.insts.iter().flat_map(|i| i.uses()).chain(b.term.uses())).for_each(|r| uses[r.0 as usize] += 1);
+    for b in 0..f.blocks.len() {
+        let mut k = 0;
+        while k < f.blocks[b].insts.len() {
+            k += 1;
+            let Inst::Bin { op: BinOp::And, dst, a: a @ Operand::Reg(r), b: Operand::Imm(1) } = &f.blocks[b].insts[k - 1] else { continue };
+            let Some(Inst::Bin { op: BinOp::ShrU | BinOp::ShrS, a: x, b: n @ Operand::Reg(count), .. }) = from.find(f, a, (b, k - 1)) else { continue };
+            if f.ty(*dst) != IrTy::I16 || uses[r.0 as usize] != 1 || ones.operand(n, f.ty(*count)) > 15 {
+                continue;
+            }
+            // (Mask, what it leaves, whether it is anything.)
+            let (dst, x, n) = (*dst, x.clone(), n.clone());
+            let (m, y) = (f.new_vreg(IrTy::I16), f.new_vreg(IrTy::I16));
+            let bit = Inst::Bin { op: BinOp::Shl, dst: m, a: Operand::Imm(1), b: n };
+            let left = Inst::Bin { op: BinOp::And, dst: y, a: x, b: Operand::Reg(m) };
+            let any = Inst::Cmp { cc: Cond::Ne, ty: IrTy::I16, dst, a: Operand::Reg(y), b: Operand::Imm(0) };
+            f.blocks[b].insts.splice(k - 1..k, [bit, left, any]);
+            k += 2;
+            // A branch asks nothing else.
+            if let Term::BrCmp { cc: Cond::Eq | Cond::Ne, a, b: Operand::Imm(0), .. } | Term::Br { cond: a, .. } = &mut f.blocks[b].term {
+                if *a == Operand::Reg(dst) {
+                    *a = Operand::Reg(y);
+                }
+            }
+        }
+    }
+    crate::dce::dce(f);
+}
+
 /// `1 << n` is a loop of single shifts, or one look into a table if `n` is
-/// known to be small.
+/// known to be small. `x & ~(1 << n)` has a table of its own.
 fn shifts_of_constants(f: &mut Func, private: &str, tables: &mut Tables) {
     let ones = Ones::of(f);
+    let mut uses = vec![0u32; f.vregs.len()];
+    f.blocks.iter().flat_map(|b| b.insts.iter().flat_map(|i| i.uses()).chain(b.term.uses())).for_each(|r| uses[r.0 as usize] += 1);
     for b in 0..f.blocks.len() {
         let mut k = 0;
         while k < f.blocks[b].insts.len() {
@@ -49,9 +92,17 @@ fn shifts_of_constants(f: &mut Func, private: &str, tables: &mut Tables) {
             if f.ty(*dst) != IrTy::I16 || !(1..16).contains(&most) || !matches!(f.ty(*r), IrTy::I8 | IrTy::I16) {
                 continue;
             }
-            let (left, dst, r) = (*op == BinOp::Shl, *dst, *r);
+            let (left, mut dst, r, v) = (*op == BinOp::Shl, *dst, *r, *v as u16);
+            let others = match f.blocks[b].insts.get(k) {
+                Some(Inst::Un { op: UnOp::Not, dst: d, a: Operand::Reg(a) }) if *a == dst && uses[dst.0 as usize] == 1 => {
+                    dst = *d;
+                    f.blocks[b].insts.remove(k);
+                    true
+                }
+                _ => false,
+            };
             let next = tables.len();
-            let key = (left, *v as u16, most + 1);
+            let key = (left, others, v, most + 1);
             let name = tables.entry(key).or_insert_with(|| format!("{private}k{next}_shifted")).clone();
             let mut index = r;
             if f.ty(r) == IrTy::I8 {
@@ -63,6 +114,112 @@ fn shifts_of_constants(f: &mut Func, private: &str, tables: &mut Tables) {
             f.blocks[b].insts[k - 1] = Inst::Load { dst, addr, volatile: false };
         }
     }
+}
+
+/// `table[i + 3]`: the 3 costs nothing as part of the address, if the sum
+/// does not wrap round.
+fn offsets_in_place(f: &mut Func) {
+    let (ones, from) = (Ones::of(f), Origin::of(f));
+    // Sums used as indexes alone.
+    let mut other = vec![false; f.vregs.len()];
+    for b in &f.blocks {
+        for i in &b.insts {
+            let mut all = i.uses();
+            for a in i.addrs() {
+                if let (Base::Global(_), Some((r, _))) = (&a.base, a.index) {
+                    all.remove(all.iter().position(|u| *u == r).unwrap());
+                }
+            }
+            all.iter().for_each(|r| other[r.0 as usize] = true);
+        }
+        b.term.uses().iter().for_each(|r| other[r.0 as usize] = true);
+    }
+    for b in 0..f.blocks.len() {
+        for k in 0..f.blocks[b].insts.len() {
+            let better = |a: &Addr| -> Option<Addr> {
+                let (Base::Global(_), Some((r, s))) = (&a.base, a.index) else { return None };
+                if other[r.0 as usize] {
+                    return None;
+                }
+                let Some(Inst::Bin { op: BinOp::Add, a: x, b: y, .. }) = from.find(f, &Operand::Reg(r), (b, k)) else { return None };
+                let ((Operand::Reg(i), Operand::Imm(n)) | (Operand::Imm(n), Operand::Reg(i))) = (x, y) else { return None };
+                let n = IrTy::I16.zext(*n);
+                let fits = f.ty(*i) == IrTy::I16 && (ones.operand(&Operand::Reg(*i), IrTy::I16) as i64 + n) * s as i64 <= 0xffff;
+                (fits && (0..0x2000).contains(&(a.offset + n * s as i64))).then(|| Addr { offset: a.offset + n * s as i64, index: Some((*i, s)), ..a.clone() })
+            };
+            let new = match &f.blocks[b].insts[k] {
+                Inst::Load { addr, .. } | Inst::Store { addr, .. } => better(addr),
+                _ => None,
+            };
+            if let (Some(new), Inst::Load { addr, .. } | Inst::Store { addr, .. }) = (new, &mut f.blocks[b].insts[k]) {
+                *addr = new;
+            }
+        }
+    }
+}
+
+/// `(long)x * y`: the product of two words needs a quarter of the steps that
+/// one of two longs does.
+fn whole_products(f: &mut Func) {
+    #[derive(Clone)]
+    enum Word {
+        /// The same number with a sign and without.
+        Small(Operand),
+        Byte(Operand),
+        Signed(Operand),
+        Unsigned(Operand),
+    }
+    let from = Origin::of(f);
+    let ones = Ones::of(f);
+    let mut found = vec![];
+    for (b, block) in f.blocks.iter().enumerate() {
+        for (k, i) in block.insts.iter().enumerate() {
+            let Inst::Bin { op: BinOp::Mul, dst, a: x, b: y } = i else { continue };
+            if f.ty(*dst) != IrTy::I32 {
+                continue;
+            }
+            let word = |o: &Operand| -> Option<Word> {
+                if let Some(v) = o.imm() {
+                    let (s, u) = (IrTy::I32.sext(v), IrTy::I32.zext(v));
+                    return match (u <= 0xffff, (-0x8000..0x8000).contains(&s)) {
+                        (true, true) => Some(Word::Small(Operand::Imm(u))),
+                        (true, false) => Some(Word::Unsigned(Operand::Imm(u))),
+                        (false, true) => Some(Word::Signed(Operand::Imm(IrTy::I16.zext(s)))),
+                        _ => None,
+                    };
+                }
+                match from.find(f, o, (b, k))? {
+                    Inst::Conv { kind: ConvKind::Zext, src, from: IrTy::I8, .. } => Some(Word::Byte(src.clone())),
+                    Inst::Conv { kind: ConvKind::Sext | ConvKind::Zext, src, from: IrTy::I16, .. } if ones.operand(src, IrTy::I16) < 0x8000 => {
+                        Some(Word::Small(src.clone()))
+                    }
+                    Inst::Conv { kind: ConvKind::Sext, src, from: IrTy::I16, .. } => Some(Word::Signed(src.clone())),
+                    Inst::Conv { kind: ConvKind::Zext, src, from: IrTy::I16, .. } => Some(Word::Unsigned(src.clone())),
+                    _ => None,
+                }
+            };
+            let (Some(x), Some(y)) = (word(x), word(y)) else { continue };
+            let is = |s: bool| [&x, &y].iter().any(|w| if s { matches!(w, Word::Signed(_)) } else { matches!(w, Word::Unsigned(_)) });
+            if !(is(true) && is(false)) {
+                found.push((b, k, is(true), *dst, x.clone(), y.clone()));
+            }
+        }
+    }
+    for (b, k, signed, dst, x, y) in found.into_iter().rev() {
+        let mut before = vec![];
+        let mut word = |w: Word| match w {
+            Word::Byte(o) => {
+                let t = f.new_vreg(IrTy::I16);
+                before.push(Inst::Conv { kind: ConvKind::Zext, dst: t, src: o, from: IrTy::I8 });
+                Operand::Reg(t)
+            }
+            Word::Small(o) | Word::Signed(o) | Word::Unsigned(o) => o,
+        };
+        let (a, y) = (word(x), word(y));
+        before.push(Inst::MulWide { signed, dst, a, b: y });
+        f.blocks[b].insts.splice(k..=k, before);
+    }
+    crate::dce::dce(f);
 }
 
 /// The 65816 shifts right without a sign only: `x >> n` is then

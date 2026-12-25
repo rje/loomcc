@@ -126,8 +126,23 @@ pub fn check(path: &Path, opts: &Options) -> Result<Checked, String> {
     Ok(Checked { parsed, unit, diags })
 }
 
+/// The variables in the headers of PVSnesLib (4.6.0 and 4.8.0) that it keeps in
+/// the first 8 KB of bank 0 or in bank $7E, where all of the program's are.
+const LIBRARY_VARIABLES: &str = "
+HDMATable16 bg0gfxaddr bg1gfxaddr bg2gfxaddr bg3gfxaddr bg_L1 lag_frame_counter mapheight mapupdbuf
+mapwidth mirrorINIDISP mouseButton mouseConnect mousePressed mousePreviousPressed
+mouseRequestChangeSensitivity mouseSensitivity mouse_x mouse_y nmi_handler oamMemory oambuffer
+objbuffers objfriction objgetid objgravity objptr objtokill pad_keys pad_keysdown pad_keysold
+scope_centerh scope_centerv scope_down scope_held scope_holddelay scope_last scope_now
+scope_repdelay scope_shoth scope_shothraw scope_shotv scope_shotvraw scope_sinceshot scr_txt_dirty
+scr_txt_font_map snes_50hz snes_fps snes_frame_count snes_mouse snes_mplay5 snes_sscope
+snes_vblank_count vblank_flag videoMode videoModeSub x_pos y_pos
+";
+
 /// What to compile, and how.
 pub struct Request<'a> {
+    /// The names that the program's assembly defines.
+    pub in_assembly: &'a std::collections::HashSet<String>,
     /// All the translation units of the program.
     pub paths: &'a [std::path::PathBuf],
     /// And those of its library: no warnings about them, and what the program
@@ -209,6 +224,7 @@ pub fn compile_ir(r: &Request) -> Compiled {
         return out;
     }
     let (mut m, diags) = loomcc_ir::lower::lower_units_prefixed(&units, r.prefix);
+    m.near_externs = LIBRARY_VARIABLES.split_whitespace().filter(|n| !r.in_assembly.contains(*n)).map(String::from).collect();
     for (ui, d) in &diags {
         out.report(&sources[*ui], std::slice::from_ref(d), r.quiet);
     }

@@ -278,7 +278,7 @@ fn solve<'a>(
     doubt_ret: &[bool],
     vars: &HashMap<(&'a str, i64), Kinds>,
 ) -> Facts<'a> {
-    let near = m.globals.iter().filter(|g| g.init.is_some() && g.section == Section::Bss).map(|g| g.name.as_str()).collect();
+    let near = m.near_globals().map(|g| g.name.as_str()).collect();
     let mut s = Facts { near, regs: m.funcs.iter().map(|f| vec![0; f.vregs.len()]).collect(), rets: vec![0; m.funcs.len()], vars: vars.clone() };
     for (fi, f) in m.funcs.iter().enumerate() {
         if doubt_ret[fi] {
@@ -443,7 +443,7 @@ impl Rewriter<'_> {
 fn rewrite(m: &mut Module, index: &HashMap<String, usize>, regs: &[Vec<Kinds>], rets: &[Kinds], low: &HashSet<(String, i64)>) {
     let takes: Vec<Vec<bool>> = m.funcs.iter().zip(regs).map(|(f, r)| (0..f.params.len()).map(|n| shortened(f, r, n)).collect()).collect();
     let gives: Vec<bool> = m.funcs.iter().zip(rets).map(|(f, k)| own(f) && f.ret == Some(IrTy::Ptr) && good(*k)).collect();
-    let near: HashSet<String> = m.globals.iter().filter(|g| g.init.is_some() && g.section == Section::Bss).map(|g| g.name.clone()).collect();
+    let near: HashSet<String> = m.near_globals().map(|g| g.name.clone()).collect();
     let is_low = |a: &Addr| matches!(&a.base, Base::Global(g) if a.index.is_none() && low.contains(&(g.clone(), a.offset)));
     for (fi, f) in m.funcs.iter_mut().enumerate() {
         let short: Vec<Option<VReg>> = (0..regs[fi].len())
@@ -516,6 +516,7 @@ fn rewrite(m: &mut Module, index: &HashMap<String, usize>, regs: &[Vec<Kinds>], 
                         };
                     }
                     Inst::Conv { src, .. } | Inst::Un { a: src, .. } => w.full(src),
+                    Inst::MulWide { .. } => {}
                     Inst::Cmp { cc, ty, a, b, .. } => {
                         if *ty == IrTy::Ptr {
                             compare(&mut w, &near, cc, ty, a, b);

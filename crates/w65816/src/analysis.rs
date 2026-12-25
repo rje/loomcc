@@ -170,19 +170,118 @@ pub fn pointer_bases(f: &Func) -> Vec<bool> {
 }
 
 /// Loop depth of each block (for weighting), from back edges in block order.
-pub fn loop_weight(f: &Func) -> Vec<u32> {
+/// About how often each block runs, in sixteenths of a call: a branch goes
+/// either way alike, but stays in its loop seven times out of eight.
+pub fn frequency(f: &Func) -> Vec<u32> {
     let nb = f.blocks.len();
-    let mut w = vec![1u32; nb];
-    for (bi, b) in f.blocks.iter().enumerate() {
-        for s in b.term.succs() {
-            let s = s.0 as usize;
-            if s <= bi {
-                // Back edge: blocks s..=bi form (roughly) a loop body.
-                for k in &mut w[s..=bi] {
-                    *k = k.saturating_mul(8).min(1 << 20);
+    let succs: Vec<Vec<usize>> = f.blocks.iter().map(|b| b.term.succs().iter().map(|s| s.0 as usize).collect()).collect();
+    // Blocks before those they go to, but for loops.
+    let mut order = Vec::new();
+    let mut seen = vec![false; nb];
+    let mut work = vec![(0usize, 0usize)];
+    seen[0] = true;
+    while let Some((b, k)) = work.last_mut() {
+        if let Some(&s) = succs[*b].get(*k) {
+            *k += 1;
+            if !std::mem::replace(&mut seen[s], true) {
+                work.push((s, 0));
+            }
+        } else {
+            order.push(*b);
+            work.pop();
+        }
+    }
+    order.reverse();
+    let mut pos = vec![usize::MAX; nb];
+    order.iter().enumerate().for_each(|(k, &b)| pos[b] = k);
+    let mut preds: Vec<Vec<usize>> = vec![vec![]; nb];
+    order.iter().for_each(|&b| succs[b].iter().for_each(|&s| preds[s].push(b)));
+    // Dominators, by place in the order.
+    let mut dom = vec![usize::MAX; order.len()];
+    dom[0] = 0;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for k in 1..order.len() {
+            let mut d = usize::MAX;
+            for p in preds[order[k]].iter().map(|&p| pos[p]).filter(|&p| dom[p] != usize::MAX) {
+                let mut p = p;
+                while d != usize::MAX && p != d {
+                    if p > d {
+                        p = dom[p];
+                    } else {
+                        d = dom[d];
+                    }
+                }
+                d = p;
+            }
+            changed |= dom[k] != d;
+            dom[k] = d;
+        }
+    }
+    let dominates = |a: usize, mut b: usize| {
+        while b > a {
+            b = dom[b];
+        }
+        a == b
+    };
+    // The loops, by the place of their heads: the blocks from which a way back
+    // is reached.
+    let mut loops: Vec<(usize, Vec<bool>)> = Vec::new();
+    for h in (0..order.len()).rev() {
+        let mut body = vec![false; order.len()];
+        let mut work: Vec<usize> = preds[order[h]].iter().map(|&p| pos[p]).filter(|&p| dominates(h, p)).collect();
+        if work.is_empty() {
+            continue;
+        }
+        body[h] = true;
+        while let Some(b) = work.pop() {
+            if !std::mem::replace(&mut body[b], true) {
+                work.extend(preds[order[b]].iter().map(|&p| pos[p]));
+            }
+        }
+        loops.push((h, body));
+    }
+    loops.sort_by_key(|(_, body)| body.iter().filter(|b| **b).count());
+    let share: Vec<Vec<f64>> = (0..order.len())
+        .map(|k| {
+            let to = &succs[order[k]];
+            let inner = loops.iter().find(|(_, body)| body[k]);
+            let part: Vec<f64> = to.iter().map(|&s| if inner.is_some_and(|(_, body)| !body[pos[s]]) { 1.0 } else { 7.0 }).collect();
+            let sum: f64 = part.iter().sum();
+            part.iter().map(|p| p / sum).collect()
+        })
+        .collect();
+    // For one round of a loop (or one call), given how often the loops in it
+    // go round; the second result is what comes back to its head.
+    let mut again = vec![0f64; order.len()];
+    let round = |h: usize, body: &dyn Fn(usize) -> bool, again: &[f64]| {
+        let mut often = vec![0f64; order.len()];
+        often[h] = 1.0;
+        let mut back = 0.0;
+        for k in (h..order.len()).filter(|&k| body(k)) {
+            if k != h {
+                often[k] /= 1.0 - again[k];
+            }
+            for (&s, p) in succs[order[k]].iter().zip(&share[k]) {
+                let s = pos[s];
+                if s == h {
+                    back += often[k] * p;
+                } else if s > k {
+                    often[s] += often[k] * p;
                 }
             }
         }
+        (often, back)
+    };
+    for (h, body) in &loops {
+        again[*h] = round(*h, &|k| body[k], &again).1.min(0.97);
     }
-    w
+    let first = 1.0 / (1.0 - again[0]);
+    let (often, _) = round(0, &|_| true, &again);
+    let mut all = vec![1u32; nb];
+    for (k, &b) in order.iter().enumerate() {
+        all[b] = ((often[k] * first * 16.0) as u32).clamp(1, 1 << 24);
+    }
+    all
 }

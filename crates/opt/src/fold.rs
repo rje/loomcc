@@ -118,6 +118,7 @@ pub fn fold(f: &mut Func) {
                     let v = match kind {
                         ConvKind::Sext => from.sext(*x),
                         ConvKind::Part(n) => from.zext(*x) >> n,
+                        ConvKind::Swap => (*x as u16).swap_bytes() as i64,
                         _ => from.zext(*x),
                     };
                     Some(Inst::Mov { dst: *dst, src: Operand::Imm(t.zext(v)) })

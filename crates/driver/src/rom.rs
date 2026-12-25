@@ -189,5 +189,11 @@ pub fn build(args: &Args, library: &Library, name: &str, text: &str) -> Result<R
         (Some(s), Some(at)) if *at.file == *compiled => format!("error: {} (used in '{}')", e.text, loomcc_w65816::c_name(s.strip_prefix("lcc.").unwrap_or(s))),
         _ => e.to_string(),
     };
-    link(&objects, &options).map_err(|e| e.iter().map(say).collect::<Vec<_>>().join("\n"))
+    let rom = link(&objects, &options).map_err(|e| e.iter().map(say).collect::<Vec<_>>().join("\n"))?;
+    // Without a start nothing is used, and all is left out.
+    let reset = if args.hirom { 0xfffc } else { 0x7ffc };
+    if own_header && rom.bytes.get(reset..reset + 2) == Some(&[0, 0]) {
+        return Err("the hdr.asm in this folder has no reset vector (.snesemuvector); --generated-header does without it".into());
+    }
+    Ok(rom)
 }

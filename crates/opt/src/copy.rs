@@ -303,6 +303,7 @@ pub fn set_def(i: &mut Inst, d: VReg) {
         Inst::Mov { dst, .. }
         | Inst::Bin { dst, .. }
         | Inst::Un { dst, .. }
+        | Inst::MulWide { dst, .. }
         | Inst::Cmp { dst, .. }
         | Inst::Conv { dst, .. }
         | Inst::Load { dst, .. }

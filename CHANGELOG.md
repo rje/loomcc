@@ -31,16 +31,20 @@ First release for PVSnesLib projects.
 - Loops with `u8` counters are as good as with `u16` ones: the counter is masked
   only where it can wrap. A call right before a return is a jump.
 - 32-bit multiplication and division use the CPU's multiplier and divider and
-  are two to three and two to nine times as fast. A game with a lot of fixed-point numbers
-  needs less than half the time for a tick.
-- Much faster code: the six games below need a quarter less time for a tick than before these
+  are several times as fast; `(long)x * y` of two words, signed or not, has a
+  routine of its own that takes about 150 cycles. A game with a lot of
+  fixed-point numbers needs a quarter of the time for a tick.
+- Much faster code: the six games below need 30% less time for a tick than before these
   changes. Pointers that can only point at variables have 16 bits and go through an index register;
   loops over arrays of structures step a pointer or an offset, and test it, instead of counting
   beside it; a loop goes to its next round without jumping over its own code. Values and loads are
   reused instead of made again, also across branches; what no bit of a result depends on is not
   computed; `x >> 8` and its neighbours on 32-bit numbers move whole bytes; small local structures
   live in registers; range checks take one compare; signed `s8` counters are as good as `u8` ones;
-  `n++` is one instruction where the CPU has one.
+  `n++` is one instruction where the CPU has one. Loops keep what their next round needs in A, X and
+  Y where that saves time, by an estimate of how often each part runs; a copy and its source share a
+  home; `x < 0 ? 1 : 0` and its like need no branches, `x >> n & 1` no loop; shifts by 5 to 8 swap
+  the bytes; PVSnesLib's variables are known to be near.
 - `-g` labels the code with the lines of C it comes from, and `loomcc-emu run
   --profile game.sym` shows which functions and lines take the time; see
   [docs/PVSNESLIB.md](docs/PVSNESLIB.md#finding-what-is-slow).

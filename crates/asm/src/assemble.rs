@@ -1092,10 +1092,19 @@ impl<'a> Assembler<'a> {
         Ok(())
     }
 
+    /// A variable of this file in a slot that starts behind the first 256 bytes.
+    fn beyond_page_0(&self, name: &str) -> bool {
+        let start = |s: &Section| s.slot.and_then(|k| *self.object.map.as_ref()?.slots.get(k as usize)?).map_or(0, |s| s.0);
+        self.object.sections.iter().any(|s| s.kind == Kind::Ram && start(s) > 0xff && s.labels.iter().any(|l| l.0 == name))
+    }
+
     fn instruction(&mut self, name: &str, size: Size, rest: &str) -> Res<()> {
         let t = tokens(rest)?;
         let (mut mode, e, mut size) = {
             let (m, e, z) = self.operand(name, size, &t)?;
+            // `lda name.b` of a variable that no byte reaches: PVSnesLib 4.6.0
+            // has it, and its WLA-DX takes a word.
+            let z = z.filter(|z| *z != 1 || !matches!(&e, Some(Expr::Name(n)) if self.beyond_page_0(n)));
             (m, e, size.or(z))
         };
         if mode == Mode::Banks {

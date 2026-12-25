@@ -121,6 +121,17 @@ fn assembly_names(files: &[PathBuf]) -> Result<(HashSet<String>, Vec<PathBuf>), 
     Ok((names, read))
 }
 
+/// The labels in assembly files: the first word of a line, more or less.
+fn defined_in(files: &[PathBuf]) -> HashSet<String> {
+    let texts = files.iter().filter_map(|f| std::fs::read(f).ok());
+    texts
+        .flat_map(|t| {
+            let word = |l: &str| l.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').find(|w| !w.is_empty()).map(String::from);
+            String::from_utf8_lossy(&t).lines().filter_map(word).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// The modes that lower all the files to one module.
 fn whole_program(args: &Args) -> Result<ExitCode, String> {
     let stem = args.output.as_ref().or(args.inputs.first()).and_then(|p| p.file_stem());
@@ -148,6 +159,7 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
     if let Some(p) = &mut public {
         p.insert(args.entry.clone());
     }
+    let in_assembly = defined_in(&args.asm);
     let mut no_inline: HashSet<String> = HashSet::new();
     let compile = |no_inline: &HashSet<String>| {
         loomcc::compile_ir(&Request {
@@ -160,6 +172,7 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
             public: public.as_ref(),
             quiet: args.quiet,
             places: args.places,
+            in_assembly: &in_assembly,
         })
     };
     let c = compile(&no_inline);

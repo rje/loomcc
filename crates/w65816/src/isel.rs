@@ -34,6 +34,7 @@ use crate::asm::{Expr, Line, Mode};
 use crate::ModuleInfo;
 use loomcc_ir::*;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Val {
@@ -99,6 +100,16 @@ struct Held {
 }
 
 impl Held {
+    fn of(a: &[Option<VReg>; 3]) -> Held {
+        let [acc, x, y] = a.map(|r| r.map(|r| Val::Reg(r, 0)));
+        Held { acc, x, y, flags_a: false, scratch_ptr: None }
+    }
+
+    fn has(&self, a: &[Option<VReg>; 3]) -> bool {
+        let w = Held::of(a);
+        (w.acc.is_none() || w.acc == self.acc) && (w.x.is_none() || w.x == self.x) && (w.y.is_none() || w.y == self.y)
+    }
+
     /// What is true on both of two ways to a place.
     fn meet(&mut self, o: &Held) {
         fn keep<T: PartialEq>(a: &mut Option<T>, b: &Option<T>) {
@@ -128,9 +139,26 @@ pub enum Helper {
     /// 32-bit operations (0 mul, 1 divu, 2 divs, 3 remu, 4 rems); the flag
     /// selects the copy with interrupt-private work RAM.
     A32(u8, bool),
+    /// A * X, unsigned or signed, all 32 bits to A and X.
+    MulU32,
+    MulS32,
 }
 
+/// What A, X and Y hold on every way into a block (by block): a loop then does
+/// not load what the round before still has.
+pub type Entries = std::collections::BTreeMap<usize, [Option<VReg>; 3]>;
+
 pub struct Gen<'a> {
+    /// Asked for: each edge to such a block loads what is missing.
+    pub entries: Entries,
+    /// What the heads of loops load first into a register nothing else was
+    /// in: worth asking for.
+    pub first: Entries,
+    /// A way to a block does not bring what was asked for.
+    pub broken: bool,
+    /// The head of a loop being emitted, and which of A, X and Y are still as
+    /// they were at its start.
+    head: Option<(usize, [bool; 3])>,
     f: &'a Func,
     al: &'a Alloc,
     mi: &'a ModuleInfo,
@@ -154,7 +182,7 @@ pub struct Gen<'a> {
     /// IR block and instruction being emitted.
     cur_bi: usize,
     /// For save_range: computed at the first call that needs it.
-    liveness: Option<crate::analysis::Liveness>,
+    around: Rc<Around>,
     live_after: Option<(usize, Vec<crate::analysis::Bits>)>,
     /// Argument kinds of the call being emitted.
     call_kinds: Vec<ParamKind>,
@@ -182,12 +210,37 @@ fn w(n: i64) -> Expr {
     Expr::Num(n & 0xffff)
 }
 
+/// What is alive where, the same for every attempt at a function.
+pub struct Around {
+    live: crate::analysis::Liveness,
+    /// Whether a register lives in X, and in Y, anywhere in each block.
+    busy: Vec<[bool; 2]>,
+}
+
+impl Around {
+    pub fn of(f: &Func, al: &Alloc) -> Around {
+        let live = crate::analysis::liveness(f);
+        let busy = |(b, block): (usize, &loomcc_ir::Block)| {
+            let mut there: Vec<VReg> = live.live_in[b].iter().chain(live.live_out[b].iter()).map(VReg).collect();
+            there.extend(block.insts.iter().flat_map(|i| i.uses().into_iter().chain(i.def())));
+            there.extend(block.term.uses());
+            [Home::X, Home::Y].map(|h| there.iter().any(|r| al.homes[r.0 as usize] == h))
+        };
+        let busy = f.blocks.iter().enumerate().map(busy).collect();
+        Around { live, busy }
+    }
+}
+
 impl<'a> Gen<'a> {
-    pub fn new(f: &'a Func, al: &'a Alloc, mi: &'a ModuleInfo, prefix: String) -> Gen<'a> {
+    pub fn new(f: &'a Func, al: &'a Alloc, mi: &'a ModuleInfo, around: &Rc<Around>, prefix: String) -> Gen<'a> {
         let mut defs = vec![0u32; f.vregs.len()];
         f.blocks.iter().flat_map(|b| &b.insts).filter_map(|i| i.def()).for_each(|d| defs[d.0 as usize] += 1);
         let once = defs.iter().map(|&n| n == 1).collect();
         Gen {
+            entries: Entries::new(),
+            first: Entries::new(),
+            broken: false,
+            head: None,
             f,
             al,
             mi,
@@ -205,7 +258,7 @@ impl<'a> Gen<'a> {
             errors: Vec::new(),
             cur_block: 0,
             cur_bi: 0,
-            liveness: None,
+            around: around.clone(),
             live_after: None,
             call_kinds: Vec::new(),
             cur_k: 0,
@@ -248,7 +301,26 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Register `k` (A, X, Y) is about to be loaded from a register's home.
+    fn note_load(&mut self, k: usize, v: &Option<Val>, s: &Src) {
+        if let (Some((b, fresh)), Some(Val::Reg(r, 0)), Src::Dp(_) | Src::Abs(_)) = (self.head, v, s) {
+            if fresh[k] && !self.m8 {
+                self.first.entry(b).or_default()[k].get_or_insert(*r);
+            }
+        }
+    }
+
     fn i(&mut self, mnem: &'static str, mode: Mode) {
+        if let Some((_, fresh)) = &mut self.head {
+            match mnem {
+                "ldx" | "inx" | "dex" | "tax" | "tyx" | "plx" => fresh[1] = false,
+                "ldy" | "iny" | "dey" | "tay" | "txy" | "ply" => fresh[2] = false,
+                "jsl" | "jsr" | "mvn" | "mvp" => *fresh = [false; 3],
+                "lda" | "adc" | "sbc" | "and" | "ora" | "eor" | "pla" | "txa" | "tya" | "tdc" | "tsc" | "xba" => fresh[0] = false,
+                _ if matches!(mode, Mode::Acc) => fresh[0] = false,
+                _ => {}
+            }
+        }
         // Whatever X or Y held is gone; who loads them says what they hold now.
         match mnem {
             "ldx" | "inx" | "dex" | "tax" | "tyx" | "plx" => self.xv = None,
@@ -553,6 +625,7 @@ impl<'a> Gen<'a> {
         } else if v.is_some() && self.yv == v {
             self.i("tya", Mode::Implied);
         } else {
+            self.note_load(0, &v, &s);
             self.op_src("lda", &s);
         }
         self.acc = v;
@@ -577,6 +650,7 @@ impl<'a> Gen<'a> {
                 if v.is_some() && self.acc == v {
                     self.i("tax", Mode::Implied);
                 } else {
+                    self.note_load(1, &v, &s);
                     self.op_src("ldx", &s);
                 }
             }
@@ -602,6 +676,7 @@ impl<'a> Gen<'a> {
                 if v.is_some() && self.acc == v {
                     self.i("tay", Mode::Implied);
                 } else {
+                    self.note_load(2, &v, &s);
                     self.op_src("ldy", &s);
                 }
             }
@@ -724,6 +799,7 @@ impl<'a> Gen<'a> {
             place[b] = pos;
         }
         let preds = f.preds();
+        let mut ends = std::collections::HashMap::new();
         for (pos, &b) in order.iter().enumerate() {
             self.cur_block = pos;
             // The registers on every way here, if all of them are emitted.
@@ -731,7 +807,11 @@ impl<'a> Gen<'a> {
             let known = b != 0
                 && preds[b].iter().map(|p| p.0 as usize).filter(|&p| reach[p]).all(|p| place[p] < pos && !matches!(f.blocks[p].term, Term::Switch { .. }));
             let mut held = None;
-            if known {
+            let asked = self.entries.get(&b).copied();
+            // The head of a loop, all ways to which name it.
+            let head =
+                !known && b != 0 && preds[b].iter().map(|p| p.0 as usize).filter(|&p| reach[p]).all(|p| !matches!(f.blocks[p].term, Term::Switch { .. }));
+            if known || asked.is_some() {
                 held = self.arrivals.remove(&self.block_label(BlockId(b as u32)));
                 let falls = !matches!(self.lines.last(), Some(Line::Data(..))) && !self.lines.last().is_some_and(crate::is_transfer);
                 if falls {
@@ -747,10 +827,21 @@ impl<'a> Gen<'a> {
             } else {
                 self.label(self.block_label(BlockId(0)));
             }
-            let held = held.unwrap_or_default();
+            let mut held = held.unwrap_or_default();
+            if let Some(a) = asked.filter(|_| !known) {
+                self.broken |= !head || !held.has(&a);
+                held = Held::of(&a);
+            }
             (self.acc, self.xv, self.yv) = (held.acc, held.x, held.y);
             (self.flags_a, self.scratch_ptr) = (held.flags_a, held.scratch_ptr);
             let block = &f.blocks[b];
+            // (A block that is only reached from the head goes on with it.)
+            let from = |p: &BlockId| ends.get(&(p.0 as usize)).copied().flatten();
+            let above = preds[b].iter().filter(|p| reach[p.0 as usize]).map(from).reduce(|a: Option<(usize, [bool; 3])>, c| match (a, c) {
+                (Some((h, x)), Some((g, y))) if h == g => Some((h, std::array::from_fn(|k| x[k] && y[k]))),
+                _ => None,
+            });
+            self.head = if head { Some((b, [true; 3])) } else { above.flatten().filter(|_| known) };
             self.cur_bi = b;
             self.place = block.insts.iter().map(|i| self.place_of(i)).find(|p| p.get().is_some()).unwrap_or(block.place).or(self.place);
             for (k, inst) in block.insts.iter().enumerate() {
@@ -760,13 +851,59 @@ impl<'a> Gen<'a> {
             }
             let before = self.errors.len();
             self.place = block.place.or(self.place);
+            self.bring(&block.term);
             self.gen_term(&block.term);
+            ends.insert(b, self.head);
             if self.errors.len() > before {
                 let t = print_term(&block.term);
                 if let Some(e) = self.errors.last_mut() {
                     e.push_str(&format!(" (at `{}`)", t));
                 }
             }
+        }
+        // The ways back to the heads of loops.
+        for (b, a) in &self.entries {
+            let label = self.block_label(BlockId(*b as u32));
+            self.broken |= self.arrivals.get(&label).is_some_and(|h| !h.has(a));
+        }
+    }
+
+    /// Whether no register lives in X (or Y) anywhere in this block.
+    fn index_free(&self, h: Home) -> bool {
+        !self.around.busy[self.cur_bi][(h == Home::Y) as usize]
+    }
+
+    /// Loads what the blocks that follow want to find in A, X and Y.
+    fn bring(&mut self, t: &Term) {
+        let next: Vec<usize> = t.succs().iter().map(|s| s.0 as usize).filter(|s| self.entries.contains_key(s)).collect();
+        let Some(&b) = next.first() else { return };
+        let want = self.entries[&b];
+        let has = |v: &Option<Val>, r: VReg| *v == Some(Val::Reg(r, 0));
+        // An index register that has a home in it is not free here.
+        let mut in_use = t.uses();
+        let around = self.around.clone();
+        let lv = &around.live;
+        for s in t.succs() {
+            in_use.extend(lv.live_in[s.0 as usize].iter().map(VReg));
+        }
+        let taken = |g: &Self, h: Home| in_use.iter().any(|r| g.home(*r) == h);
+        if let Some(r) = want[1].filter(|r| !has(&self.xv, *r)) {
+            if taken(self, Home::X) {
+                self.broken = true;
+            } else {
+                self.ldx(&Operand::Reg(r));
+            }
+        }
+        if let Some(r) = want[2].filter(|r| !has(&self.yv, *r)) {
+            if taken(self, Home::Y) {
+                self.broken = true;
+            } else {
+                self.ldy(&Operand::Reg(r));
+            }
+        }
+        // (A is where a comparison works.)
+        if let (Some(r), Term::Jmp(_)) = (want[0].filter(|r| !has(&self.acc, *r)), t) {
+            self.lda(&Operand::Reg(r), 0);
         }
     }
 
@@ -1142,15 +1279,20 @@ impl<'a> Gen<'a> {
                     }
                 }
             }
+            Inst::MulWide { signed, dst, a, b } => self.gen_mul_wide(*signed, *dst, a, b),
             Inst::Cmp { cc, ty, dst, a, b } => {
                 if self.dead(*dst) {
                     return;
                 }
                 // Branch-free forms: the carry of a compare is the answer.
-                let narrow = matches!(ty, IrTy::I16) || (*ty == IrTy::I8 && self.is_clean8(a) && (b.imm().is_some() || self.is_clean8(b)));
+                let narrow = matches!(ty, IrTy::I16) || (*ty == IrTy::I8 && (b.imm().is_some() || self.is_clean8(b)));
                 let bzero = b.imm().map(|v| v & 0xffff) == Some(0);
                 if narrow && !self.fwd(b) && (matches!(cc, Cond::Eq | Cond::Ne) && bzero || matches!(cc, Cond::LtU | Cond::GeU)) {
+                    let clean = *ty == IrTy::I16 || self.is_clean8(a);
                     self.lda(a, 0);
+                    if !clean {
+                        self.extend8(false);
+                    }
                     if bzero && matches!(cc, Cond::Eq | Cond::Ne) {
                         self.i("cmp", Mode::Imm(w(1)));
                     } else {
@@ -1170,6 +1312,23 @@ impl<'a> Gen<'a> {
                     if self.width(t) == 2 {
                         self.stz_reg(*dst, 1);
                     }
+                    return;
+                }
+                // The sign is an answer as well.
+                if matches!(cc, Cond::LtS | Cond::GeS) && bzero && matches!(ty, IrTy::I8 | IrTy::I16) {
+                    self.lda(a, 0);
+                    if *ty == IrTy::I8 {
+                        self.i("xba", Mode::Implied);
+                    }
+                    self.i("asl", Mode::Acc);
+                    self.i("lda", Mode::Imm(w(0)));
+                    self.i("rol", Mode::Acc);
+                    if *cc == Cond::GeS {
+                        self.i("eor", Mode::Imm(w(1)));
+                    }
+                    self.acc = None;
+                    self.flags_a = true;
+                    self.sta_reg(*dst, 0);
                     return;
                 }
                 let (lt, lf, end) = (self.fresh(), self.fresh(), self.fresh());
@@ -1324,6 +1483,44 @@ impl<'a> Gen<'a> {
                 }
             }
         }
+        // The same with a copy in X or Y, when the next round of a loop wants
+        // it there.
+        if let (Home::Dp(_) | Home::Frame(_), Operand::Reg(x), Some(k), BinOp::Add | BinOp::Sub) = (self.home(dst), a, b.imm(), op) {
+            let k = if narrow { k as i8 as i64 } else { k as i16 as i64 };
+            let delta = if op == BinOp::Add { k } else { -k };
+            let held = Some(Val::Reg(dst, 0));
+            let wanted = |g: &Self, k: usize| {
+                let next = g.f.blocks[g.cur_bi].term.succs();
+                next.iter().any(|s| g.entries.get(&(s.0 as usize)).is_some_and(|e| e[k] == Some(dst)))
+            };
+            let in_x = self.xv == held || wanted(self, 1) && self.index_free(Home::X);
+            let in_y = self.yv == held || wanted(self, 2) && self.index_free(Home::Y);
+            if *x == dst && self.acc != held && delta != 0 && delta.abs() <= 2 && (in_x || in_y) {
+                if in_x {
+                    self.ldx(a);
+                } else {
+                    self.ldy(a);
+                }
+                let m = match (in_x, delta > 0) {
+                    (true, true) => "inx",
+                    (true, false) => "dex",
+                    (false, true) => "iny",
+                    (false, false) => "dey",
+                };
+                for _ in 0..delta.abs() {
+                    self.i(m, Mode::Implied);
+                }
+                let to = match self.home(dst) {
+                    Home::Frame(off) => self.frame_mode(off),
+                    Home::Dp(d) => Mode::Dp(d),
+                    _ => unreachable!(),
+                };
+                self.i(if in_x { "stx" } else { "sty" }, to);
+                self.invalidate_reg(dst);
+                *(if in_x { &mut self.xv } else { &mut self.yv }) = held;
+                return;
+            }
+        }
         let (mut a, mut b) = (a.clone(), b.clone());
         if self.fwd(&b) && !self.fwd(&a) && op.commutative() {
             std::mem::swap(&mut a, &mut b);
@@ -1426,15 +1623,20 @@ impl<'a> Gen<'a> {
                     }
                     self.i("beq", Mode::Label(done.clone()));
                     self.label(lp.clone());
-                    match op {
-                        BinOp::Shl => self.i("asl", Mode::Acc),
-                        BinOp::ShrU => self.i("lsr", Mode::Acc),
-                        _ => {
-                            self.i("cmp", Mode::Imm(w(0x8000)));
-                            self.i("ror", Mode::Acc);
+                    let steps = if self.is_even(&b) { 2 } else { 1 };
+                    for _ in 0..steps {
+                        match op {
+                            BinOp::Shl => self.i("asl", Mode::Acc),
+                            BinOp::ShrU => self.i("lsr", Mode::Acc),
+                            _ => {
+                                self.i("cmp", Mode::Imm(w(0x8000)));
+                                self.i("ror", Mode::Acc);
+                            }
                         }
                     }
-                    self.i("dey", Mode::Implied);
+                    for _ in 0..steps {
+                        self.i("dey", Mode::Implied);
+                    }
                     self.i("bne", Mode::Label(lp));
                     self.label(done);
                     self.yv = None;
@@ -1526,6 +1728,23 @@ impl<'a> Gen<'a> {
     }
 
     /// A = a, X = b (for helpers).
+    /// Whether it was doubled where it was made.
+    fn is_even(&self, o: &Operand) -> bool {
+        let Operand::Reg(r) = o else { return false };
+        let mut made = self.f.blocks.iter().flat_map(|b| &b.insts).filter(|i| i.def() == Some(*r));
+        let is_param = self.f.param_regs.iter().flatten().any(|p| p == r);
+        let even = matches!(
+            made.next(),
+            Some(Inst::Bin { op, a, b: Operand::Imm(k), .. })
+                if a.reg().is_some() && match op {
+                    BinOp::Shl => *k > 0,
+                    BinOp::Mul | BinOp::And => k & 1 == 0,
+                    _ => false,
+                }
+        );
+        even && made.next().is_none() && !is_param
+    }
+
     fn load_a_x(&mut self, a: &Operand, b: &Operand) {
         if self.fwd(b) {
             self.i("tax", Mode::Implied);
@@ -1743,15 +1962,47 @@ impl<'a> Gen<'a> {
                 self.helpers.insert(Helper::A32(code, irq));
                 if code != 0 {
                     self.helpers.insert(Helper::A32(1, irq));
+                } else if !irq {
+                    self.helpers.insert(Helper::MulU32);
                 }
                 let name = self.mi.helper_name(Helper::A32(code, irq));
                 self.i("jsl", Mode::Label(name));
                 self.forget();
-                self.sta_reg(dst, 0);
-                self.stx_reg(dst, 1);
-                self.acc = None;
+                self.store_a_x(dst);
             }
         }
+    }
+
+    fn gen_mul_wide(&mut self, signed: bool, dst: VReg, a: &Operand, b: &Operand) {
+        self.load_a_x(a, b);
+        if self.mi.interrupt_funcs.contains(&self.f.name) {
+            // The multiplier may be at work for what was interrupted.
+            self.i("sta", Mode::Dp(0x18));
+            self.i("stx", Mode::Dp(0x1c));
+            for d in [0x18, 0x1c] {
+                if signed {
+                    self.i("lda", Mode::Dp(d));
+                    self.i("asl", Mode::Acc);
+                }
+                self.high_from_carry(signed);
+                self.i("sta", Mode::Dp(d + 2));
+            }
+            self.helpers.insert(Helper::A32(0, true));
+            let name = self.mi.helper_name(Helper::A32(0, true));
+            self.i("jsl", Mode::Label(name));
+            self.forget();
+        } else {
+            self.call_helper(if signed { Helper::MulS32 } else { Helper::MulU32 });
+        }
+        self.store_a_x(dst);
+    }
+
+    /// A 32-bit result from A and X.
+    fn store_a_x(&mut self, dst: VReg) {
+        self.sta_reg(dst, 0);
+        self.stx_reg(dst, 1);
+        self.acc = Some(Val::Reg(dst, 0));
+        self.xv = Some(Val::Reg(dst, 1));
     }
 
     /// The word `at` bytes into a 32-bit value in memory: 65816 words need no
@@ -2011,6 +2262,12 @@ impl<'a> Gen<'a> {
                 self.flags_a = true;
                 self.sta_reg(dst, 0);
             }
+            ConvKind::Swap => {
+                self.lda(src, 0);
+                self.i("xba", Mode::Implied);
+                self.acc = None;
+                self.sta_reg(dst, 0);
+            }
             ConvKind::Any => {
                 let same = matches!(src, Operand::Reg(r) if !self.fwd(src) && self.home(*r) == self.home(dst) && self.home(dst) != Home::None);
                 if same && !self.al.forwarded[dst.0 as usize] {
@@ -2165,15 +2422,26 @@ impl<'a> Gen<'a> {
     /// staging) and returns where the words are. `keep_a`: A holds a value
     /// that must survive (it is saved in scratch and reloaded).
     fn place(&mut self, addr: &Addr, keep_a: bool) -> Spot {
+        // (The index of a variable goes to X.)
+        let in_y = keep_a && matches!(addr.base, Base::Global(_)) && self.index_free(Home::Y);
         let saved = if keep_a && self.place_needs_a(addr) {
-            self.i("sta", Mode::Dp(SAVE_A));
+            if in_y {
+                self.i("tay", Mode::Implied);
+                self.yv = self.acc.clone();
+            } else {
+                self.i("sta", Mode::Dp(SAVE_A));
+            }
             Some(self.acc.clone())
         } else {
             None
         };
         let p = self.place_inner(addr);
         if let Some(v) = saved {
-            self.i("lda", Mode::Dp(SAVE_A));
+            if in_y {
+                self.i("tya", Mode::Implied);
+            } else {
+                self.i("lda", Mode::Dp(SAVE_A));
+            }
             self.acc = v;
             self.flags_a = true;
         }
@@ -3264,7 +3532,8 @@ impl<'a> Gen<'a> {
     /// see PLAN.md). Returns (offset, bytes).
     fn save_range(&mut self, dst: Option<VReg>) -> Option<(u32, u32)> {
         if self.live_after.as_ref().is_none_or(|(bi, _)| *bi != self.cur_bi) {
-            let lv = self.liveness.get_or_insert_with(|| crate::analysis::liveness(self.f));
+            let around = self.around.clone();
+            let lv = &around.live;
             self.live_after = Some((self.cur_bi, crate::analysis::live_after(self.f, lv, self.cur_bi)));
         }
         let live = &self.live_after.as_ref().unwrap().1[self.cur_k];
@@ -3600,7 +3869,9 @@ impl<'a> Gen<'a> {
                 if let Some(v) = v {
                     let t = self.f.ret.unwrap_or(IrTy::I16);
                     if self.width(t) == 2 {
+                        let high = Self::val_of(v, 1);
                         match self.src(v, 1) {
+                            _ if high.is_some() && self.xv == high => {}
                             Src::Imm(e) => self.i("ldx", Mode::Imm(e)),
                             Src::Dp(d) => self.i("ldx", Mode::Dp(d)),
                             Src::Abs(e) => self.i("ldx", Mode::Abs(e)),
@@ -3826,10 +4097,13 @@ impl<'a> Gen<'a> {
         }
         // Unsigned and equality; an index-register operand compares with
         // cpx/cpy.
-        if let (Src::X | Src::Y, false) = (self.src(&a, 0), self.fwd(&b)) {
+        let copy = Self::val_of(&a, 0).filter(|v| matches!(v, Val::Reg(..)) && self.acc.as_ref() != Some(v));
+        let in_x = self.src(&a, 0) == Src::X || copy.is_some() && self.xv == copy;
+        let in_y = self.src(&a, 0) == Src::Y || copy.is_some() && self.yv == copy;
+        if (in_x || in_y) && !self.fwd(&b) {
             let bs = self.src(&b, 0);
             if matches!(bs, Src::Imm(_) | Src::Dp(_) | Src::Abs(_)) {
-                let m = if self.src(&a, 0) == Src::X { "cpx" } else { "cpy" };
+                let m = if in_x { "cpx" } else { "cpy" };
                 if let (Some(k), Cond::GtU | Cond::LeU) = (bi, cc) {
                     if k < 0xffff {
                         self.i(m, Mode::Imm(w(k + 1)));

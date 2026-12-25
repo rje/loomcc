@@ -69,3 +69,34 @@ fn what_is_missing_is_named() {
     assert!(text(&loomcc(&dir, &["a.c", "-o", "game.sfc"])).contains("PVSnesLib"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_header_of_ones_own_needs_vectors() {
+    let dir = folder("vectors");
+    std::fs::write(dir.join("a.c"), "int main(void) { return 0; }\n").unwrap();
+    std::fs::copy(dir.join("lib/pvsneslib/source/hdr.asm"), dir.join("hdr.asm")).unwrap();
+    let out = loomcc(&dir, &["a.c", "-o", "game.sfc"]);
+    assert!(!out.status.success() && text(&out).contains("no reset vector"), "{}", text(&out));
+    assert!(!dir.join("game.sfc").exists());
+    let out = loomcc(&dir, &["a.c", "--generated-header", "-o", "game.sfc"]);
+    assert!(out.status.success(), "{}", text(&out));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The library's variables are within reach of a short address, unless the
+/// program has something else by that name.
+#[test]
+fn the_librarys_variables_are_near() {
+    let dir = folder("near");
+    std::fs::write(dir.join("a.c"), "extern unsigned mapwidth, somewhere;\nint main(void) { return mapwidth + somewhere; }\n").unwrap();
+    std::fs::write(dir.join("own.asm"), ".section \"own\" superfree\nmapwidth: .dw 7\n.ends\n").unwrap();
+    let asm = |args: &[&str]| {
+        let out = loomcc(&dir, &[&["--whole-program", "-S", "-O2", "a.c", "-o", "a.s"], args].concat());
+        assert!(out.status.success(), "{}", text(&out));
+        std::fs::read_to_string(dir.join("a.s")).unwrap()
+    };
+    let near = asm(&[]);
+    assert!(near.contains("lda.w mapwidth") && !near.contains(".w somewhere"), "{near}");
+    assert!(!asm(&["--asm=own.asm"]).contains(".w mapwidth"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

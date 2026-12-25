@@ -119,3 +119,12 @@ fn a_branch_too_far_is_an_error() {
     let e = linked(&[".bank 0\n.section \"start\" force\nstart: bra end\n.dsb 200, 0\nend: rtl\n.ends"], Options::default()).unwrap_err();
     assert!(e.contains("0.asm:5"), "{e}");
 }
+
+/// PVSnesLib 4.6.0 writes `lda name.b` for variables in bank $7E.
+#[test]
+fn a_byte_for_a_variable_out_of_its_reach_is_a_word() {
+    let texts = [".ramsection \"far\" bank $7e slot 2\nfar dw\n.ends\n.ramsection \"near\" bank 0 slot 1\nnear dw\n.ends\n\
+                  .bank 0\n.section \"start\" force\nstart: lda far.b\nlda near.b\nrtl\n.ends"];
+    let rom = linked(&texts, Options { keep_all: true, ..Options::default() }).unwrap();
+    assert_eq!(rom.bytes[..6], [0xad, 0x00, 0x20, 0xa5, 0x00, 0x6b]);
+}

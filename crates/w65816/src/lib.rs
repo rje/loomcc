@@ -12,7 +12,7 @@ pub mod dynframe;
 pub mod isel;
 mod tidy;
 
-use alloc::{allocate, Alloc, DP_POOL};
+use alloc::{Alloc, DP_POOL};
 use asm::{print_line, relax_branches, Line, Mode};
 use isel::{Gen, Helper};
 use loomcc_ir::*;
@@ -202,6 +202,8 @@ impl ModuleInfo {
     pub fn helper_name(&self, h: Helper) -> String {
         let base = match h {
             Helper::Mul16 => "mul16",
+            Helper::MulU32 => "mulu",
+            Helper::MulS32 => "muls",
             Helper::DivU16 => "divu16",
             Helper::DivS16 => "divs16",
             Helper::JslR10 => "jslr10",
@@ -339,6 +341,77 @@ impl Sizes {
 pub const BANK_BYTES: u32 = 0x8000;
 /// Constants are put in sections of about this size.
 const RODATA_SECTION: u32 = 2048;
+
+/// Generates a function's code; then again, asking the ways into its loops to
+/// bring what the loop loads first, for as long as that makes it faster.
+fn generate<'a>(f: &'a Func, a: &'a Alloc, mi: &'a ModuleInfo, prefix: String, abi_entry: bool, volatile: &HashSet<String>) -> Gen<'a> {
+    let weights = analysis::frequency(f);
+    let around = std::rc::Rc::new(isel::Around::of(f, a));
+    let run = |entries: isel::Entries| {
+        let mut g = Gen::new(f, a, mi, &around, prefix.clone());
+        g.entries = entries;
+        g.gen_function(abi_entry);
+        let mut lines = g.lines.clone();
+        peephole(&mut lines, volatile);
+        tidy::tidy(&mut lines, volatile);
+        let cost = clocks(&lines, &format!("__{prefix}b"), &weights);
+        (g, cost)
+    };
+    let (mut best, mut cost) = run(Default::default());
+    let mut heads: Vec<usize> = best.first.keys().copied().collect();
+    heads.sort_by_key(|&b| std::cmp::Reverse(weights[b]));
+    // Each trial writes the whole function again, so a long one gets only its
+    // busiest loops tried.
+    let mut lines_left = 600_000usize;
+    for b in heads {
+        if lines_left == 0 {
+            break;
+        }
+        let Some(&all) = best.first.get(&b) else { continue };
+        // (Each alone, each pair, all.)
+        let some = |set: usize| -> [Option<VReg>; 3] { std::array::from_fn(|j| all[j].filter(|_| set >> j & 1 != 0)) };
+        let mut ways: Vec<_> = (1..8).map(some).filter(|w| w.iter().any(|r| r.is_some())).collect();
+        ways.sort();
+        ways.dedup();
+        let before = best.entries.clone();
+        for way in ways {
+            let mut entries = before.clone();
+            entries.insert(b, way);
+            let (g, c) = run(entries);
+            lines_left = lines_left.saturating_sub(g.lines.len());
+            if !g.broken && g.errors.is_empty() && c < cost {
+                (best, cost) = (g, c);
+            }
+        }
+    }
+    best
+}
+
+/// About how many clocks a function's lines take, each block (`label` and its
+/// number) as often as `weights` says.
+fn clocks(lines: &[Line], label: &str, weights: &[u32]) -> u64 {
+    let (mut sum, mut weight, mut wide) = (0u64, 1u64, true);
+    for l in lines {
+        match l {
+            Line::Label(n) => {
+                if let Some(w) = n.strip_prefix(label).and_then(|b| b.parse::<usize>().ok()).and_then(|b| weights.get(b)) {
+                    weight = *w as u64;
+                }
+                wide = true;
+            }
+            Line::Inst { mnem, mode, wide_imm, .. } => {
+                match *mnem {
+                    "sep" => wide = false,
+                    "rep" => wide = true,
+                    _ => {}
+                }
+                sum += weight * asm::clocks(mnem, mode, *wide_imm, wide) as u64;
+            }
+            _ => {}
+        }
+    }
+    sum
+}
 
 fn code_bytes(lines: &[Line]) -> u32 {
     lines
@@ -767,12 +840,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
     let m = &owned;
 
     // Which globals are near (bank $7E): our own .bss definitions.
-    let mut near_globals = HashSet::new();
-    for g in &m.globals {
-        if g.init.is_some() && g.section == Section::Bss {
-            near_globals.insert(g.name.clone());
-        }
-    }
+    let near_globals: HashSet<String> = m.near_globals().map(|g| g.name.clone()).collect();
 
     // Allocation per function.
     // Allocate callees before callers so a call clobbers only its callee
@@ -847,9 +915,9 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
             // Its direct-page words are its own (relative to its frame), so
             // no call clobbers them.
             let none = |_: &Callee| Vec::new();
-            let mut a = alloc::allocate_ext(&m.funcs[v], DP_POOL, &none, false);
+            let mut a = alloc::allocate_ext(&m.funcs[v], DP_POOL, &none, &|_, _| None, false);
             if dynframe::needs_slot_x(&a) {
-                a = alloc::allocate_ext(&m.funcs[v], DP_POOL, &none, true);
+                a = alloc::allocate_ext(&m.funcs[v], DP_POOL, &none, &|_, _| None, true);
                 slot_x[v] = true;
             }
             if dynframe::homes_near(&a, &m.funcs[v]) {
@@ -870,7 +938,13 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
                 Callee::Indirect(_) => all_dp.clone(),
             }
         };
-        let a = allocate(&m.funcs[v], DP_POOL, &clobber);
+        let wants = |c: &Callee, k: usize| -> Option<alloc::Home> {
+            let Callee::Direct(n) = c else { return None };
+            let j = *index.get(n.as_str())?;
+            let r = m.funcs[j].param_regs.get(k).copied().flatten()?;
+            allocs_opt[j].as_ref().filter(|_| !is_dyn[j]).map(|a| a.homes[r.0 as usize])
+        };
+        let a = alloc::allocate_ext(&m.funcs[v], DP_POOL, &clobber, &wants, false);
         let mut t = a.dp_used.clone();
         for &w in abi_result_words(&m.funcs[v]) {
             if !t.contains(&w) {
@@ -999,8 +1073,8 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
     let mut places = 0u32;
     for (fi, (f, a)) in m.funcs.iter().zip(&allocs).enumerate() {
         let info = &mi.funcs[&f.name];
-        let mut g = Gen::new(f, a, &mi, format!("{}f{}", tag, fi));
-        g.gen_function(info.has_abi_entry);
+        let volatile = volatile_symbols(f, &mi.frame_symbol(&f.name));
+        let g = generate(f, a, &mi, format!("{}f{}", tag, fi), info.has_abi_entry, &volatile);
         errors.extend(g.errors.iter().map(|e| format!("{}: {}", f.name, e)));
         if info.dyn_frame.is_some() {
             let fs = mi.frame_symbol(&f.name);
@@ -1014,7 +1088,6 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         }
         helpers.extend(g.helpers.iter().copied());
         let mut lines = g.lines;
-        let volatile = volatile_symbols(f, &mi.frame_symbol(&f.name));
         peephole(&mut lines, &volatile);
         tidy::tidy(&mut lines, &volatile);
         peephole(&mut lines, &volatile);
@@ -1441,6 +1514,7 @@ fn helper_text(h: Helper, name: &str, mi: &ModuleInfo) -> String {
         Helper::Mul16 => format!(
             "{name}:\n  sta.b $18\n  stx.b $1a\n  sep #$20\n  sta.l $004202\n  txa\n  sta.l $004203\n  lda.b $19\n  ora.b $1b\n  bne {name}_wide\n  rep #$20\n  lda.l $004216\n  rtl\n{name}_wide:\n  rep #$20\n  lda.l $004216\n  sta.b $1c\n  sep #$20\n  lda.b $1b\n  beq {name}_a\n  sta.l $004203\n  nop\n  nop\n  nop\n  nop\n  lda.l $004216\n  clc\n  adc.b $1d\n  sta.b $1d\n{name}_a:\n  lda.b $19\n  beq {name}_b\n  sta.l $004202\n  lda.b $1a\n  sta.l $004203\n  nop\n  nop\n  nop\n  nop\n  lda.l $004216\n  clc\n  adc.b $1d\n  sta.b $1d\n{name}_b:\n  rep #$20\n  lda.b $1c\n  rtl\n"
         ),
+        Helper::MulU32 | Helper::MulS32 => arith::mul_wide(name, h == Helper::MulS32),
         Helper::Mul16Soft => format!(
             "{name}:\n  sta.b $18\n  stx.b $1a\n  lda.w #$0000\n  ldx.b $1a\n  beq {name}_done\n{name}_loop:\n  lsr.b $1a\n  bcc {name}_skip\n  clc\n  adc.b $18\n{name}_skip:\n  asl.b $18\n  ldx.b $1a\n  bne {name}_loop\n{name}_done:\n  rtl\n"
         ),
@@ -1464,7 +1538,7 @@ fn helper_text(h: Helper, name: &str, mi: &ModuleInfo) -> String {
             let ram = format!("lcc_h32{}_{}", if irq { "i" } else { "" }, mi.tag);
             let core = mi.helper_name(Helper::A32(1, irq));
             match code {
-                0 if !irq => arith::mul32(name).replace('~', &ram),
+                0 if !irq => arith::mul32(name, &mi.helper_name(Helper::MulU32)).replace('~', &ram),
                 0 => format!(
                     "{name}:\n  stz.w {ram}\n  stz.w {ram}+2\n{name}_loop:\n  lda.b $1c\n  ora.b $1e\n  beq {name}_done\n  lsr.b $1e\n  ror.b $1c\n  bcc {name}_skip\n  clc\n  lda.w {ram}\n  adc.b $18\n  sta.w {ram}\n  lda.w {ram}+2\n  adc.b $1a\n  sta.w {ram}+2\n{name}_skip:\n  asl.b $18\n  rol.b $1a\n  bra {name}_loop\n{name}_done:\n  lda.w {ram}\n  ldx.w {ram}+2\n  rtl\n"
                 ),

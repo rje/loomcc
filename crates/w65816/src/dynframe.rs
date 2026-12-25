@@ -107,7 +107,7 @@ pub fn materialize_slot_addresses(f: &mut Func) {
 fn value_operands(i: &mut Inst) -> Vec<&mut Operand> {
     match i {
         Inst::Mov { src, .. } | Inst::Conv { src, .. } | Inst::Store { src, .. } => vec![src],
-        Inst::Bin { a, b, .. } | Inst::Cmp { a, b, .. } => vec![a, b],
+        Inst::Bin { a, b, .. } | Inst::MulWide { a, b, .. } | Inst::Cmp { a, b, .. } => vec![a, b],
         Inst::Un { a, .. } => vec![a],
         Inst::Call { callee, args, .. } => {
             let mut v: Vec<&mut Operand> = args.iter_mut().collect();

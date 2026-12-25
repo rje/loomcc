@@ -78,6 +78,7 @@ impl Ones {
                 match kind {
                     ConvKind::Sext if p & sign(*from) != 0 => m & (p | !from.mask()),
                     ConvKind::Any => m & (p | !from.mask()),
+                    ConvKind::Swap => (p as u16).swap_bytes() as u64,
                     ConvKind::Part(n) => (p >> n) & m,
                     _ => p & m,
                 }
@@ -151,6 +152,7 @@ fn demanded(f: &Func) -> Vec<u64> {
                 Inst::Un { op: UnOp::Not, a, .. } => n(a, d),
                 Inst::Un { op: UnOp::Neg, a, .. } => n(a, fill(d)),
                 Inst::Conv { kind: ConvKind::Part(k), src, .. } => n(src, d << k),
+                Inst::Conv { kind: ConvKind::Swap, src, .. } => n(src, (d as u16).swap_bytes() as u64),
                 Inst::Conv { kind, src, from, .. } => {
                     let above = *kind == ConvKind::Sext && d & !from.mask() != 0;
                     n(src, d & from.mask() | if above { sign(*from) } else { 0 });
@@ -200,6 +202,14 @@ fn by_demand(f: &mut Func) -> bool {
     let mut did = false;
     let tys = f.vregs.clone();
     for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        // Copies of the sign that nothing looks at.
+        if let Inst::Conv { kind: k @ ConvKind::Sext, dst, from, .. } = i {
+            if want[dst.0 as usize] & !from.mask() == 0 && tys[dst.0 as usize] != IrTy::Ptr {
+                *k = ConvKind::Zext;
+                did = true;
+            }
+            continue;
+        }
         let Inst::Bin { op, dst, a, b: Operand::Imm(k) } = i else { continue };
         let t = tys[dst.0 as usize];
         if t == IrTy::Ptr {
@@ -209,6 +219,7 @@ fn by_demand(f: &mut Func) -> bool {
         match op {
             BinOp::And if d & !k == 0 => *i = Inst::Mov { dst: *dst, src: a.clone() },
             BinOp::Or | BinOp::Xor if d & k == 0 => *i = Inst::Mov { dst: *dst, src: a.clone() },
+            BinOp::Add | BinOp::Sub if fill(d) & k == 0 => *i = Inst::Mov { dst: *dst, src: a.clone() },
             // The bits shifted in are not looked at.
             BinOp::ShrS if k < t.bits() as u64 && d & !(m >> k) == 0 => *op = BinOp::ShrU,
             _ => continue,
@@ -472,6 +483,62 @@ pub fn narrow_words(f: &mut Func) -> bool {
         }
     }
     !word.is_empty()
+}
+
+/// Shifts by about a byte go through `xba`, where the bits that it brings
+/// along are known to be 0 or nothing looks at them.
+pub fn shift_by_swapping(f: &mut Func) {
+    let (mut want, mut ones) = (demanded(f), Ones::of(f));
+    for b in 0..f.blocks.len() {
+        let mut k = 0;
+        while k < f.blocks[b].insts.len() {
+            k += 1;
+            let Inst::Bin { op: op @ (BinOp::Shl | BinOp::ShrU), dst, a: a @ Operand::Reg(_), b: Operand::Imm(n @ 5..=8) } = &f.blocks[b].insts[k - 1] else {
+                continue;
+            };
+            let (op, dst, a, n) = (*op, *dst, a.clone(), *n as u32);
+            if f.ty(dst) != IrTy::I16 {
+                continue;
+            }
+            let (d, p, rest) = (want[dst.0 as usize], ones.operand(&a, IrTy::I16), 8 - n);
+            // The bits that differ from those of the shift: lost, and brought
+            // along.
+            let (lost, extra) = match op {
+                BinOp::Shl => ((p & 0xff00) << n & 0xffff, p >> 8 >> rest),
+                _ => (p >> n & 0xff00, p << rest << 8 & 0xff00),
+            };
+            let mask = op == BinOp::ShrU && extra & d != 0;
+            if lost & d != 0 || extra & d != 0 && !mask || op == BinOp::ShrU && n == 5 {
+                continue;
+            }
+            let mut new = vec![];
+            let mut last = a;
+            let mut then = |f: &mut Func, op: Option<BinOp>, n: i64| {
+                let (r, a) = (f.new_vreg(IrTy::I16), last.clone());
+                last = Operand::Reg(r);
+                new.push(match op {
+                    Some(op) => Inst::Bin { op, dst: r, a, b: Operand::Imm(n) },
+                    None => Inst::Conv { kind: ConvKind::Swap, dst: r, src: a, from: IrTy::I16 },
+                });
+            };
+            if op == BinOp::ShrU && rest > 0 {
+                then(f, Some(BinOp::Shl), rest as i64);
+            }
+            then(f, None, 0);
+            if op == BinOp::Shl && rest > 0 {
+                then(f, Some(BinOp::ShrU), rest as i64);
+            }
+            if mask {
+                then(f, Some(BinOp::And), 0xff);
+            }
+            crate::copy::set_def(new.last_mut().unwrap(), dst);
+            let n = new.len();
+            f.blocks[b].insts.splice(k - 1..k, new);
+            k += n - 1;
+            // What was known of the bits nobody looks at may no longer hold.
+            (want, ones) = (demanded(f), Ones::of(f));
+        }
+    }
 }
 
 /// Widens bytes without clearing the upper half where nothing looks at it.
