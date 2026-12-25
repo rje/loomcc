@@ -285,3 +285,57 @@ pub fn frequency(f: &Func) -> Vec<u32> {
     }
     all
 }
+
+/// How far from zero the value of each 16-bit register can be, read as a
+/// signed number: no further than 2 to this power; 16 if nothing is known.
+pub fn magnitude(f: &Func) -> Vec<u32> {
+    let mut most = vec![0u32; f.vregs.len()];
+    let params = f.param_regs.iter().flatten().chain(&f.sret_reg);
+    params.for_each(|r| most[r.0 as usize] = 16);
+    loop {
+        let mut changed = false;
+        for i in f.blocks.iter().flat_map(|b| &b.insts) {
+            let Some(d) = i.def() else { continue };
+            let n = if f.ty(d) == IrTy::I16 { magnitude_of(i, &most).min(16) } else { 16 };
+            // (What cannot be held may have wrapped: anything.)
+            let n = if n > 14 { 16 } else { n };
+            if n > most[d.0 as usize] {
+                most[d.0 as usize] = n;
+                changed = true;
+            }
+        }
+        if !changed {
+            return most;
+        }
+    }
+}
+
+pub fn magnitude_of_operand(o: &Operand, most: &[u32]) -> u32 {
+    match o {
+        Operand::Imm(k) => (*k as i16 as i64).unsigned_abs().next_power_of_two().trailing_zeros(),
+        Operand::Reg(r) => most[r.0 as usize],
+        _ => 16,
+    }
+}
+
+fn magnitude_of(i: &Inst, most: &[u32]) -> u32 {
+    let of = |o: &Operand| magnitude_of_operand(o, most);
+    match i {
+        Inst::Mov { src, .. } => of(src),
+        Inst::Conv { kind: ConvKind::Zext, from: IrTy::I8, .. } => 8,
+        Inst::Conv { kind: ConvKind::Sext, from: IrTy::I8, .. } => 7,
+        Inst::Cmp { .. } => 0,
+        Inst::Bin { op, a, b, .. } => match (op, b) {
+            (BinOp::Add | BinOp::Sub, _) => of(a).max(of(b)) + 1,
+            (BinOp::Mul, _) => of(a) + of(b),
+            (BinOp::And, Operand::Imm(k)) if (0..0x4000).contains(&(k & 0xffff)) => of(b),
+            // (Of numbers of n bits and a sign comes such a one.)
+            (BinOp::And | BinOp::Or | BinOp::Xor, _) => of(a).max(of(b)) + 1,
+            (BinOp::Shl, Operand::Imm(k @ 0..=15)) => of(a) + *k as u32,
+            (BinOp::ShrS, Operand::Imm(k @ 0..=15)) => of(a).saturating_sub(*k as u32),
+            (BinOp::ShrU, Operand::Imm(k @ 1..=15)) => 16 - *k as u32,
+            _ => 16,
+        },
+        _ => 16,
+    }
+}

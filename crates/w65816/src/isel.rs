@@ -215,6 +215,8 @@ pub struct Around {
     live: crate::analysis::Liveness,
     /// Whether a register lives in X, and in Y, anywhere in each block.
     busy: Vec<[bool; 2]>,
+    /// See `analysis::magnitude`.
+    most: Vec<u32>,
 }
 
 impl Around {
@@ -227,7 +229,7 @@ impl Around {
             [Home::X, Home::Y].map(|h| there.iter().any(|r| al.homes[r.0 as usize] == h))
         };
         let busy = f.blocks.iter().enumerate().map(busy).collect();
-        Around { live, busy }
+        Around { live, busy, most: crate::analysis::magnitude(f) }
     }
 }
 
@@ -4088,6 +4090,35 @@ impl<'a> Gen<'a> {
             self.emit_cc_branch(cc, &lt, &lf);
             return;
         }
+        // Of two small numbers the difference has the sign it should have.
+        if cc.is_signed() && self.small(&a, &b) {
+            let (mut a, mut b, mut cc) = (a, b, cc);
+            match (cc, bi) {
+                (Cond::GtS | Cond::LeS, Some(k)) => {
+                    b = Operand::Imm(k + 1 & 0xffff);
+                    cc = if cc == Cond::GtS { Cond::GeS } else { Cond::LtS };
+                }
+                (Cond::GtS | Cond::LeS, None) if !self.fwd(&a) => {
+                    std::mem::swap(&mut a, &mut b);
+                    cc = cc.swap();
+                }
+                _ => {}
+            }
+            if b.imm() == Some(0) {
+                return self.cond_branch(cc, ty, &a, &b, &lt, &lf);
+            }
+            self.lda(&a, 0);
+            let s = self.src(&b, 0);
+            self.op_src("cmp", &s);
+            self.flags_a = false;
+            match cc {
+                Cond::GtS => self.i("beq", Mode::Label(lf)),
+                Cond::LeS => self.i("beq", Mode::Label(lt.clone())),
+                _ => {}
+            }
+            self.i(if matches!(cc, Cond::LtS | Cond::LeS) { "bmi" } else { "bpl" }, Mode::Label(lt));
+            return;
+        }
         if cc.is_signed() {
             if let Some(k) = bi {
                 // Flip the sign bits and compare unsigned.
@@ -4160,6 +4191,13 @@ impl<'a> Gen<'a> {
         self.op_src("cmp", &s);
         self.flags_a = false;
         self.emit_cc_branch(cc, &lt, &lf);
+    }
+
+    /// Neither's distance from the other can be more than a word holds.
+    fn small(&self, a: &Operand, b: &Operand) -> bool {
+        let most = |o| crate::analysis::magnitude_of_operand(o, &self.around.most);
+        let (a, b) = (most(a), most(b));
+        a.max(b) <= 14 && a.min(b) <= 13
     }
 
     fn signed_cmp8(&mut self, b: &Operand) {
