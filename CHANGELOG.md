@@ -25,6 +25,8 @@ First release for PVSnesLib projects.
 - Functions with variable arguments can be defined.
 - Source files need not be UTF-8.
 - The preprocessor follows C23 for `__VA_OPT__` and for rescanning.
+- An array declared twice with different sizes, as by code written for an older PVSnesLib,
+  is a warning.
 - `loomcc-emu`, a SNES emulator for tests, runs and checks compiled programs.
 - Wrong code, link errors and other faults fixed: F40 to F63 in
   [tests/docs/FINDINGS.md](tests/docs/FINDINGS.md), and the older F3, F4,

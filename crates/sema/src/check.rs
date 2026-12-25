@@ -714,6 +714,20 @@ impl Checker {
         if let Some(i) = existing {
             let g = &self.globals[i];
             let old = g.ty;
+            let sizes = |t: Ty| match self.types.kind(t) {
+                TyKind::Array(e, Some(n)) => Some((*e, *n)),
+                _ => None,
+            };
+            if let (Some((e, n)), Some((f, m))) = (sizes(old), sizes(ty)) {
+                // `extern u16 pad_keys[2];`, from an older PVSnesLib's header:
+                // 816-tcc says nothing to it. The larger one is safe.
+                if n != m && self.types.compatible(e, f) {
+                    let (a, b) = (self.types.display(old), self.types.display(ty));
+                    self.warn(loc, format!("'{name}' was declared with another size: '{b}' and '{a}'; it gets the larger one"));
+                    self.globals[i].ty = if n > m { old } else { ty };
+                    return GlobalId(i as u32);
+                }
+            }
             if !self.types.compatible(old, ty) && !self.composite_ok(old, ty) {
                 let (a, b) = (self.types.display(old), self.types.display(ty));
                 self.error(loc, format!("conflicting types for '{}' ('{}' vs '{}')", name, b, a));

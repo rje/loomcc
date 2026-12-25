@@ -217,6 +217,7 @@ pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool, 
                 pass!(licm::hoist_invariants(globals));
                 pass!(licm::walk_rows);
                 pass!(licm::strength_reduce);
+                pass!(count::compare_multiples);
                 pass!(count::simplify_counters);
                 pass!(dce::unseen);
             }

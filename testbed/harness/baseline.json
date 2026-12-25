@@ -1,7 +1,7 @@
 {
  "actor_body_step": {
-  "bytes": 1619,
-  "instructions": 2482
+  "bytes": 1533,
+  "instructions": 2075
  },
  "animation_pass": {
   "bytes": 158,
@@ -108,8 +108,8 @@
   "instructions": 727
  },
  "player_tick": {
-  "bytes": 4409,
-  "instructions": 3276
+  "bytes": 4343,
+  "instructions": 3262
  },
  "scene_trigger_scan": {
   "bytes": 159,

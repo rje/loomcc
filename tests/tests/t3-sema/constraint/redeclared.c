@@ -5,7 +5,7 @@ int T; // loomcc-error: different kind
 typedef int U;
 typedef char U; // loomcc-error: typedef redefinition
 extern int sized[3];
-extern int sized[4]; // loomcc-error: conflicting types
+extern int sized[4]; // loomcc-warning: another size
 int proto(int a, int a); // loomcc-error: (redefinition of parameter|parameter)
 int params(int a, char a) { return 0; } // loomcc-error: (redefinition of parameter|parameter)
 void f(int p)

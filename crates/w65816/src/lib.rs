@@ -6,6 +6,7 @@
 pub mod alloc;
 pub mod analysis;
 mod arith;
+mod around;
 pub mod asm;
 mod bounds;
 mod copies;
@@ -972,6 +973,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         t
     };
     let is_near = |g: &str| near_globals.contains(g);
+    let mut rewritten: Vec<(usize, Func)> = Vec::new();
     let frames = |slot_x| alloc::Frames { slot_x, near: &is_near };
     for &v in &post {
         if dyn_cand[v] {
@@ -1007,7 +1009,12 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
             let r = m.funcs[j].param_regs.get(k).copied().flatten()?;
             allocs_opt[j].as_ref().filter(|_| !is_dyn[j]).map(|a| a.homes[r.0 as usize])
         };
-        let a = alloc::allocate_ext(&m.funcs[v], DP_POOL, &clobber, &wants, frames(false));
+        let allocate = |f: &Func| alloc::allocate_ext(f, DP_POOL, &clobber, &wants, frames(false));
+        let mut a = allocate(&m.funcs[v]);
+        if let Some((f, better)) = opts.copies.then(|| around::put_away(&m.funcs[v], &a, &allocate)).flatten() {
+            rewritten.push((v, f));
+            a = better;
+        }
         let mut t = a.dp_used.clone();
         for &w in abi_result_words(&m.funcs[v]) {
             if !t.contains(&w) {
@@ -1030,6 +1037,11 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         allocs_opt[v] = Some(a);
     }
     let allocs: Vec<Alloc> = allocs_opt.into_iter().map(|a| a.unwrap()).collect();
+    let mut with_moves = m.clone();
+    for (v, f) in rewritten {
+        with_moves.funcs[v] = f;
+    }
+    let m = &with_moves;
     if std::env::var_os("LOOMCC_DEBUG_ALLOC").is_some() {
         for (f, a) in m.funcs.iter().zip(&allocs) {
             eprintln!("{}", loomcc_ir::print_func(f));

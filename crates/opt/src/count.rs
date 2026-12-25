@@ -257,6 +257,104 @@ fn one(f: &mut Func, loops: &[Loop], l: &Loop, defs: &[u32], places: &Places, id
     false
 }
 
+/// `if (i != j)` for counters of which each has a variable that is always
+/// `scale * i`, one scale for both: those can be compared instead, and with
+/// nothing else to do for them the counters go.
+pub fn compare_multiples(f: &mut Func) -> bool {
+    let equality = |i: &Inst| matches!(i, Inst::Cmp { cc: Cond::Eq | Cond::Ne, .. });
+    let asks = |b: &Block| b.insts.iter().any(equality) || matches!(b.term, Term::BrCmp { cc: Cond::Eq | Cond::Ne, .. });
+    if !f.blocks.iter().any(asks) {
+        return false;
+    }
+    let (loops, idom, defs, places) = (find_loops(f), dominators(f), def_counts(f), Places::of(f));
+    struct Pair {
+        i: VReg,
+        multiple: VReg,
+        scale: i64,
+        /// The most the counter holds, the block of both steps and the places
+        /// between them.
+        most: i64,
+        steps: (usize, std::ops::Range<usize>),
+        body: std::collections::BTreeSet<usize>,
+        readers: Vec<(usize, usize)>,
+    }
+    let bounds: Vec<Bound> = bounds(f).into_iter().filter(|b| b.limit.is_none()).collect();
+    let mut pairs: Vec<Pair> = vec![];
+    for l in &loops {
+        let vars = stepped(f, &loops, l, &defs, &places, &idom);
+        let first = |s: &Stepped| match &f.blocks[s.start.0].insts[s.start.1] {
+            Inst::Mov { src: Operand::Imm(v), .. } => Some(f.ty(s.reg).zext(*v)),
+            _ => None,
+        };
+        for i in &vars {
+            let Some(bound) = bounds.iter().find(|b| b.reg == i.reg && b.step == i.at) else { continue };
+            let (Some(from), by) = (first(i), f.ty(i.reg).sext(i.by)) else { continue };
+            for m in vars.iter().filter(|m| m.reg != i.reg && f.ty(m.reg) == IrTy::I16 && m.at.0 == i.at.0) {
+                let step = IrTy::I16.sext(m.by);
+                let scale = step / by;
+                let most = bound.most as i64;
+                if scale < 1 || scale * by != step || first(m) != Some(from * scale) || most * scale > 0xffff {
+                    continue;
+                }
+                // (The test that ends the loop is asked of the other as well.)
+                let readers = places.readers(i).into_iter().filter(|at| *at != (i.at.0, usize::MAX) && *at != i.start).collect();
+                let steps = (i.at.0, i.at.1.min(m.at.1)..i.at.1.max(m.at.1) + 1);
+                pairs.push(Pair { i: i.reg, multiple: m.reg, scale, most, steps, body: l.body.clone(), readers });
+            }
+        }
+    }
+    let sides = |at: (usize, usize)| -> Option<(Operand, Operand)> {
+        let b = &f.blocks[at.0];
+        match (b.insts.get(at.1), &b.term) {
+            (Some(Inst::Cmp { cc: Cond::Eq | Cond::Ne, a, b, .. }), _) => Some((a.clone(), b.clone())),
+            (None, Term::BrCmp { cc: Cond::Eq | Cond::Ne, a, b, .. }) => Some((a.clone(), b.clone())),
+            _ => None,
+        }
+    };
+    // What a comparison can ask instead, given which pairs there are.
+    let instead = |at: (usize, usize), pairs: &[Pair], scale: i64| -> Option<(Operand, Operand)> {
+        let (a, b) = sides(at)?;
+        let other = |o: &Operand| match o {
+            Operand::Reg(r) => pairs
+                .iter()
+                .find(|p| p.i == *r && p.scale == scale && p.body.contains(&at.0) && !(at.0 == p.steps.0 && p.steps.1.contains(&at.1)))
+                .map(|p| (Operand::Reg(p.multiple), p.most)),
+            Operand::Imm(v) if (0..=0xffff).contains(&(v * scale)) => Some((Operand::Imm(v * scale), 0)),
+            _ => None,
+        };
+        let (a, b) = (other(&a)?, other(&b)?);
+        (a.0.imm().is_none() || b.0.imm().is_none()).then_some((a.0, b.0))
+    };
+    loop {
+        let before = pairs.len();
+        let keep: Vec<bool> = pairs.iter().map(|p| p.readers.iter().all(|&at| instead(at, &pairs, p.scale).is_some())).collect();
+        let mut k = keep.into_iter();
+        pairs.retain(|_| k.next().unwrap());
+        if pairs.len() == before {
+            break;
+        }
+    }
+    let mut new = vec![];
+    for (n, p) in pairs.iter().enumerate() {
+        for &at in &p.readers {
+            // (Of several scales the first.)
+            if pairs[..n].iter().all(|q| q.i != p.i || q.scale == p.scale) {
+                new.extend(instead(at, &pairs, p.scale).map(|n| (at, n)));
+            }
+        }
+    }
+    let changed = !new.is_empty();
+    for (at, (x, y)) in new {
+        let block = &mut f.blocks[at.0];
+        let is = |ty: &mut IrTy, a: &mut Operand, b: &mut Operand| (*ty, *a, *b) = (IrTy::I16, x, y);
+        match (block.insts.get_mut(at.1), &mut block.term) {
+            (Some(Inst::Cmp { ty, a, b, .. }), _) | (None, Term::BrCmp { ty, a, b, .. }) => is(ty, a, b),
+            _ => unreachable!(),
+        }
+    }
+    changed
+}
+
 /// Another variable that is always `scale * i`, for a counter `i` that starts
 /// or ends at a variable: `scale * i < scale * limit` is the same question if
 /// neither product can be too large.

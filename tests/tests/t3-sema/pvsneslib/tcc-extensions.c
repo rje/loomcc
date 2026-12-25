@@ -20,3 +20,10 @@ int main(void) {
   CHECK(angle == 255 && last(4) == 5);
   return 0;
 }
+
+// An array declared as a header of another PVSnesLib version has it.
+extern unsigned short keys[2];
+extern unsigned short keys[5]; // loomcc-warning: another size
+char five_keys[sizeof keys == 10 ? 1 : -1];
+extern unsigned short keys[2]; // loomcc-warning: another size
+char still_five[sizeof keys == 10 ? 1 : -1];
