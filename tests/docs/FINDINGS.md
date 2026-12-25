@@ -380,7 +380,7 @@ Tests: `t3-sema/robust/*.c`, `t5-snes/unsupported/*.c`.
 
 Fixed in loomcc d1ab81f.
 
-### F37. Compile time on huge functions (open; low priority)
+### F37. Compile time on huge functions (mostly fixed; low priority)
 
 The debug build takes 90 s at `-S` for `gcc.c-torture/compile/20001226-1.c`
 and over 120 s for `limits-caselabels.c` (10,000 case labels): the backend's
@@ -395,6 +395,12 @@ byte-identical). Release build: `20001226-1.c` 83 s to 7.9 s,
 sized by its initializer is now bounded by the 16 MiB address space too
 (`large-size-array-2.c` laid out an 8 GiB object). Still slow:
 `limits-fndefn.c`, a function with 100,000 parameters (over 10 minutes).
+
+Later (788d4f0): the search for registers to keep in X and Y computed the
+liveness of all registers for each one. A function of 2,500 statements and
+`if`s now takes 1.7 s instead of 37 s, with the same output. Thousands of
+variables or parameters in use at the same time are still slow (3,000: 9 s);
+their code does not fit a ROM bank.
 
 ### F38. Branching on a shift by a variable count tested the loop counter (rom; 4903574)
 

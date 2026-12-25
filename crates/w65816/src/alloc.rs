@@ -340,6 +340,7 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
                 }
             }
         }
+        let mentioned = mentions(f);
         let mut in_reg: Vec<(u32, IdxReg)> = Vec::new();
         for reg in [IdxReg::Y, IdxReg::X] {
             let mut cands: Vec<u32> = (0..n as u32)
@@ -360,7 +361,7 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
             });
             for v in cands {
                 let clash = in_reg.iter().any(|&(o, r2)| r2 == reg && adj[v as usize].contains(&o));
-                if clash || !reg_free(f, &lv, VReg(v), reg, slot_x) {
+                if clash || !reg_free(f, &lv, VReg(v), &mentioned[v as usize], reg, slot_x) {
                     continue;
                 }
                 homes[v as usize] = if reg == IdxReg::X { Home::X } else { Home::Y };
@@ -521,32 +522,42 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
     Alloc { homes, forwarded, folded, clean8, uses, param_offsets, sret_offset, slot_offsets, frame_size, dp_used, param_copies }
 }
 
-/// Can `v` live in `reg` from its definitions to its last uses?
-fn reg_free(f: &Func, lv: &Liveness, v: VReg, reg: IdxReg, slot_x: bool) -> bool {
+/// For each register, the blocks that use or define it.
+fn mentions(f: &Func) -> Vec<Vec<usize>> {
+    let mut at = vec![Vec::new(); f.vregs.len()];
     for (bi, b) in f.blocks.iter().enumerate() {
-        let after = live_after(f, lv, bi);
-        for (k, inst) in b.insts.iter().enumerate() {
-            let used = inst.uses().contains(&v);
-            let live_out = after[k].get(v.0);
-            let defd = inst.def() == Some(v);
-            let live_in = used || (live_out && !defd);
-            if !live_in && !live_out && !defd {
-                continue;
+        for r in b.insts.iter().flat_map(|i| i.uses().into_iter().chain(i.def())).chain(b.term.uses()) {
+            let v: &mut Vec<usize> = &mut at[r.0 as usize];
+            if v.last() != Some(&bi) {
+                v.push(bi);
             }
-            if live_in && inst_uses_reg_ext(f, inst, reg, v, slot_x) {
-                return false;
-            }
-            // Wide (32-bit/pointer) results written through X.
-            if defd && live_in && matches!(inst, Inst::Call { .. }) {
-                return false;
-            }
-        }
-        let t_live = b.term.uses().contains(&v) || lv.live_out[bi].get(v.0);
-        if t_live && term_uses_reg(f, &b.term, reg) {
-            return false;
         }
     }
-    true
+    at
+}
+
+/// Can `v` live in `reg` from its definitions to its last uses?
+/// `mentioned`: the blocks that use or define it (in order).
+fn reg_free(f: &Func, lv: &Liveness, v: VReg, mentioned: &[usize], reg: IdxReg, slot_x: bool) -> bool {
+    f.blocks.iter().enumerate().all(|(bi, b)| {
+        if !lv.live_out[bi].get(v.0) && mentioned.binary_search(&bi).is_err() {
+            return true;
+        }
+        let mut live = lv.live_out[bi].get(v.0) || b.term.uses().contains(&v);
+        if live && term_uses_reg(f, &b.term, reg) {
+            return false;
+        }
+        for inst in b.insts.iter().rev() {
+            let defd = inst.def() == Some(v);
+            let live_in = (live && !defd) || inst.uses().contains(&v);
+            // Wide (32-bit/pointer) results written through X.
+            if live_in && (inst_uses_reg_ext(f, inst, reg, v, slot_x) || defd && matches!(inst, Inst::Call { .. })) {
+                return false;
+            }
+            live = live_in;
+        }
+        true
+    })
 }
 
 /// 8-bit registers whose every definition leaves a zero high byte in the
