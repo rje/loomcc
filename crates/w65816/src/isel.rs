@@ -2323,13 +2323,22 @@ impl<'a> Gen<'a> {
                 }
                 self.sta_reg(dst, 0);
                 if self.width(to) == 2 {
-                    // High word: all copies of the sign bit.
-                    self.i("asl", Mode::Acc);
-                    self.i("lda", Mode::Imm(w(0)));
-                    self.i("sbc", Mode::Imm(w(0)));
-                    self.i("eor", Mode::Imm(w(0xffff)));
-                    self.acc = None;
-                    self.sta_reg(dst, 1);
+                    // High word: 0, or one less.
+                    let high = match self.home(dst) {
+                        Home::Dp(d) => Mode::Dp(d + 2),
+                        Home::Frame(off) => self.frame_mode(off + 2),
+                        _ => return,
+                    };
+                    if !self.flags_a {
+                        self.i("cmp", Mode::Imm(w(0)));
+                    }
+                    self.stz_reg(dst, 1);
+                    let skip = self.fresh();
+                    self.i("bpl", Mode::Label(skip.clone()));
+                    self.i("dec", high);
+                    self.label(skip);
+                    self.acc = Some(Val::Reg(dst, 0));
+                    self.flags_a = false;
                 }
             }
         }
@@ -4320,6 +4329,23 @@ impl<'a> Gen<'a> {
             };
             return self.cond_branch(c, IrTy::I16, a, b, &lt, &lf);
         }
+        if a.imm().is_some() && b.imm().is_none() {
+            return self.cond_branch_wide(cc.swap(), ty, b, a, &lt, &lf);
+        }
+        if let Some(k) = b.imm().filter(|_| a.imm().is_none()) {
+            let top = if cc.is_signed() { 0x7fff_ffff } else { 0xffff_ffff };
+            let k = k & 0xffff_ffff;
+            let (cc, k) = match cc {
+                Cond::GtS if k != top => (Cond::GeS, k + 1 & 0xffff_ffff),
+                Cond::GtU if k != top => (Cond::GeU, k + 1),
+                Cond::LeS if k != top => (Cond::LtS, k + 1 & 0xffff_ffff),
+                Cond::LeU if k != top => (Cond::LtU, k + 1),
+                c => (c, k),
+            };
+            if matches!(cc, Cond::LtS | Cond::GeS | Cond::LtU | Cond::GeU) && (cc.is_signed() || k != 0) && self.branch_by_high_word(cc, a, k, &lt, &lf) {
+                return;
+            }
+        }
         // 32-bit relational: a full subtract; Gt/Le by swapping operands.
         let (x, y, c) = match cc {
             Cond::GtS | Cond::LeS | Cond::GtU | Cond::LeU => (b.clone(), a.clone(), cc.swap()),
@@ -4347,6 +4373,50 @@ impl<'a> Gen<'a> {
                 self.i(if c == Cond::LtS { "bmi" } else { "bpl" }, Mode::Label(lt));
             }
             _ => unreachable!(),
+        }
+    }
+
+    /// `a < k` or `a >= k`, 32 bits, where the high word decides alone or with
+    /// a look at whether the low one is 0.
+    fn branch_by_high_word(&mut self, cc: Cond, a: &Operand, k: i64, lt: &str, lf: &str) -> bool {
+        let (less, high) = (matches!(cc, Cond::LtS | Cond::LtU), k >> 16);
+        if cc.is_signed() && k == 1 {
+            // (Not above 0; above 0.)
+            self.lda_flags(a, 1);
+            self.i("bmi", Mode::Label(if less { lt } else { lf }.to_string()));
+            let s = self.src(a, 0);
+            self.op_src("ora", &s);
+            self.acc = None;
+            self.i(if less { "beq" } else { "bne" }, Mode::Label(lt.to_string()));
+            return true;
+        }
+        if k & 0xffff != 0 {
+            return false;
+        }
+        if cc.is_signed() && high == 0 {
+            self.lda_flags(a, 1);
+            self.i(if less { "bmi" } else { "bpl" }, Mode::Label(lt.to_string()));
+            return true;
+        }
+        self.lda(a, 1);
+        let mut high = high;
+        if cc.is_signed() {
+            self.i("eor", Mode::Imm(w(0x8000)));
+            self.acc = None;
+            high ^= 0x8000;
+        }
+        self.i("cmp", Mode::Imm(w(high)));
+        self.flags_a = false;
+        self.i(if less { "bcc" } else { "bcs" }, Mode::Label(lt.to_string()));
+        true
+    }
+
+    /// A = word k of the operand, with N and Z by it.
+    fn lda_flags(&mut self, o: &Operand, k: u32) {
+        self.lda(o, k);
+        if !self.flags_a {
+            self.i("cmp", Mode::Imm(w(0)));
+            self.flags_a = true;
         }
     }
 

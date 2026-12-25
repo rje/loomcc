@@ -207,6 +207,10 @@ pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool, 
                 pass!(licm::strength_reduce);
                 pass!(count::simplify_counters);
             }
+            if level >= 2 {
+                // (An inlined function's result had been behind a pointer.)
+                pass!(split::split_slots);
+            }
             pass!(cfg::simplify);
             if *f == before {
                 break;
