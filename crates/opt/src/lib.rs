@@ -236,7 +236,7 @@ pub fn optimize_module(m: &mut Module, opts: &Options) {
         }
     }
     if opts.level >= 1 {
-        inline::remove_dead_functions(m);
+        inline::remove_dead(m, opts.public.as_ref());
     }
     if opts.level >= 2 {
         late::finish(m, opts.check);

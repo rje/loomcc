@@ -2,6 +2,7 @@
 // loomcc-int: 16
 // loomcc-skip-mode: ir
 // loomcc-ref:
+// loomcc-skip-mode: own
 // PVSnesLib's setModeHdmaGradient reads its argument one byte too high (F55).
 // It writes pairs of a line count and a brightness, the first of which is the
 // argument.

@@ -82,7 +82,10 @@ def script(steps, folder):
 
 def build(game, work, rules, link=False):
     shutil.copytree(HERE / game, work, symlinks=False)
-    env = dict(os.environ, LOOMCC=str(LOOMCC), LOOMCC_LINK=str(int(link)), PYTHONDONTWRITEBYTECODE="1")
+    # The state is read by name, also what the game does not use.
+    state = json.loads((HERE / game / "game.json").read_text())["state"]
+    flags = " ".join(["-Wno-pointer-sign", *(f"--export={n}" for n in state)])
+    env = dict(os.environ, LOOMCC=str(LOOMCC), LOOMCCFLAGS=flags, LOOMCC_LINK=str(int(link)), PYTHONDONTWRITEBYTECODE="1")
     r = subprocess.run(["make", *([f"RULES={rules}"] if rules else [])], cwd=work, env=env, capture_output=True, text=True, errors="replace")
     roms = list(work.glob("*.sfc"))
     if r.returncode or not roms:

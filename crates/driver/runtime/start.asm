@@ -8,7 +8,25 @@
 ; What compiled code keeps in direct page, $00-$2F: its own, and one more for
 ; interrupts.
 .RAMSECTION "lcc.direct" BANK 0 SLOT 1 ORGA 0 FORCE
-lcc_direct dsb 48
+lcc_direct dsb 0
+; (Hand-written assembly knows them by 816-tcc's names.)
+tcc__r0 dsb 2
+tcc__r0h dsb 2
+tcc__r1 dsb 2
+tcc__r1h dsb 2
+tcc__r2 dsb 2
+tcc__r2h dsb 2
+tcc__r3 dsb 2
+tcc__r3h dsb 2
+tcc__r4 dsb 2
+tcc__r4h dsb 2
+tcc__r5 dsb 2
+tcc__r5h dsb 2
+tcc__r9 dsb 2
+tcc__r9h dsb 2
+tcc__r10 dsb 2
+tcc__r10h dsb 2
+lcc_direct_rest dsb 16
 .ENDS
 .RAMSECTION "lcc.direct.interrupt" BANK 0 SLOT 1 ALIGN 256 KEEP
 lcc_direct_interrupt dsb 48

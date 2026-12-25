@@ -4,7 +4,7 @@
 // loomcc-expect-output: movement-collision.expected-output
 // loomcc-asm-sources: ../loom-d88b68b/runtime/backends/pvsneslib/src/movement.asm movement-collision.stubs.asm
 // loomcc-ref: tcc-rom
-// loomcc-skip-mode: ir
+// loomcc-skip-mode: ir own
 // loomcc-max-frames: 3600
 // loomcc-source: Loom d88b68b runtime/src/movement.c and runtime/backends/pvsneslib/src/movement.asm (see ../loom-d88b68b/PROVENANCE)
 // T6 stage 2: the collision queries every body step makes. The box test

@@ -167,7 +167,8 @@ fn read_symbol(sym: &str, name: &str) -> Option<u32> {
         let mut it = line.split_whitespace();
         let (Some(a), Some(n)) = (it.next(), it.next()) else { continue };
         if n == name {
-            return u32::from_str_radix(a, 16).ok();
+            // (wlalink writes 7e2000, loomcc 7e:2000.)
+            return u32::from_str_radix(&a.replace(':', ""), 16).ok();
         }
     }
     None
@@ -428,6 +429,41 @@ pub fn link_and_run(tools: &Tools, dir: &Path, units: &[PathBuf], max_frames: u3
             Err(fault) => return RomOutcome::Fail(fault),
         },
     };
+    judge(v, expected)
+}
+
+/// Runs a ROM of mode `own`; and what it printed.
+pub fn run_own(dir: &Path, max_frames: u32) -> (RomOutcome, String) {
+    let run = || -> Result<(RomOutcome, String), String> {
+        let sym = std::fs::read_to_string(dir.join("test.sym")).map_err(|e| e.to_string())?;
+        let find = |name: &str| read_symbol(&sym, name).ok_or(format!("{name} missing from test.sym"));
+        // A program that prints nothing has no buffer for it.
+        let text = find("loomcc_out_len").and_then(|n| Ok((n, find("loomcc_out_buf")?)));
+        let mut s = loomcc_emu::Snes::new(std::fs::read(dir.join("test.sfc")).map_err(|e| e.to_string())?, 0x55)?;
+        s.draw = false;
+        let done = find("test_done")?;
+        while s.frame < max_frames as u64 && s.peek16(done) != 1 && s.faults.is_empty() {
+            s.run_frame();
+        }
+        if let Some(f) = s.faults.first() {
+            return Ok((RomOutcome::Fail(format!("fault at ${:02x}:{:04x}: {}", f.pc >> 16, f.pc & 0xffff, f.what)), String::new()));
+        }
+        let word = |name: &str| find(name).map(|a| s.peek16(a));
+        let printed: Vec<u8> = text.map_or(vec![], |(n, buf)| (0..s.peek16(n).min(4096) as u32).map(|i| s.peek(buf + i)).collect());
+        let v = Verdict {
+            frames: s.frame,
+            done: s.peek16(done) as i64,
+            status: word("test_status")? as i64,
+            result: word("test_result")? as i16 as i64,
+            out_len: 0,
+            window: vec![],
+        };
+        Ok((judge(v, None), String::from_utf8_lossy(&printed).into_owned()))
+    };
+    run().unwrap_or_else(|e| (RomOutcome::Broken(e), String::new()))
+}
+
+fn judge(v: Verdict, expected: Option<&[u8]>) -> RomOutcome {
     let Verdict { frames, done: d, status: s, result: r, out_len: outlen, window } = v;
     if d != 1 {
         return RomOutcome::Fail(format!("did not finish within {} frames (status {:04x})", frames, s));

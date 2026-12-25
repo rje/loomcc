@@ -290,66 +290,48 @@ pub fn inline_call(f: &mut Func, bi: usize, k: usize, g: &Func) {
     }
 }
 
-/// Drops non-exported functions nothing references.
-pub fn remove_dead_functions(m: &mut Module) {
-    loop {
-        let mut referenced = HashSet::new();
-        for f in &m.funcs {
-            for b in &f.blocks {
-                let mut direct: Vec<String> = Vec::new();
-                let mut globals: Vec<String> = Vec::new();
-                let mut refs = |o: &Operand| {
-                    if let Operand::Global(g, _) = o {
-                        globals.push(g.clone());
-                    }
-                };
-                for i in &b.insts {
-                    if let Inst::Call { callee: Callee::Direct(n), .. } = i {
-                        direct.push(n.clone());
-                    }
-                    match i {
-                        Inst::Mov { src, .. } => refs(src),
-                        Inst::Bin { a, b, .. } | Inst::Cmp { a, b, .. } => {
-                            refs(a);
-                            refs(b);
-                        }
-                        Inst::Un { a, .. } => refs(a),
-                        Inst::Conv { src, .. } => refs(src),
-                        Inst::Store { src, .. } => refs(src),
-                        Inst::Call { args, callee, .. } => {
-                            for a in args {
-                                refs(a);
-                            }
-                            if let Callee::Indirect(o) = callee {
-                                refs(o);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                match &b.term {
-                    Term::Ret(Some(o)) | Term::Br { cond: o, .. } | Term::Switch { val: o, .. } => refs(o),
-                    Term::BrCmp { a, b, .. } => {
-                        refs(a);
-                        refs(b);
-                    }
-                    _ => {}
-                }
-                referenced.extend(direct);
-                referenced.extend(globals);
-            }
+/// Drops the functions and variables that nothing left in the program needs.
+/// `public` holds the names that code outside it may use, when that is known.
+pub fn remove_dead(m: &mut Module, public: Option<&HashSet<String>>) {
+    let known = |n: &str| public.is_none_or(|p| p.contains(n));
+    let mut work: Vec<&str> = m.funcs.iter().filter(|f| f.exported || f.interrupt || f.name == "main").map(|f| f.name.as_str()).collect();
+    work.extend(m.globals.iter().filter(|g| g.exported && known(&g.name)).map(|g| g.name.as_str()));
+    let funcs: HashMap<&str, &Func> = m.funcs.iter().map(|f| (f.name.as_str(), f)).collect();
+    let globals: HashMap<&str, &Global> = m.globals.iter().map(|g| (g.name.as_str(), g)).collect();
+    let mut needed: HashSet<String> = HashSet::new();
+    while let Some(name) = work.pop() {
+        if !needed.insert(name.into()) {
+            continue;
         }
-        for g in &m.globals {
-            if let Some((_, relocs)) = &g.init {
-                for r in relocs {
-                    referenced.insert(r.target.clone());
-                }
+        let relocs = globals.get(name).and_then(|g| g.init.as_ref());
+        work.extend(relocs.iter().flat_map(|i| &i.1).map(|r| r.target.as_str()));
+        let mut operand = |o: &Operand| {
+            if let Operand::Global(g, _) = o {
+                work.extend(globals.get(g.as_str()).map(|g| g.name.as_str()).or(funcs.get(g.as_str()).map(|f| f.name.as_str())));
             }
-        }
-        let before = m.funcs.len();
-        m.funcs.retain(|f| f.exported || f.address_taken || f.interrupt || f.name == "main" || referenced.contains(&f.name));
-        if m.funcs.len() == before {
-            break;
+        };
+        let blocks = funcs.get(name).map_or(&[][..], |f| &f.blocks);
+        blocks.iter().flat_map(|b| b.insts.iter().flat_map(|i| i.operands()).chain(b.term.operands())).for_each(&mut operand);
+        for i in blocks.iter().flat_map(|b| &b.insts) {
+            let mut at = |a: &Addr| {
+                if let Base::Global(g) = &a.base {
+                    work.extend(globals.get(g.as_str()).map(|g| g.name.as_str()));
+                }
+            };
+            match i {
+                Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } | Inst::Memset { dst: addr, .. } => at(addr),
+                Inst::Memcpy { dst, src, .. } => [dst, src].into_iter().for_each(at),
+                Inst::Call { callee, sret, .. } => {
+                    sret.iter().for_each(at);
+                    if let Callee::Direct(n) = callee {
+                        work.extend(funcs.get(n.as_str()).map(|f| f.name.as_str()));
+                    }
+                }
+                _ => {}
+            }
         }
     }
+    drop((funcs, globals));
+    m.funcs.retain(|f| needed.contains(&f.name));
+    m.globals.retain(|g| g.init.is_none() || needed.contains(&g.name));
 }

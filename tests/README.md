@@ -145,7 +145,7 @@ Directives live in comments so every compiler ignores them; each is
 | `loomcc-expect-output: <file>` | run tests: the expected output is this file's bytes |
 | `loomcc-expect-match: <regex>` / `loomcc-expect-no-match: <regex>` | preprocess tests: the `-E` output, line markers removed, must (not) match (Rust regex syntax; GCC's dg-final scan-file patterns) |
 | `loomcc-int: agnostic \| 16` | run tests: whether the result is the same with 32-bit int (required for `run`) |
-| `loomcc-skip-mode: ir rom host ...` | modes or references that do not apply |
+| `loomcc-skip-mode: ir rom own host ...` | modes or references that do not apply; `rom` includes `own` |
 | `loomcc-extra-sources: b.c` | more C sources, compiled by the compiler under test and linked in |
 | `loomcc-tcc-sources: c.c` | C sources always compiled by 816-tcc (interop tests) |
 | `loomcc-asm-sources: d.asm` | hand-written WLA-DX units linked into ROM runs |

@@ -4,7 +4,7 @@
 // loomcc-expect-output: frame-shell.expected-output
 // loomcc-asm-sources: ../loom-d88b68b/runtime/backends/pvsneslib/src/vblank.asm ../loom-d88b68b/runtime/backends/pvsneslib/src/oam.asm frame-shell.stubs.asm
 // loomcc-ref: tcc-rom
-// loomcc-skip-mode: ir
+// loomcc-skip-mode: ir own
 // loomcc-max-frames: 3600
 // loomcc-source: Loom d88b68b runtime/backends/pvsneslib/src/runtime-adapter.c, frame-transaction.c, vblank.asm and oam.asm (see ../loom-d88b68b/PROVENANCE)
 // T6 stage 2: the PVSnesLib frame shell with NMI running. Commits are

@@ -2,6 +2,7 @@
 // loomcc-int: 16
 // loomcc-skip-mode: ir
 // loomcc-ref: tcc-rom
+// loomcc-skip-mode: own
 // Variables shared with an interrupt handler, not declared volatile. C lets a
 // compiler read them once; no SNES game expects that (F58).
 #include "loomcc-test.h"

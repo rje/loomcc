@@ -2,6 +2,7 @@
 // loomcc-int: 16
 // loomcc-skip-mode: ir
 // loomcc-nmi: everywhere
+// loomcc-skip-mode: own
 // The handler put into PVSnesLib's nmi_handler without nmiSet().
 #include "loomcc-test.h"
 extern void *nmi_handler;

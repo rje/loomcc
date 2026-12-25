@@ -85,6 +85,11 @@ pub fn plan(_i: usize, id: &str, path: &Path, t: &Test, cfg: &Config) -> Vec<Job
             }
             jobs.push(mk(m));
         }
+        // Only when asked for, and without what is another compiler's.
+        let own = cfg.modes.iter().flatten().any(|s| s == "own");
+        if own && t.action == Action::Run && t.tcc_sources.is_empty() && !t.skip_modes.iter().any(|s| s == "rom" || s == "own") {
+            jobs.push(mk("own"));
+        }
     }
     if let Some(sel) = &cfg.refs {
         let wanted: Vec<String> = match &t.refs {
@@ -117,7 +122,7 @@ pub fn set_probes(p: Vec<(String, bool)>) {
 }
 
 fn probe_ok(mode: &str) -> bool {
-    let m = if mode == "rom" { "S" } else { mode };
+    let m = if matches!(mode, "rom" | "own") { "S" } else { mode };
     PROBES.get().is_none_or(|v| v.iter().find(|(n, _)| n == m).is_none_or(|(_, ok)| *ok))
 }
 
@@ -130,7 +135,7 @@ pub fn probe_loomcc(cfg: &Config, needed: &[&str]) -> Vec<(String, bool)> {
     let src = dir.join("probe.c");
     let _ = std::fs::write(&src, "int loomcc_probe_x;\nint main(void) { return 0; }\n");
     let mut out = Vec::new();
-    let mut want: Vec<&str> = needed.iter().map(|m| if *m == "rom" { "S" } else { *m }).collect();
+    let mut want: Vec<&str> = needed.iter().map(|m| if matches!(*m, "rom" | "own") { "S" } else { *m }).collect();
     want.sort();
     want.dedup();
     for m in want {
@@ -475,6 +480,29 @@ fn run_loomcc(job: &Job, t: &Test, cfg: &Config, work: &Path, log: &mut String) 
             let mut outcome = rom::link_and_run(&cfg.tools, work, &units, max_frames, t.expect_output.as_deref(), fill, log);
             if t.nmi_everywhere && cfg.tools.emulator.is_none() && matches!(outcome, rom::RomOutcome::Pass) {
                 outcome = rom::nmi_everywhere(work, max_frames, fill);
+            }
+            rom_verdict(outcome)
+        }
+        // No other tool: a ROM from loomcc alone, with its own library.
+        "own" => {
+            let mut args: Vec<String> = cfg.opt_level.iter().cloned().collect();
+            args.extend(rom_flags(t, cfg));
+            args.extend(["--standalone".into(), "--generated-header".into(), "--entry=loomcc_own_harness".into(), file.clone()]);
+            args.extend(t.extra_sources.iter().chain(&t.asm_sources).cloned());
+            args.push(cfg.tools.harness_rom.join("own.c").display().to_string());
+            args.extend(["-o".into(), work.join("test.sfc").display().to_string()]);
+            let out = exec::run(lc, &args, dir, timeout(t, 180));
+            rom::log_cmd(log, &out);
+            if !out.ok() {
+                return Res::Fail(format!("loomcc failed ({}): {}", out.describe(), rom::error_lines(&out.stderr, 3)));
+            }
+            let max_frames = t.max_frames.unwrap_or(300);
+            let (mut outcome, printed) = rom::run_own(work, max_frames);
+            if let (rom::RomOutcome::Pass, Res::Fail(why)) = (&outcome, check_stdout(t, &printed)) {
+                outcome = rom::RomOutcome::Fail(why);
+            }
+            if t.nmi_everywhere && matches!(outcome, rom::RomOutcome::Pass) {
+                outcome = rom::nmi_everywhere(work, max_frames, 0x55);
             }
             rom_verdict(outcome)
         }
