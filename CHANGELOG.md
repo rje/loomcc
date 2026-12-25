@@ -39,7 +39,7 @@ First release for PVSnesLib projects.
   are several times as fast; `(long)x * y` of two words, signed or not, has a
   routine of its own that takes about 150 cycles. A game with a lot of
   fixed-point numbers needs a quarter of the time for a tick.
-- Much faster code: the six games below need 35% less time for a tick than before these
+- Much faster code: the six games below need 39% less time for a tick than before these
   changes. Pointers that can only point at variables have 16 bits and go through an index register;
   loops over arrays of structures step a pointer or an offset, and test it, instead of counting
   beside it; a loop goes to its next round without jumping over its own code. Values and loads are
@@ -52,6 +52,10 @@ First release for PVSnesLib projects.
   the bytes; PVSnesLib's variables are known to be near. Small functions
   are copied into short loops; a loop along a row of a map, `row[x]` and `row[x + 1]`, steps one
   pointer; `map[y >> 4][x >> 4]` shifts each position once.
+  Loops that fill or copy bytes move two at a time; `list[i] = list[j]` and `e[i].x += e[i].dx` have
+  no detour through direct page, for `long` members too; `1 << (row * 4 + column)` is a look into a
+  table; tests of small signed numbers, of `long` against constants, and of a signed byte's sign are
+  one compare.
 - `-g` labels the code with the lines of C it comes from, and `loomcc-emu run
   --profile game.sym` shows which functions and lines take the time; see
   [docs/PVSNESLIB.md](docs/PVSNESLIB.md#finding-what-is-slow).
