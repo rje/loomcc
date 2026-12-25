@@ -13,7 +13,10 @@ use std::collections::{HashMap, HashSet};
 
 /// A set of registers, flags and direct-page bytes $00-$2F.
 type Set = u64;
-const A: Set = 1 << 48;
+/// A's lower half, the upper one, and both.
+const LOW: Set = 1 << 48;
+const HIGH: Set = 1 << 54;
+const A: Set = LOW | HIGH;
 const X: Set = 1 << 49;
 const Y: Set = 1 << 50;
 const C: Set = 1 << 51;
@@ -84,28 +87,28 @@ fn effect(mnem: &str, mode: &Mode, narrow: bool, outside: Outside) -> (Set, Set)
         Mode::Abs(Expr::Num(n)) if n & 0xffff < 0x100 => DP,
         _ => 0,
     };
-    // An 8-bit result leaves the upper half of A as it was.
-    let to_a = if narrow { 0 } else { A };
+    // In 8 bits the upper half of A is neither read nor written.
+    let a = if narrow { LOW } else { A };
     let load = place | vague;
     let (reads, writes) = match mnem {
-        "lda" => (load, to_a | NZ),
+        "lda" => (load, a | NZ),
         "ldx" => (load, X | NZ),
         "ldy" => (load, Y | NZ),
-        "sta" => (A, place),
+        "sta" => (a, place),
         "stx" => (X, place),
         "sty" => (Y, place),
         "stz" => (0, place),
-        "and" | "ora" | "eor" => (A | load, to_a | NZ),
-        "adc" | "sbc" => (A | C | load, to_a | NZ | C | V),
-        "cmp" => (A | load, NZ | C),
+        "and" | "ora" | "eor" => (a | load, a | NZ),
+        "adc" | "sbc" => (a | C | load, a | NZ | C | V),
+        "cmp" => (a | load, NZ | C),
         "cpx" => (X | load, NZ | C),
         "cpy" => (Y | load, NZ | C),
         // (With a constant only Z changes.)
-        "bit" if matches!(mode, Mode::Imm(_)) => (A, 0),
-        "bit" => (A | load, NZ | V),
-        "inc" | "dec" if *mode == Mode::Acc => (A, to_a | NZ),
-        "asl" | "lsr" if *mode == Mode::Acc => (A, to_a | NZ | C),
-        "rol" | "ror" if *mode == Mode::Acc => (A | C, to_a | NZ | C),
+        "bit" if matches!(mode, Mode::Imm(_)) => (a, 0),
+        "bit" => (a | load, NZ | V),
+        "inc" | "dec" if *mode == Mode::Acc => (a, a | NZ),
+        "asl" | "lsr" if *mode == Mode::Acc => (a, a | NZ | C),
+        "rol" | "ror" if *mode == Mode::Acc => (a | C, a | NZ | C),
         "inc" | "dec" => (load, place | NZ),
         "asl" | "lsr" => (load, place | NZ | C),
         "rol" | "ror" => (load | C, place | NZ | C),
@@ -113,8 +116,8 @@ fn effect(mnem: &str, mode: &Mode, narrow: bool, outside: Outside) -> (Set, Set)
         "iny" | "dey" => (Y, Y | NZ),
         "tax" => (A, X | NZ),
         "tay" => (A, Y | NZ),
-        "txa" => (X, to_a | NZ),
-        "tya" => (Y, to_a | NZ),
+        "txa" => (X, a | NZ),
+        "tya" => (Y, a | NZ),
         "txy" => (X, Y | NZ),
         "tyx" => (Y, X | NZ),
         "xba" => (A, A | NZ),
@@ -126,10 +129,10 @@ fn effect(mnem: &str, mode: &Mode, narrow: bool, outside: Outside) -> (Set, Set)
             _ => (ALL, 0),
         },
         "nop" => (0, 0),
-        "pha" => (A, 0),
+        "pha" => (a, 0),
         "phx" => (X, 0),
         "phy" => (Y, 0),
-        "pla" => (0, to_a | NZ),
+        "pla" => (0, a | NZ),
         "plx" => (0, X | NZ),
         "ply" => (0, Y | NZ),
         "phb" | "pea" => (0, 0),
@@ -238,6 +241,108 @@ fn loaded_again(lines: &[Line], narrow: &[bool], live: &[Set], gone: &mut [bool]
     }
 }
 
+/// Work in 16 bits of which only the lower half goes on into an 8-bit section
+/// is done in that section: `sep` moves up over it. Where it gets to a `rep`,
+/// both can go.
+fn narrow_before(lines: &mut Vec<Line>, live: &[Set], volatile: &HashSet<String>) -> bool {
+    let sep = |l: &Line| matches!(l, Line::Inst { mnem: "sep", mode: Mode::Imm(Expr::Num(0x20)), .. });
+    let rep = |l: &Line| matches!(l, Line::Inst { mnem: "rep", mode: Mode::Imm(Expr::Num(0x20)), .. });
+    // The byte `off` further on: of a word that may be read in part.
+    let byte = |m: &Mode, off: i64| -> Option<Mode> {
+        let next = |e: &Expr| match e {
+            Expr::Sym(n, o) if !volatile.contains(n) => Some(Expr::Sym(n.clone(), o + off)),
+            _ => None,
+        };
+        Some(match m {
+            Mode::Dp(d) => Mode::Dp(d + off as u8),
+            Mode::Abs(e) => Mode::Abs(next(e)?),
+            Mode::AbsX(e) => Mode::AbsX(next(e)?),
+            Mode::AbsY(e) => Mode::AbsY(next(e)?),
+            Mode::Long(e) => Mode::Long(next(e)?),
+            Mode::LongX(e) => Mode::LongX(next(e)?),
+            Mode::Imm(Expr::Num(n)) => Mode::Imm(Expr::Num(n >> (8 * off) & 0xff)),
+            _ => return None,
+        })
+    };
+    // Before the line A is a byte, by the `and` that its shifts come after.
+    let small = |lines: &[Line], k: usize| {
+        let and = lines[..k].iter().rev().find(|l| !matches!(l, Line::Inst { mnem: "lsr", mode: Mode::Acc, .. }));
+        matches!(and, Some(Line::Inst { mnem: "and", mode: Mode::Imm(Expr::Num(n)), .. }) if *n & 0xffff < 0x100)
+    };
+    let mut did = false;
+    // (From the last one on, so that `live` goes on telling of the lines before.)
+    for e in (0..lines.len()).rev() {
+        if !sep(&lines[e]) || live[e] & (HIGH | NZ | C | V) != 0 {
+            continue;
+        }
+        // What the lines before become, last to first.
+        let mut new: Vec<Line> = vec![];
+        let mut start = e;
+        // Is there anything that gets shorter?
+        let mut gain = false;
+        while start > 0 {
+            let k = start - 1;
+            let Line::Inst { mnem, mode, at, .. } = &lines[k] else { break };
+            let line = |mnem, mode| Line::Inst { mnem, mode, wide_imm: false, at: *at };
+            let flags_dead = live[k] & (C | V) == 0;
+            match (*mnem, mode) {
+                ("lda", m) => {
+                    let Some(m) = byte(m, 0) else { break };
+                    new.push(line("lda", m));
+                    gain = true;
+                }
+                ("and", Mode::Imm(Expr::Num(n))) if n & 0xff == 0xff => gain = true,
+                ("ora" | "eor", Mode::Imm(Expr::Num(n))) if n & 0xff == 0 => gain = true,
+                ("and" | "ora" | "eor", m) => {
+                    let Some(m) = byte(m, 0) else { break };
+                    new.push(line(mnem, m));
+                    gain = true;
+                }
+                ("adc" | "sbc", m) if flags_dead => {
+                    let Some(m) = byte(m, 0) else { break };
+                    new.push(line(mnem, m));
+                    gain = true;
+                }
+                ("asl", Mode::Acc) if flags_dead => new.push(lines[k].clone()),
+                ("lsr", Mode::Acc) if flags_dead && small(lines, k) => new.push(lines[k].clone()),
+                ("sta", Mode::Dp(d)) if live[k] & dp(d + 1, 1) == 0 => new.push(lines[k].clone()),
+                ("inc" | "dec", Mode::Acc) => new.push(lines[k].clone()),
+                ("clc" | "sec" | "txa" | "tya", _) => new.push(lines[k].clone()),
+                ("ldx" | "ldy" | "stx" | "sty" | "inx" | "iny" | "dex" | "dey" | "txy" | "tyx", _) => new.push(lines[k].clone()),
+                // The other half of a word is a byte of its own.
+                ("xba", _) => {
+                    let Some(Line::Inst { mnem: "lda", mode: m, at, .. }) = (k > 0).then(|| &lines[k - 1]) else { break };
+                    let Some(mode) = byte(m, 1) else { break };
+                    new.push(Line::Inst { mnem: "lda", mode, wide_imm: false, at: *at });
+                    gain = true;
+                    start -= 1;
+                }
+                _ => break,
+            }
+            start -= 1;
+        }
+        if !gain {
+            continue;
+        }
+        let all = start > 0 && rep(&lines[start - 1]);
+        // (Nothing is won by moving over what takes no less.)
+        while !all && matches!(new.last(), Some(Line::Inst { mode: Mode::Implied | Mode::Acc, .. })) && new.len() == e - start {
+            new.pop();
+            start += 1;
+        }
+        new.reverse();
+        let from = if all {
+            start - 1
+        } else {
+            new.insert(0, lines[e].clone());
+            start
+        };
+        lines.splice(from..=e, new);
+        did = true;
+    }
+    did
+}
+
 /// `cmp #1 / beq a / cmp #2 / beq b`, with nobody after A, counts down:
 /// `dec a / beq a / dec a / beq b`.
 fn count_down(lines: &mut [Line], narrow: &[bool], live: &[Set]) {
@@ -337,8 +442,7 @@ pub fn tidy(lines: &mut Vec<Line>, volatile: &HashSet<String>, outside: Outside)
             }
             let Line::Inst { mnem, mode, at, .. } = &lines[k] else { continue };
             let unused = |s: Set| live[k] & s == 0;
-            // Stores to direct page and loads whose result nothing reads. (An
-            // 8-bit load changes half of A, so it counts as if all.)
+            // Stores to direct page and loads whose result nothing reads.
             let dead = match (*mnem, mode) {
                 ("sta" | "stx" | "sty" | "stz", Mode::Dp(d)) => *d < 0x2f && unused(dp(*d, if narrow[k] { 1 } else { 2 })),
                 ("lda", Mode::Dp(_) | Mode::Imm(_)) => unused(A | NZ),
@@ -401,6 +505,9 @@ pub fn tidy(lines: &mut Vec<Line>, volatile: &HashSet<String>, outside: Outside)
             if round < 15 && crate::bounds::use_bounds(lines, &narrow, &free) {
                 continue;
             }
+            if round < 15 && narrow_before(lines, &live, volatile) {
+                continue;
+            }
             count_down(lines, &narrow, &live);
             branch_once(lines);
             return;
@@ -410,5 +517,62 @@ pub fn tidy(lines: &mut Vec<Line>, volatile: &HashSet<String>, outside: Outside)
             k += 1;
             !gone[k - 1]
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn i(mnem: &'static str, mode: Mode) -> Line {
+        Line::inst(mnem, mode)
+    }
+
+    fn num(n: i64) -> Mode {
+        Mode::Imm(Expr::Num(n))
+    }
+
+    fn var(n: &str) -> Mode {
+        Mode::Abs(Expr::Sym(n.into(), 0))
+    }
+
+    /// `sep / stz a / rep`, the lines, `sep / sta b / rep / rtl`, tidied, with
+    /// `port` volatile.
+    fn between(inner: Vec<Line>, result: Set) -> String {
+        let mut lines = vec![i("sep", num(0x20)), i("stz", var("a")), i("rep", num(0x20))];
+        lines.extend(inner);
+        lines.extend([i("sep", num(0x20)), i("sta", var("b")), i("rep", num(0x20)), i("rtl", Mode::Implied)]);
+        tidy(&mut lines, &["port".to_string()].into(), Outside { results: result, taken: &HashMap::new() });
+        let text = |l: &Line| match l {
+            Line::Inst { mnem, mode: Mode::Imm(Expr::Num(n)), .. } => format!("{mnem} #{n}"),
+            Line::Inst { mnem, mode: Mode::Dp(d), .. } => format!("{mnem} {d}"),
+            Line::Inst { mnem, mode: Mode::Abs(Expr::Sym(n, o)), .. } => format!("{mnem} {n}+{o}"),
+            Line::Inst { mnem, .. } => mnem.to_string(),
+            _ => unreachable!(),
+        };
+        lines.iter().map(text).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn byte_work_stays_in_its_section() {
+        let all = |s: &str| format!("sep #32 stz a+0 {s} sta b+0 rep #32 rtl");
+        let high = |m| vec![i("lda", m), i("xba", Mode::Implied), i("and", num(1)), i("ora", Mode::Dp(6))];
+        assert_eq!(between(high(Mode::Dp(8)), 0), all("lda 9 and #1 ora 6"));
+        assert_eq!(between(high(var("v")), 0), all("lda v+1 and #1 ora 6"));
+        // A volatile word is read whole.
+        assert_eq!(between(high(var("port")), 0), all("rep #32 lda port+0 xba sep #32 and #1 ora 6"));
+        // Of a shift to the right the upper byte matters, unless it is zero.
+        let shift = |most| vec![i("lda", Mode::Dp(8)), i("and", num(most)), i("lsr", Mode::Acc)];
+        assert_eq!(between(shift(0xf0), 0), all("lda 8 and #240 lsr"));
+        assert_eq!(between(shift(0x1f0), 0), all("rep #32 lda 8 and #496 lsr sep #32"));
+    }
+
+    #[test]
+    fn what_is_read_in_16_bits_later_is_made_in_16_bits() {
+        let sum = || vec![i("lda", Mode::Dp(8)), i("clc", Mode::Implied), i("adc", num(0x1234))];
+        assert_eq!(between(sum(), 0), "sep #32 stz a+0 lda 8 clc adc #52 sta b+0 rep #32 rtl");
+        let whole = "sep #32 stz a+0 rep #32 lda 8 clc adc #4660 sep #32 sta b+0 rep #32 rtl";
+        assert_eq!(between(sum(), A), whole);
+        assert_eq!(between(sum(), C), whole);
     }
 }
