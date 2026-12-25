@@ -6,6 +6,7 @@ use crate::apu::Apu;
 use crate::cart::{Cart, Slot};
 use crate::cpu::{Bus, Cpu, Interrupt};
 use crate::dma::Channel;
+use crate::pads::{Devices, Lines};
 use crate::ppu::Ppu;
 
 pub const CLOCKS_PER_LINE: u32 = 1364;
@@ -52,9 +53,7 @@ pub struct Snes {
     pub faults: Vec<Fault>,
     /// The first write that `ppu.lost_writes` counts: frame, line, PC.
     pub first_lost: Option<(u64, u32, u32)>,
-    /// The buttons held on each pad, in $4218 order (B Y Select Start Up
-    /// Down Left Right A X L R, from bit 15 down).
-    pub pads: [u16; 4],
+    pub devices: Devices,
     pub(crate) open: u8,
     /// CPU cycles, and when the multiplier or divider started and is done.
     cycles: u64,
@@ -84,8 +83,7 @@ pub struct Snes {
     product: u16,
     joy: [u16; 4],
     joy_busy: u32,
-    joy_latch: bool,
-    joy_shift: [u16; 2],
+    lines: Lines,
     wmadd: u32,
 }
 
@@ -112,7 +110,7 @@ impl Snes {
             frame: 0,
             stats: Stats::default(),
             faults: Vec::new(),
-            pads: [0; 4],
+            devices: Devices::default(),
             open: 0,
             inst: 0,
             cycles: 0,
@@ -139,8 +137,7 @@ impl Snes {
             product: 0,
             joy: [0; 4],
             joy_busy: 0,
-            joy_latch: false,
-            joy_shift: [0; 2],
+            lines: Lines::default(),
             wmadd: 0,
         };
         let mut cpu = std::mem::take(&mut s.cpu);
@@ -165,7 +162,7 @@ impl Snes {
             225
         }
     }
-    fn lines(&self) -> u32 {
+    fn lines_of_a_frame(&self) -> u32 {
         if self.cart.pal {
             312
         } else {
@@ -232,11 +229,11 @@ impl Snes {
             }
             self.ppu.start_vblank();
             if self.nmitimen & 1 != 0 {
-                self.joy = self.pads;
+                self.joy = self.lines.read_all(&mut self.devices, self.wrio);
                 self.joy_busy = AUTOJOY_CLOCKS;
             }
         }
-        if self.v >= self.lines() {
+        if self.v >= self.lines_of_a_frame() {
             self.v = 0;
             self.nmi_flag = false;
             self.ppu.start_frame();
@@ -441,15 +438,8 @@ impl Snes {
         match off {
             0x4016 | 0x4017 => {
                 let i = (off & 1) as usize;
-                let bit = if self.joy_latch {
-                    self.pads[i] >> 15
-                } else {
-                    let b = self.joy_shift[i] >> 15;
-                    // An official pad answers 1 after its 16 bits.
-                    self.joy_shift[i] = self.joy_shift[i] << 1 | 1;
-                    b
-                } as u8;
-                bit | if i == 1 { 0x1c } else { 0 } | open & if i == 1 { 0xe0 } else { 0xfc }
+                let bits = self.lines.read(&mut self.devices, i, self.wrio);
+                bits | if i == 1 { 0x1c } else { 0 } | open & if i == 1 { 0xe0 } else { 0xfc }
             }
             0x4210 => {
                 let v = (self.nmi_flag as u8) << 7 | open & 0x70 | 2;
@@ -488,13 +478,7 @@ impl Snes {
 
     fn write_reg(&mut self, off: u32, v: u8) {
         match off {
-            0x4016 => {
-                let latch = v & 1 != 0;
-                if self.joy_latch && !latch {
-                    self.joy_shift = [self.pads[0], self.pads[1]];
-                }
-                self.joy_latch = latch;
-            }
+            0x4016 => self.lines.write(&mut self.devices, v),
             0x4200 => {
                 // Turning NMI on during vertical blanking with the flag
                 // still set requests one at once.

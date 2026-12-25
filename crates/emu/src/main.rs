@@ -2,7 +2,7 @@
 
 use loomcc_emu::ppu::WIDTH;
 use loomcc_emu::profile::Profile;
-use loomcc_emu::Snes;
+use loomcc_emu::{Mouse, Snes};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,9 @@ loomcc-emu: runs a SNES ROM without a window
                            (hex); not reaching it is an error
       --watch ADDR[,...]   print the words at these addresses at the end
       --pad SCRIPT         joypad 1: FRAME=BUTTONS[,...], e.g. 60=A,90=,120=Right+B
+      --pad2 SCRIPT        joypad 2
+      --mouse SCRIPT       a mouse in place of joypad 1, moved so far in each frame:
+                           FRAME=RIGHT:DOWN[:L][:R][,...], e.g. 60=3:-1,90=0:0:L
       --ppm FILE           write the last frame as an image
       --wav FILE           write the sound
       --fill BYTE          what RAM holds at power-on (hex, default 55: a program
@@ -154,14 +157,36 @@ fn frame_hash(s: &Snes) -> u64 {
     fnv(s.ppu.frame.iter().map(|&c| c as u64))
 }
 
-/// `--pad`: the buttons held from each frame (or tick) on.
-fn pad_script(a: &Args) -> Result<BTreeMap<u64, u16>, String> {
+/// `--pad` and `--pad2`: the buttons held from each frame (or tick) on.
+fn pad_script(a: &Args, option: &str) -> Result<BTreeMap<u64, u16>, String> {
     let mut pads = BTreeMap::new();
-    for p in a.get("pad").unwrap_or("").split(',').filter(|p| !p.is_empty()) {
-        let (f, b) = p.split_once('=').ok_or("--pad takes NUMBER=BUTTONS")?;
+    for p in a.get(option).unwrap_or("").split(',').filter(|p| !p.is_empty()) {
+        let (f, b) = p.split_once('=').ok_or(format!("--{option} takes NUMBER=BUTTONS"))?;
         pads.insert(f.parse::<u64>().map_err(|_| format!("`{f}` is not a number"))?, buttons(b.split('+'))?);
     }
     Ok(pads)
+}
+
+/// `--mouse`: how far to the right and down in each frame from each on, and the
+/// buttons held.
+fn mouse_script(a: &Args) -> Result<BTreeMap<u64, Mouse>, String> {
+    let mut moves = BTreeMap::new();
+    for p in a.get("mouse").unwrap_or("").split(',').filter(|p| !p.is_empty()) {
+        let wrong = || format!("--mouse takes FRAME=RIGHT:DOWN[:L][:R], not `{p}`");
+        let (f, rest) = p.split_once('=').ok_or_else(wrong)?;
+        let mut parts = rest.split(':');
+        let mut number = || parts.next().and_then(|n| n.parse::<i32>().ok()).ok_or_else(wrong);
+        let mut m = Mouse { right: number()?, down: number()?, ..Mouse::default() };
+        for b in parts {
+            m.buttons |= match b {
+                "L" => 1,
+                "R" => 2,
+                _ => return Err(wrong()),
+            };
+        }
+        moves.insert(f.parse().map_err(|_| wrong())?, m);
+    }
+    Ok(moves)
 }
 
 /// `--shots DIR@N`.
@@ -174,7 +199,7 @@ fn shots(a: &Args) -> Result<Option<(&str, u64)>, String> {
 fn run(args: &[String]) -> Result<ExitCode, String> {
     let a = Args::parse(
         args,
-        &["frames", "until", "watch", "pad", "ppm", "wav", "fill", "shots", "vram", "profile", "profile-from", "source", "rows"],
+        &["frames", "until", "watch", "pad", "pad2", "mouse", "ppm", "wav", "fill", "shots", "vram", "profile", "profile-from", "source", "rows"],
         &["hash", "stats", "allow-faults"],
     )?;
     let [rom] = &a.rest[..] else { return Err("run takes one ROM".into()) };
@@ -188,7 +213,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         }
         None => None,
     };
-    let pads = pad_script(&a)?;
+    let (pads, second) = (pad_script(&a, "pad")?, pad_script(&a, "pad2")?);
+    let moves = mouse_script(&a)?;
+    let mut mouse = None;
     let shots = shots(&a)?;
     let mut last = None;
     let mut reached = until.is_none();
@@ -197,7 +224,15 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     let mut profile = Profile::default();
     while s.frame < frames && !s.cpu.stopped {
         if let Some(b) = pads.get(&s.frame) {
-            s.pads[0] = *b;
+            s.devices.pads[0] = *b;
+        }
+        if let Some(b) = second.get(&s.frame) {
+            s.devices.pads[1] = *b;
+        }
+        if a.get("mouse").is_some() {
+            mouse = moves.get(&s.frame).or(mouse);
+            let (now, m) = (s.devices.mice[0].get_or_insert_with(Mouse::default), mouse.cloned().unwrap_or_default());
+            (now.right, now.down, now.buttons) = (now.right + m.right, now.down + m.down, m.buttons);
         }
         // Every picture is needed for hashes, else only those written.
         let shot = shots.is_some_and(|(_, n)| (s.frame + 1) % n == 0);
@@ -286,7 +321,7 @@ fn ticks(args: &[String]) -> Result<ExitCode, String> {
         regions.push((hex(at)?, n.parse::<u32>().map_err(|_| format!("`{n}` is not a size"))?));
     }
     let dump: Vec<&str> = a.get("dump").unwrap_or("").split(',').collect();
-    let (pads, shots) = (pad_script(&a)?, shots(&a)?);
+    let (pads, shots) = (pad_script(&a, "pad")?, shots(&a)?);
     let mut rows: Vec<Tick> = Vec::new();
     // Ticks whose picture is still to come: first the NMI that ends the
     // game's wait (one can come between the end of a tick and the wait), then
@@ -295,7 +330,7 @@ fn ticks(args: &[String]) -> Result<ExitCode, String> {
     let mut now = s.peek16(clock);
     let mut busy = 0;
     let mut costs: Option<HashMap<u32, (u64, u64)>> = a.get("costs").map(|_| HashMap::new());
-    s.pads[0] = pads.get(&0).copied().unwrap_or(0);
+    s.devices.pads[0] = pads.get(&0).copied().unwrap_or(0);
     while s.frame < frames && !s.cpu.stopped && (rows.len() < count || before_nmi.is_some() || drawing.is_some()) {
         let (frame, nmis, start, waiting) = (s.frame, s.stats.nmis, s.clock, s.cpu.waiting);
         let (pc, ran) = (s.cpu.pc24() & 0x7f_ffff, s.stats.instructions);
@@ -323,7 +358,7 @@ fn ticks(args: &[String]) -> Result<ExitCode, String> {
         if s.peek16(clock) != now {
             now = s.peek16(clock);
             if let Some(b) = pads.get(&(now as u64)) {
-                s.pads[0] = *b;
+                s.devices.pads[0] = *b;
             }
             if rows.len() < count {
                 let mut state = Vec::new();
@@ -442,7 +477,7 @@ fn trace(args: &[String]) -> Result<ExitCode, String> {
         };
         let n = step.get(if until.is_some() { "max" } else { "frames" }).and_then(|v| v.as_u64()).unwrap_or(1);
         for _ in 0..n {
-            s.pads[0] = pad;
+            s.devices.pads[0] = pad;
             if profile.is_some() && (from..to).contains(&row) {
                 let f = s.frame;
                 while s.frame == f && !s.cpu.stopped {

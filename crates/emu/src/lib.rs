@@ -9,9 +9,11 @@ pub mod cart;
 pub mod cpu;
 pub mod dma;
 pub mod dsp;
+pub mod pads;
 pub mod ppu;
 pub mod profile;
 pub mod snes;
 pub mod spc700;
 
+pub use pads::Mouse;
 pub use snes::{Fault, Snes, Stats};

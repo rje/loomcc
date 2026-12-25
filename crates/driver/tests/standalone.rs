@@ -1,6 +1,6 @@
 //! `--standalone`: ROMs with loomcc's own library, run in crates/emu.
 
-use loomcc_emu::Snes;
+use loomcc_emu::{Mouse, Snes};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -29,7 +29,7 @@ fn the_library_works() {
         let (mut s, symbols) = build(&format!("runtime{n}"), "tests/standalone/runtime.c", options);
         let (done, wrong) = (address(&symbols, "done"), address(&symbols, "wrong"));
         for frame in 0..3000 {
-            s.pads[0] = if (800..830).contains(&frame) { 0x1000 } else { 0 };
+            s.devices.pads[0] = if (800..830).contains(&frame) { 0x1000 } else { 0 };
             s.run_frame();
             if s.peek16(done) == 0x600d || !s.faults.is_empty() {
                 break;
@@ -58,7 +58,7 @@ fn pictures_are_on_the_screen() {
     s.draw = true;
     let rgb = |r: u16, g: u16, b: u16| r >> 3 | (g >> 3) << 5 | (b >> 3) << 10;
     let mut at = |frames: usize, pad: u16, x: usize, y: usize| {
-        s.pads[0] = pad;
+        s.devices.pads[0] = pad;
         (0..frames).for_each(|_| s.run_frame());
         assert!(s.faults.is_empty(), "{}", s.faults[0].what);
         s.ppu.frame[y * loomcc_emu::ppu::WIDTH + x] & 0x7fff
@@ -115,7 +115,7 @@ fn music_and_sounds_are_heard() {
         let (mut s, _) = build(&format!("sound{n}"), "examples/sound/sound.c", options);
         s.apu.sound_chip().record = true;
         for frame in 0..500 {
-            s.pads[0] = if (300..310).contains(&frame) { 0x80 } else { 0 };
+            s.devices.pads[0] = if (300..310).contains(&frame) { 0x80 } else { 0 };
             s.run_frame();
         }
         assert!(s.faults.is_empty(), "{options:?}: {}", s.faults[0].what);
@@ -166,7 +166,7 @@ fn a_game_can_be_won() {
             frame += 1;
             assert!(frame < 300, "{options:?}");
         }
-        s.pads[0] = 0x1000;
+        s.devices.pads[0] = 0x1000;
         while !bar(&s, 1).contains("TIME") {
             s.run_frame();
         }
@@ -175,8 +175,8 @@ fn a_game_can_be_won() {
             let (x, y) = (s.peek16(fox) as usize >> 4, (s.peek16(fox + 2) as usize >> 4) - 16);
             let (ahead, feet) = ((x + 22) / 16, (y + 8) / 16);
             let trouble = solid(ahead, feet) || level[(feet + 1).min(12)][ahead.min(95)] == b'^';
-            let press = trouble && s.pads[0] & 0x8000 == 0;
-            s.pads[0] = 0x100 | if press || (s.peek16(fox + 6) as i16) < 0 { 0x8000 } else { 0 };
+            let press = trouble && s.devices.pads[0] & 0x8000 == 0;
+            s.devices.pads[0] = 0x100 | if press || (s.peek16(fox + 6) as i16) < 0 { 0x8000 } else { 0 };
             s.run_frame();
             assert!(s.frame < begin + 3000, "{options:?}: still at {x}, {y}: {}", bar(&s, 1));
         }
@@ -189,4 +189,62 @@ fn a_game_can_be_won() {
     let seconds: u64 = first.split(' ').rev().find_map(|w| w.parse().ok()).unwrap();
     assert!(seconds.abs_diff(frames / 60) <= 1, "{first}, in {frames} frames");
     assert!(seen.iter().all(|s| s.0 == *first), "{seen:?}");
+}
+
+#[test]
+fn a_mouse_and_five_joypads_are_read() {
+    for (n, options) in [&["-O2"][..], &["-O0"], &["-Os", "--slowrom"]].into_iter().enumerate() {
+        let (mut s, symbols) = build(&format!("input{n}"), "tests/standalone/input.c", options);
+        let at = |name| address(&symbols, name);
+        let run = |s: &mut Snes, frames: u32| (0..frames).for_each(|_| s.run_frame());
+        let place = |s: &Snes| (s.peek16(at("x")) as i16, s.peek16(at("y")) as i16, s.peek(at("held")));
+        // Nothing but a joypad.
+        s.devices.pads[0] = 0x8000;
+        run(&mut s, 30);
+        assert_eq!(place(&s), (100, -50, 0), "{options:?}");
+        assert_eq!(s.peek16(at("snes_pad")), 0x8000);
+        for port in 0..2 {
+            s.wram[(at("which") & 0xffff) as usize] = port;
+            s.devices.mice = [None, None];
+            s.devices.mice[port as usize] = Some(Mouse::default());
+            run(&mut s, 3);
+            let (x, y, held) = place(&s);
+            assert_eq!(held, 0x80, "{options:?}, port {port}");
+            for (right, down, buttons) in [(5, 0, 0), (-3, 127, 1), (0, -127, 2), (-100, -1, 3), (40, 7, 0)] {
+                *s.devices.mice[port as usize].as_mut().unwrap() = Mouse { right, down, buttons, speed: 0 };
+                run(&mut s, 1);
+                s.devices.mice[port as usize].as_mut().unwrap().buttons = 0;
+            }
+            run(&mut s, 3);
+            assert_eq!(place(&s), (x - 58, y + 6, 0x80), "{options:?}, port {port}");
+            s.devices.mice[port as usize].as_mut().unwrap().buttons = 2;
+            run(&mut s, 3);
+            assert_eq!(s.peek(at("held")), 0x82);
+            // (It is no joypad.)
+            assert_eq!(s.peek16(at("snes_pad") + 2 * port as u32), 0);
+        }
+        // Another speed.
+        s.wram[(at("which") & 0xffff) as usize] = 0;
+        s.wram[(at("wanted_speed") & 0xffff) as usize] = 3;
+        s.devices.mice = [Some(Mouse::default()), None];
+        run(&mut s, 8);
+        assert_eq!(s.devices.mice[0].as_ref().unwrap().speed, 2, "{options:?}");
+        // Five joypads, and two without the adapter.
+        s.devices.mice = [None, None];
+        s.wram[(at("which") & 0xffff) as usize] = 2;
+        s.devices.pads = [0x8010, 0x4000, 0, 0x2000];
+        s.devices.five = Some([0x1230, 0x0100]);
+        run(&mut s, 4);
+        let pads = |s: &Snes| (0..5).map(|k| s.peek16(at("pads") + 2 * k)).collect::<Vec<_>>();
+        assert_eq!((s.peek(at("there")), pads(&s)), (1, vec![0x8010, 0x4000, 0x2000, 0x1230, 0x0100]), "{options:?}");
+        assert_eq!(s.peek16(at("snes_pad") + 2), 0x4000);
+        s.devices.five = None;
+        s.devices.pads[3] = 0;
+        run(&mut s, 4);
+        assert_eq!((s.peek(at("there")), pads(&s)), (0, vec![0x8010, 0x4000, 0, 0, 0]), "{options:?}");
+        let rounds = s.peek16(at("rounds"));
+        run(&mut s, 60);
+        assert_eq!(s.peek16(at("rounds")) - rounds, 60, "{options:?}: it takes more than a frame");
+        assert!(s.faults.is_empty(), "{options:?}: {}", s.faults[0].what);
+    }
 }

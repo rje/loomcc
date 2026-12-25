@@ -26,6 +26,22 @@ extern uint16_t snes_pressed[2];
 #define PAD_L 0x0020u
 #define PAD_R 0x0010u
 
+/* A mouse in port 0 or 1: adds to *x and *y how far it went to the right and down
+   since the last time (the first time turns it on, and adds nothing). Returns the
+   buttons held, and MOUSE_THERE; 0 if there is no mouse. Each mouse then takes 3 of
+   the 37 lines of a vertical blanking. */
+uint8_t snes_mouse(uint8_t port, int16_t *x, int16_t *y);
+#define MOUSE_LEFT 1
+#define MOUSE_RIGHT 2
+#define MOUSE_THERE 0x80
+/* 0 (slow) to 2: how far it says that it went. It takes a few frames. */
+void snes_mouse_speed(uint8_t port, uint8_t speed);
+/* Five joypads, with the adapter (Multitap, Super Multitap) in the second port:
+   the buttons held now. Returns 0 if it is not there; then only the first two are
+   read. It takes the time of some 20 lines of the picture (a
+   thirteenth of a frame), and is not for a program with a mouse. */
+uint8_t snes_five_pads(uint16_t pads[5]);
+
 /* Waits for the next vertical blanking: video memory can be written then. */
 void snes_wait(void);
 /* Calls a function at the start of each vertical blanking (0: none). A blanking
@@ -173,6 +189,9 @@ void snes_fill_vram(uint16_t word_address, uint16_t value, uint16_t words);
 #define WMADDL SNES_REG8(0x2181)
 #define WMADDM SNES_REG8(0x2182)
 #define WMADDH SNES_REG8(0x2183)
+/* The joypads, a bit at a time */
+#define JOYSER0 SNES_REG8(0x4016)
+#define JOYSER1 SNES_REG8(0x4017)
 /* The CPU's own */
 #define NMITIMEN SNES_REG8(0x4200)
 #define WRIO SNES_REG8(0x4201)

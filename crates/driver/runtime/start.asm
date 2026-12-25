@@ -40,8 +40,9 @@ lcc_in_interrupt dsb 2
 lcc_text dsb 2
 lcc_text_map dsb 2
 lcc_text_rows dsb 2
-; What plays the music (sound.c).
+; What plays the music (sound.c), and what reads the mice (snesio.c).
 lcc_music dsb 4
+lcc_mice dsb 4
 .ENDS
 
 ; Variables with an initial value: here, copied from "glob.data".
@@ -369,6 +370,22 @@ lcc_read_pads:
   dex
   dex
   bpl -
+  lda.w lcc_mice
+  ora.w lcc_mice+2
+  beq +
+  jsl lcc_call_mice
+  rep #$30
++:
+  rtl
+
+lcc_call_mice:
+  sep #$20
+  lda.w lcc_mice+2
+  pha
+  rep #$20
+  lda.w lcc_mice
+  dec a
+  pha
   rtl
 .ENDS
 

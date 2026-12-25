@@ -70,3 +70,97 @@ void snes_fill_vram(uint16_t word_address, uint16_t value, uint16_t words) {
     VMDATA = value;
   lcc_in_interrupt--;
 }
+
+/* The mice: start.asm calls lcc_mice after the console has read the pads. The
+   next 16 bits say how far a mouse went, each byte with its sign apart. */
+extern void (*volatile lcc_mice)(void);
+static volatile uint16_t mouse_right[2], mouse_down[2]; /* since the start */
+static volatile uint8_t mouse_held[2], mouse_speed[2];  /* wanted speed + 1 */
+
+#pragma loomcc interrupt(read_mice)
+static void read_mice(void) {
+  uint8_t port, k, turn = 0;
+  for (port = 0; port < 2; port++) {
+    uint16_t report = SNES_REG16(0x4218 + port * 2), way = 0;
+    uint8_t far;
+    if ((report & 0xf) != 1) {
+      mouse_held[port] = 0;
+      continue;
+    }
+    mouse_held[port] = (report >> 6 & 3) | MOUSE_THERE;
+    if (mouse_speed[port] && (report >> 4 & 3) + 1 != mouse_speed[port])
+      turn |= 1 << port;
+    /* Some take 170 master clocks to have the next bit: this takes over 200. */
+    for (k = 0; k < 16; k++) {
+      way = way << 1 | (SNES_REG8(0x4016 + port) & 1);
+    }
+    far = way >> 8 & 0x7f;
+    mouse_down[port] += way & 0x8000 ? -far : far;
+    far = way & 0x7f;
+    mouse_right[port] += way & 0x80 ? -far : far;
+  }
+  if (turn) {
+    /* Each read before the strobe ends is a step to the next speed. */
+    JOYSER0 = 1;
+    if (turn & 1)
+      JOYSER0;
+    if (turn & 2)
+      JOYSER1;
+    JOYSER0 = 0;
+  }
+}
+
+uint8_t snes_mouse(uint8_t port, int16_t *x, int16_t *y) {
+  static uint16_t right[2], down[2];
+  uint16_t now = mouse_right[port];
+  if (!lcc_mice) {
+    lcc_in_interrupt++;
+    lcc_mice = read_mice;
+    lcc_in_interrupt--;
+  }
+  *x += now - right[port];
+  right[port] = now;
+  now = mouse_down[port];
+  *y += now - down[port];
+  down[port] = now;
+  return mouse_held[port];
+}
+
+void snes_mouse_speed(uint8_t port, uint8_t speed) {
+  mouse_speed[port] = speed + 1;
+}
+
+uint8_t snes_five_pads(uint16_t pads[5]) {
+  static uint16_t now[5];
+  uint16_t frame;
+  uint8_t there, k, bits;
+  do {
+    /* (The console reads them, too, at the start of vertical blanking.) */
+    while (HVBJOY & 1)
+      ;
+    frame = snes_frames;
+    there = 1;
+    JOYSER0 = 1;
+    for (k = 0; k < 8; k++)
+      if (!(JOYSER1 & 2))
+        there = 0;
+    JOYSER0 = 0;
+    for (k = 0; k < 16; k++) {
+      bits = JOYSER0;
+      now[0] = now[0] << 1 | (bits & 1);
+      bits = JOYSER1;
+      now[1] = now[1] << 1 | (bits & 1);
+      now[2] = now[2] << 1 | (bits >> 1 & 1);
+    }
+    WRIO = 0x7f;
+    for (k = 0; k < 16; k++) {
+      bits = JOYSER1;
+      now[3] = now[3] << 1 | (bits & 1);
+      now[4] = now[4] << 1 | (bits >> 1 & 1);
+    }
+    WRIO = 0xff;
+  } while (frame != snes_frames);
+  for (k = 0; k < 5; k++) /* a mouse or nothing is no joypad */
+    pads[k] = now[k] & 0xf || k > 1 && !there ? 0 : now[k];
+  return there;
+}

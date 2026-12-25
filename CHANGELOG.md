@@ -12,8 +12,8 @@ First release for PVSnesLib projects.
   a built PVSnesLib is needed. `LOOMCC_LINK=1` does it in a project's Makefile. All
   72 examples and the six games work this way.
 - `--standalone` makes a ROM without PVSnesLib: loomcc's own start-up code, `<string.h>`,
-  `<stdlib.h>` and `<stdio.h>`, and `<snesio.h>` with the registers, joypads, DMA and a
-  text screen, functions at lines of the screen, and music and sounds from MOD and WAV files; see [docs/STANDALONE.md](docs/STANDALONE.md).
+  `<stdlib.h>` and `<stdio.h>`, and `<snesio.h>` with the registers, joypads (also five),
+  mice, DMA and a text screen, functions at lines of the screen, and music and sounds from MOD and WAV files; see [docs/STANDALONE.md](docs/STANDALONE.md).
 - `asm("...")` between the C, with the program's own names, and `#embed` for files as
   data.
 - `#embed` converts PNG pictures: `loomcc::tiles(4)`, `loomcc::map(4)`, `loomcc::palette(4)` and
@@ -68,6 +68,9 @@ First release for PVSnesLib projects.
   one division; a word is added to a `long` as a word and a carry, `score += points`; `a[i] = a[i + 1]`
   is one index and two addresses; `map[row + x]` in a loop steps the sum; `*p++` steps the pointer after
   its use; a register of DMA channel `n`, `*(char *)(0x4300 + n * 16)`, is an indexed address.
+  A `long` in memory is worked with where it is, without a copy in direct page; a value that a loop tests
+  and mostly does not use is read again where it is used; `a > b` for signed numbers is one
+  subtraction; a comparison behind another one of the same numbers asks only what is still open.
 - `-g` labels the code with the lines of C it comes from, and `loomcc-emu run
   --profile game.sym` shows which functions and lines take the time; see
   [docs/PVSNESLIB.md](docs/PVSNESLIB.md#finding-what-is-slow).

@@ -36,6 +36,8 @@ The options for the ROM are those of [PVSnesLib projects](PVSNESLIB.md#without-t
 | `snes_wait()` | waits for the next vertical blanking |
 | `snes_frames` | counts them |
 | `snes_pad[2]`, `snes_pressed[2]` | buttons held (`PAD_A`, `PAD_START`, ...), and those that went down between the last two `snes_wait()`s |
+| `snes_mouse(port, &x, &y)` | adds how far a mouse went to `x` and `y`; its buttons (`MOUSE_LEFT`, ...), 0 if there is none; `snes_mouse_speed(port, 0..2)` |
+| `snes_five_pads(pads)` | five joypads, with the adapter in the second port; 0 if it is not there |
 | `snes_on_vblank(f)` | calls `f` in each vertical blanking; 0 for none |
 | `snes_on_line(line, f)` | calls `f` in each frame when the beam is about to draw that line of the picture, 0 to 223; 0 for none |
 | `snes_to_vram`, `snes_to_cgram`, `snes_to_oam`, `snes_fill_vram` | copies by DMA, in vertical blanking or with the screen off |
@@ -52,6 +54,13 @@ for (;;) {
   snes_wait();          /* and now, in vertical blanking: */
   snes_to_oam(objects);
 }
+```
+
+With a mouse that may be in the first port:
+
+```c
+if (snes_mouse(0, &x, &y) & MOUSE_LEFT)   /* once after each snes_wait() */
+  shoot(x, y);
 ```
 
 The function given to `snes_on_vblank` interrupts the rest of the program at any point. It
@@ -144,6 +153,8 @@ snes_sound(32, 60, 60);               /* a MOD file has 31: this is jump.wav */
 - **Voices.** The music has the first ones, a sound the next of the others. If the music has all
   eight, a sound takes the last one until the next note there.
 - `loomcc-emu run game.sfc --frames 1200 --wav game.wav` writes what one hears.
+- `--pad`, `--pad2` and `--mouse 60=3:-1,90=0:0:L` play it (at frame 60 the mouse begins to go 3 to
+  the right and 1 up in each frame, at 90 it stops and its left button is held).
 
 For PVSnesLib there is its own `smconv`; these functions are not for it.
 
