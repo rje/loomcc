@@ -182,8 +182,9 @@ integers; floating point and 64-bit are out of scope (diagnosed).
 - `long` is 32 bits (816-tcc: 16, a non-conforming choice). Loom uses no
   `long`, so nothing crosses the ABI with it; a function with a `long`
   parameter called from 816-tcc code would disagree, and loomcc warns when an
-  externally visible function has one. `long long` is 64 in the front end and
-  the interpreter; the backend rejects it.
+  externally visible function has one. `long long` is 32 bits, 816-tcc's
+  (PVSnesLib's `u32`); `--long-long=64` gives the front end and the
+  interpreter standard C's.
 - Struct layout **matches** 816-tcc by default (pointer align 4). A
   `-flayout=packed-pointers` mode (pointer align 2, the natural 65816
   layout) exists for experiments on structs that no assembly reads; it is
@@ -208,6 +209,8 @@ integers; floating point and 64-bit are out of scope (diagnosed).
 
 ## 5b. Driver interface (stable; loomcc-tests, in tests/, drives it)
 
+`loomcc --help` lists all options.
+
 ```
 loomcc [-I dir] [-iquote dir] [-isystem dir] [-D n[=v]] [-U n] [-nostdinc] MODE inputs... [-o out]
   -E              preprocess (default mode)
@@ -218,7 +221,8 @@ loomcc [-I dir] [-iquote dir] [-isystem dir] [-D n[=v]] [-U n] [-nostdinc] MODE 
   --run-ir        whole program to IR, run main() in the interpreter (alias --interpret)
   -S              whole program to one WLA-DX .asm (tag = output stem)
 ```
-loomcc's own freestanding headers (`crates/driver/include`: stddef, stdint,
+loomcc's own freestanding headers (`crates/driver/include`, built into the
+binary: stddef, stdint,
 stdbool, limits, stdarg, stdio, stdlib, string, assert) are searched last
 unless `-nostdinc`.
 
@@ -422,3 +426,17 @@ ends). The same inputs go to all three variants.
   - **Direction.** PVSnesLib remains the first target. The longer-term aim is
     a standalone compiler. A custom emulator, which can be public, is to
     replace loom-emulator for the tests, so that generated code runs in CI.
+- 2026-12-24: **PVSnesLib projects.** `pvsneslib/loomcc_rules` builds any
+  project's C; all 72 examples of 4.8.0 work. Consequences for the design:
+  - `long long` is 32 bits and shares the back end's 32-bit type with `long`.
+  - A variadic function gets a hidden last parameter: the address of its first
+    variable argument on the stack. Every call goes through its 816-tcc entry.
+  - loomcc clears its own zero-initialised variables; crt0 does it for one
+    object only.
+  - Constant data is split into sections so that programs with several banks
+    of tables link.
+  - Inlining small functions into each other stops after four levels or 200
+    instructions (F54).
+- 2026-12-24: **`loomcc-emu`** (crates/emu) replaces loom-emulator in the tests
+  and benchmarks. It passes the SingleStepTests vectors and faults on what a
+  program should never do. CI runs every tier as ROMs at -O0, -O1 and -O2.

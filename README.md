@@ -14,24 +14,36 @@ instead of a stack frame, and keep values in direct page and X/Y. Functions
 other code can call keep 816-tcc's calling convention, so either compiler
 (or hand assembly) can call the other.
 
+## Use it in a PVSnesLib project
+
+Put `loomcc` on the `PATH` and change one line of the project's Makefile:
+
+```make
+include /path/to/loomcc/pvsneslib/loomcc_rules    # was: ${PVSNESLIB_HOME}/devkitsnes/snes_rules
+```
+
+[docs/PVSNESLIB.md](docs/PVSNESLIB.md) has the details: what differs from
+816-tcc, interrupts, assembly, limits.
+
 ## Status
 
-loomcc is young (written in September 2026) and built for one codebase.
-It is not a general-purpose C compiler.
+loomcc is young (written from September 2026 on). PVSnesLib projects are its
+first target; a toolchain of its own is the longer-term aim.
 
-- It compiles all of Loom's C and builds a complete game ROM that behaves
-  identically to the 816-tcc build (see Results).
+- All 72 examples of PVSnesLib 4.8.0 build and end on the same picture as with
+  816-tcc.
+- It builds a complete game made with Loom, which behaves identically to the
+  816-tcc build (see Results).
+- About 1,900 tests run on every change, most of the runnable ones also as ROMs
+  in the emulator that is part of this repository, at every optimisation level.
+  Random programs are compared with LLVM every night.
 - Deliberate differences from 816-tcc: `long` is 32 bits (816-tcc's is 16);
   internal calls use their own convention (only entry points follow
-  816-tcc's). Struct layout matches 816-tcc.
-- Not supported: floating point, `long long` in the back end (the front end
-  and IR interpreter have it), variable-length arrays and most GNU
-  extensions.
+  816-tcc's). Struct layout matches 816-tcc, and `long long` has its 32 bits.
+- Not supported: floating point, 64-bit integers, variable-length arrays,
+  inline assembly and most GNU extensions. Each gives an error.
 - Known open issues are listed in
-  [tests/docs/FINDINGS.md](tests/docs/FINDINGS.md): some preprocessor corner
-  cases (deferred rescans, `__VA_OPT__` details), constraint diagnostics
-  from GCC's testsuite, UTF-8-only source files, functions larger than a
-  ROM bank, and defining variadic functions.
+  [tests/docs/FINDINGS.md](tests/docs/FINDINGS.md).
 
 ## Results
 
@@ -58,47 +70,37 @@ and is identical on the tick clock: the 108-byte state witness agrees at all
 ## Building
 
 ```sh
-cargo build --release
+cargo build --release      # Rust 1.85 or later
 ```
 
-This builds `target/release/loomcc` (the compiler), `loomcc-bench` (the
-benchmark driver) and `loomcc-tests` (the test runner). There are no
-dependencies beyond crates.io.
+This builds `target/release/loomcc` (the compiler), `loomcc-emu` (the
+emulator), `loomcc-bench` (the benchmark driver) and `loomcc-tests` (the test
+runner). `scripts/package.sh` packs a release.
 
 ### Using the driver
 
-```
-loomcc [-I dir] [-iquote dir] [-isystem dir] [-D n[=v]] [-U n] [-nostdinc] [-O0|-O1|-O2] MODE inputs... [-o out]
-  -E              preprocess (default mode)
-  --tokens        one preprocessing token per line
-  -fsyntax-only   parse and type-check
-  --print-ast     parse and print the AST back as C
-  --emit-ir       whole program (all inputs) to IR text
-  --run-ir        whole program to IR, run main() in the IR interpreter
-  -S              whole program to one WLA-DX .asm
-  --asm-callbacks=FILE.asm   hand assembly whose jsl targets call back into C
+```sh
+loomcc -S -I include src/*.c -o game.asm
 ```
 
 All the C inputs of a program go on one command line; `-S` writes a single
-`.asm` for `wla-65816`. loomcc ships freestanding headers (stddef, stdint,
-stdbool, limits, stdarg, stdio, stdlib, string, assert) in
-`crates/driver/include`, searched unless `-nostdinc`. Details and the
-interop rules are in [docs/PLAN.md](docs/PLAN.md) §4, §5 and §5b.
+`.asm` for `wla-65816`. `loomcc --help` lists the modes and options. The
+standard headers a freestanding compiler has, and declarations for PVSnesLib's
+libc, are built in. The design and the interop rules are in
+[docs/PLAN.md](docs/PLAN.md) §4, §5 and §5b.
 
 ### Environment
 
-Only the tests and benchmarks need outside tools; the compiler needs none.
+The compiler needs none of these; the tests and benchmarks use them.
 
 | variable | used for | default |
 |---|---|---|
 | `PVSNESLIB_HOME` | PVSnesLib and devkitsnes (816-tcc, wla-65816, wlalink, headers) | `~/Library/Loom/Toolchains/v0/artifacts/pvsneslib` |
-| `LOOM_REPO` | a Loom checkout, for `loom-emulator` (benchmarks, ROM tests) | a sibling directory named `loom` |
-| `LOOM_EMULATOR` | the emulator binary, overriding `LOOM_REPO` | `$LOOM_REPO/target/debug/loom-emulator` |
-| `LOOMCC` | the loomcc binary the tests and benchmarks run | `target/debug/loomcc` |
+| `LOOMCC` | the loomcc binary the tests and benchmarks run | `target/release/loomcc` |
 | `LLVM_BIN` | LLVM tools (`lli`) for the 16-bit-int reference | found on `PATH` |
 
-Loom is not public, so the emulator-based parts (ROM tests, benchmarks,
-the Cliffside build) currently cannot be reproduced outside it.
+`testbed/pvsneslib/build.sh DIR` fetches and builds the PVSnesLib version that
+CI uses, in about half a minute.
 
 ## Tests
 
@@ -110,19 +112,20 @@ runs the unit tests and the testbed front-end checks. Those that need
 816-tcc, PVSnesLib's headers or clang skip when they are not installed.
 
 The conformance and torture suite lives in [tests/](tests/README.md): about
-1,850 annotated C files in seven tiers (preprocessor, parser, semantics, IR
+1,900 annotated C files in seven tiers (preprocessor, parser, semantics, IR
 execution, SNES ROM execution, Loom's own C, random programs), checked
 against loomcc and, optionally, against clang, a 16-bit-`int` clang and
 816-tcc as references.
 
 ```sh
-cargo build                                    # loomcc and the runner
 tests/run-tests --tier t1                      # one tier
 tests/run-tests --tier t1,t2,t3,t4 --modes E,syntax,ir   # no toolchain needed
 tests/run-tests                                # everything that applies
+testbed/pvsneslib/examples.py                  # PVSnesLib's examples, against 816-tcc
+testbed/harness/check.py                       # benchmarks: results, size, instructions
 ```
 
-Tiers that build ROMs need `PVSNESLIB_HOME` and `loom-emulator`. No GPL
+Whatever builds ROMs needs `PVSNESLIB_HOME`; they run in `loomcc-emu`. No GPL
 or LGPL code is in the repository. The external suites (GCC torture and dg
 tests, TinyCC's tests2, c-testsuite including its TinyCC-derived tests,
 LLVM's single-source tests) are downloaded at pinned revisions and wrapped:
@@ -147,10 +150,12 @@ crates/ir       loomcc-ir      IR (CFG over typed virtual registers), lowering, 
 crates/opt      loomcc-opt     optimiser, including whole-program passes (inlining)
 crates/w65816   loomcc-w65816  65816 back end: instruction selection, allocation, WLA-DX
 crates/driver   loomcc         the command-line driver and its headers
+crates/emu      loomcc-emu     SNES emulator for tests: runs ROMs without a window, reports faults
 crates/bench    loomcc-bench   benchmark runner and RESULTS tables
+pvsneslib/      loomcc_rules, the make rules for PVSnesLib projects
 testbed/        benchmarks (C, drivers, hand-asm pairs), Loom's C corpus, harness
 tests/          the conformance and torture suite and its runner (tests/runner)
-docs/           PLAN.md (design and log), RESULTS.md (measurements), results/
+docs/           PVSNESLIB.md (user guide), PLAN.md (design and log), RESULTS.md (measurements), results/
 ```
 
 - [docs/PLAN.md](docs/PLAN.md): the design, 816-tcc's ABI, and the running log of decisions

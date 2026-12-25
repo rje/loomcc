@@ -16,3 +16,4 @@ __pycache__/
 
 # Copyleft and other external suites: fetched by tests/external/fetch.sh, never committed
 /tests/external/fetched/
+/dist

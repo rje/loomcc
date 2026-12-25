@@ -1,0 +1,63 @@
+name: Release
+
+# A tag v* builds the binaries and drafts a release with them; publishing the
+# draft is up to a person. Run by hand, or when the packaging changes, it only
+# builds.
+
+on:
+  push:
+    tags: ["v*"]
+    branches: ["**"]
+    paths: [.github/workflows/release.yml, "scripts/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest, targets: x86_64-unknown-linux-musl }
+          - { name: linux-arm64, os: ubuntu-24.04-arm, targets: aarch64-unknown-linux-musl }
+          - { name: macos-universal, os: macos-latest, targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
+          - { name: windows-x86_64, os: windows-latest, targets: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      - if: startsWith(github.ref, 'refs/tags/')
+        name: the tag is the version in Cargo.toml
+        run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' crates/driver/Cargo.toml)"
+      - run: scripts/package.sh "${{ matrix.name }}" ${TARGETS//,/ }
+        env:
+          TARGETS: ${{ matrix.targets }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loomcc-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  draft:
+    name: draft release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: (cd dist && sha256sum * > SHA256SUMS) && gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "loomcc ${GITHUB_REF_NAME#v}" --notes "See CHANGELOG.md." dist/*
+        env:
+          GH_TOKEN: ${{ github.token }}
