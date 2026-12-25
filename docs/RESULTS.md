@@ -21,6 +21,35 @@ benchmark and variant, the unit under test called through the 816-tcc ABI by an
 Variants: **tcc** = 816-tcc 0.9.25 + 816-opt (Loom's pipeline), **asm** = the hand-written
 assembly that replaced the C in Loom's history, **loomcc** = this compiler.
 
+## Six games (testbed/games)
+
+Whole games, played by a script; see [testbed/games/README.md](../testbed/games/README.md).
+Variables, sprites and pictures are the same in both builds. Clocks in thousands
+for a tick, waiting not counted; a frame has 357. Late: ticks that took more than one frame.
+
+| play | ticks | 816-tcc: mean | worst 1% | late | loomcc: mean | worst 1% | late | mean, loomcc/tcc |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| dustlap race | 3038 | 2428 | 3480 | 3030 | 831 | 1089 | 2805 | 0.34 |
+| dustlap crash | 1518 | 2082 | 2624 | 1512 | 749 | 996 | 1322 | 0.36 |
+| emberline win | 4827 | 364 | 904 | 2261 | 215 | 443 | 285 | 0.59 |
+| emberline fight | 1258 | 368 | 829 | 496 | 224 | 450 | 186 | 0.61 |
+| gemfall duel | 2635 | 564 | 2377 | 2237 | 262 | 1400 | 472 | 0.46 |
+| gemfall lose | 1371 | 420 | 2635 | 480 | 174 | 1557 | 115 | 0.41 |
+| lanternhold quest | 4908 | 70 | 1122 | 95 | 39 | 496 | 55 | 0.56 |
+| lanternhold defeat | 1754 | 82 | 1104 | 34 | 41 | 366 | 20 | 0.50 |
+| lanternhold king | 1586 | 89 | 1208 | 34 | 43 | 486 | 21 | 0.48 |
+| lanternhold woods | 2894 | 85 | 340 | 57 | 47 | 197 | 17 | 0.55 |
+| lanternhold menus | 1478 | 118 | 2204 | 45 | 57 | 724 | 49 | 0.48 |
+| mossrun clear | 2608 | 385 | 1532 | 752 | 222 | 448 | 117 | 0.58 |
+| mossrun run | 1563 | 239 | 1532 | 180 | 148 | 424 | 30 | 0.62 |
+| mossrun wander | 1213 | 284 | 903 | 99 | 204 | 345 | 11 | 0.72 |
+| siegegrid siege | 3166 | 315 | 5102 | 301 | 176 | 2534 | 90 | 0.56 |
+| siegegrid hold | 3038 | 391 | 11258 | 157 | 212 | 5545 | 64 | 0.54 |
+
+Geometric mean of the last column: 0.51. 38,855 ticks, of which
+11,770 are late with 816-tcc and 5,659 with loomcc (the racing game, too
+much for 60 ticks a second with either, has most of these).
+
 ## Progress by phase
 
 | phase | loomcc/tcc clocks | loomcc/asm clocks (pairs) | loomcc/tcc bytes | equal |

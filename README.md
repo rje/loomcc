@@ -122,6 +122,7 @@ tests/run-tests --tier t1                      # one tier
 tests/run-tests --tier t1,t2,t3,t4 --modes E,syntax,ir   # no toolchain needed
 tests/run-tests                                # everything that applies
 testbed/pvsneslib/examples.py                  # PVSnesLib's examples, against 816-tcc
+testbed/games/play.py                          # six games, played against 816-tcc's builds
 testbed/harness/check.py                       # benchmarks: results, size, instructions
 ```
 

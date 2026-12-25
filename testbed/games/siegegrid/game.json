@@ -1,0 +1,16 @@
+{
+  "header": "siege.h",
+  "state": ["units", "terrain", "events", "game", "costs", "plan", "seed", "oamMemory"],
+  "tapes": {
+    "siege": {
+      "start": ["20", "2 start", "20"],
+      "ticks": 3000, "look": 150, "keep": 50,
+      "goal": "standing()",
+      "moves": "a*8 up*3 down*3 left*3 right*3 b*1 start*1 none*2"
+    }
+  },
+  "plays": {
+    "siege": ["tape siege", "60", "2 start", "30", "2 start", "30"],
+    "hold": ["10", "2 down", "4", "2 start", "20", "monkey 3000 31 start*8 a*3 b*1 up*2 down*2 left*2 right*2 none*3"]
+  }
+}

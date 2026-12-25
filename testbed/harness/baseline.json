@@ -36,8 +36,8 @@
   "instructions": 3779
  },
  "camera_follow": {
-  "bytes": 2137,
-  "instructions": 3323
+  "bytes": 2145,
+  "instructions": 3195
  },
  "contact_scan": {
   "bytes": 289,
@@ -48,8 +48,8 @@
   "instructions": 1582
  },
  "layer_scroll": {
-  "bytes": 765,
-  "instructions": 2411
+  "bytes": 773,
+  "instructions": 2415
  },
  "micro_calls": {
   "bytes": 498,
@@ -68,8 +68,8 @@
   "instructions": 2505
  },
  "micro_muldiv": {
-  "bytes": 591,
-  "instructions": 2137
+  "bytes": 599,
+  "instructions": 1995
  },
  "micro_recursion": {
   "bytes": 1100,
@@ -108,8 +108,8 @@
   "instructions": 973
  },
  "player_tick": {
-  "bytes": 5174,
-  "instructions": 3704
+  "bytes": 5188,
+  "instructions": 3701
  },
  "scene_trigger_scan": {
   "bytes": 173,

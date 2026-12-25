@@ -5,7 +5,7 @@
 
 GAME/game.json has under "tapes" for each tape: "start" (steps as in "plays"),
 "ticks", "goal" (a C expression to make large, a long long) and "moves" (buttons
-with weights). GAME/progress.c can
+with weights). GAME/progress.h can
 have functions for the goal. At each point this tries many ways to go on for a while on a
 native build of the game, and keeps the beginning of the best. GAME/TAPE.tape
 gets the presses; "tape TAPE" is then a step for "plays". Afterwards run
@@ -44,9 +44,10 @@ def main():
         play.call([sys.executable, play.HERE / "kit/art.py", source / "art.txt", d])
         art = re.findall(r"extern const u8 (\w+)\[\]", (d / "art.h").read_text())
         (d / "art.c").write_text("#include <snes.h>\n" + "".join(f"const u8 {n}[1] = {{ 0 }};\n" for n in art))
-        (d / "game_under_test.h").write_text(f'#include "{info["header"]}"\nlong long progress(void);\n#define GOAL {tape["goal"]}\n')
+        progress = f'#include "{source}/progress.h"\n' if (source / "progress.h").exists() else ""
+        (d / "game_under_test.h").write_text(f'#include "{info["header"]}"\n{progress}#define GOAL {tape["goal"]}\n')
         play.call(["gcc", "-O1", "-w", "-fsigned-char", "-DHOST", f"-I{play.HERE}/host", f"-I{d}", f"-I{source}/src", f"-I{source}/src/kit",
-                   *sorted({*(source / "src").glob("*.c"), *(source / "src/kit").glob("*.c"), *source.glob("progress.c")}), d / "art.c", play.HERE / "host/record.c", "-o", d / "game"])
+                   *sorted({*(source / "src").glob("*.c"), *(source / "src/kit").glob("*.c")}), d / "art.c", play.HERE / "host/record.c", "-o", d / "game"])
 
         def goal(presses, ticks):
             text = f"{ticks}\n" + "".join(f"{t} {sum(play.KEYS[k] for k in b.split('+'))}\n" for t, b in presses)

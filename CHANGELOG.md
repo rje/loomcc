@@ -27,8 +27,12 @@ First release for PVSnesLib projects.
 - Loops with `u8` counters are as good as with `u16` ones: the counter is masked
   only where it can wrap. A call right before a return is a jump.
 - 32-bit multiplication and division use the CPU's multiplier and divider and
-  are three to eight times as fast. A game with a lot of fixed-point numbers
+  are two to three and two to nine times as fast. A game with a lot of fixed-point numbers
   needs less than half the time for a tick.
+- Six games ([testbed/games](testbed/games/README.md)) are played with both
+  compilers' builds and compared tick by tick, with the new `loomcc-emu ticks`.
+- A macro defined again with another text is a warning, as with other
+  compilers.
 - `loomcc-emu` reports a program that reads the multiplier or divider before
   the result is there.
 - Long functions compile much faster (2,500 statements: 37 s to 1.7 s).

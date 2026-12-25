@@ -82,6 +82,9 @@ jobs:
       - name: PVSnesLib's examples draw the same as with 816-tcc
         if: always()
         run: testbed/pvsneslib/examples.py
+      - name: six games play the same as with 816-tcc
+        if: always()
+        run: testbed/games/play.py
       - name: benchmarks give the same results as 816-tcc and hand assembly
         if: always()
         run: testbed/harness/check.py
