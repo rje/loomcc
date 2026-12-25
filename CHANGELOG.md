@@ -67,8 +67,8 @@ First release for PVSnesLib projects.
 - `-g` labels the code with the lines of C it comes from, and `loomcc-emu run
   --profile game.sym` shows which functions and lines take the time; see
   [docs/PVSNESLIB.md](docs/PVSNESLIB.md#finding-what-is-slow).
-- `--report=FILE` lists the size of each function, table and variable; `--asm=FILE` writes the
-  assembly of a ROM.
+- `--report=FILE` lists the size of each function, table and variable; `--listing=FILE` writes
+  the assembly of a ROM.
 - Six games ([testbed/games](testbed/games/README.md)) are played with both
   compilers' builds and compared tick by tick, with the new `loomcc-emu ticks`; its `--costs` writes
   the time spent at each address.

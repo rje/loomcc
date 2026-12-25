@@ -32,7 +32,7 @@ options:
   -std=STANDARD         accepted for c89 to c17; loomcc always compiles C17
   -g                    label the code with the C lines it comes from, for a
                         debugger or loomcc-emu's --profile; the code stays the same
-  --asm=FILE            for a ROM: write the assembly it is made of, too
+  --listing=FILE        for a ROM: write the assembly it is made of, too
   --report=FILE         write how many bytes of ROM and RAM each function, table
                         and variable takes
   -w                    no warnings
@@ -237,7 +237,7 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
             a.entry = n.into();
             continue;
         }
-        if let Some(f) = arg.strip_prefix("--asm=") {
+        if let Some(f) = arg.strip_prefix("--listing=") {
             a.listing = Some(f.into());
             continue;
         }

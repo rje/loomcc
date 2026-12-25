@@ -216,7 +216,7 @@ picture whose tiles or colours do not go to the start: `loomcc::map(4, 256, 2)`.
 - A function larger than a bank is split, with a warning. Only one that has
   more than a bank of code without a branch is an error.
 
-`--asm=game.asm` writes the assembly that a ROM of loomcc's own linker is made of.
+`--listing=game.txt` writes the assembly that a ROM of loomcc's own linker is made of.
 `--report=sizes.txt` (in `LOOMCCFLAGS`) writes how many bytes each function,
 table and variable takes, the largest first.
 

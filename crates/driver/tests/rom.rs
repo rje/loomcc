@@ -45,8 +45,9 @@ fn a_rom_with_its_header() {
     )
     .unwrap();
     std::fs::write(dir.join("art.asm"), ".include \"hdr.asm\"\n.section \"art\" superfree\nart: .db 1, 2, 3\n.ends\n").unwrap();
-    let out = loomcc(&dir, &["a.c", "art.asm", "--title=Two Words", "-o", "game.sfc"]);
+    let out = loomcc(&dir, &["a.c", "art.asm", "--title=Two Words", "--listing=game.txt", "-o", "game.sfc"]);
     assert!(out.status.success(), "{}", text(&out));
+    assert!(std::fs::read_to_string(dir.join("game.txt")).unwrap().contains("main:"));
     let rom = std::fs::read(dir.join("game.sfc")).unwrap();
     assert!(rom.len().is_power_of_two() && rom.len() >= 0x8000);
     assert_eq!(&rom[0x7fc0..0x7fd5], b"Two Words            ");
