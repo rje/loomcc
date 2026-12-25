@@ -38,6 +38,8 @@ lcc_in_interrupt dsb 2
 ; The text screen (console.c): where, and whether it changed.
 lcc_text dsb 2
 lcc_text_changed dsb 2
+; What plays the music (sound.c).
+lcc_music dsb 4
 .ENDS
 
 ; Variables with an initial value: here, copied from "glob.data".
@@ -364,6 +366,13 @@ nmiSet:
 ; void snes_wait(void)
 .SECTION "lcc.wait" SUPERFREE
 snes_wait:
+  ; Music first: vertical blanking is for the program.
+  lda.w lcc_music
+  ora.w lcc_music+2
+  beq +
+  jsl lcc_call_music
+  rep #$30
++:
   lda.w snes_frames
 -:
   wai
@@ -376,6 +385,15 @@ snes_wait:
   sta.w snes_pressed+2
   stz.w snes_pressed_next
   stz.w snes_pressed_next+2
+  rtl
+lcc_call_music:
+  sep #$20
+  lda.w lcc_music+2
+  pha
+  rep #$20
+  lda.w lcc_music
+  dec a
+  pha
   rtl
 .ENDS
 

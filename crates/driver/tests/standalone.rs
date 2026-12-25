@@ -106,3 +106,41 @@ fn they_run_while_the_beam_is_out_of_the_picture() {
         assert!(first >= 274 && last < 310 && done < 362, "{options:?}: {first} to {last}, written at {done}");
     }
 }
+
+#[test]
+fn music_and_sounds_are_heard() {
+    let file = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/sound/jump.wav")).unwrap();
+    let jump = loomcc_sound::convert(&file, loomcc_sound::Part::Sounds).unwrap();
+    for (n, options) in BUILDS.into_iter().enumerate() {
+        let (mut s, _) = build(&format!("sound{n}"), "examples/sound/sound.c", options);
+        s.apu.sound_chip().record = true;
+        for frame in 0..500 {
+            s.pads[0] = if (300..310).contains(&frame) { 0x80 } else { 0 };
+            s.run_frame();
+        }
+        assert!(s.faults.is_empty(), "{options:?}: {}", s.faults[0].what);
+        let chip = s.apu.sound_chip().clone();
+        // The bass is on rows 0, 3, 6, 8, 11 and 14 of each 16, and a row takes
+        // 0.12 seconds; a note can be a frame late.
+        let bass: Vec<u64> = chip.started.iter().filter(|s| s.1 & 1 != 0).map(|s| s.0).collect();
+        assert!(bass.len() > 18, "{options:?}: {bass:?}");
+        for (k, at) in bass.iter().enumerate() {
+            let row = (k / 6 * 16 + [0, 3, 6, 8, 11, 14][k % 6]) as u64;
+            let off = (at - bass[0]).abs_diff(row * 3840);
+            assert!(off < 700, "{options:?}: note {k} is {off} samples off");
+        }
+        // The other sound: once, on the last voice, a frame or two after the button.
+        let other: Vec<u64> = chip.started.iter().filter(|s| s.1 & 0x80 != 0).map(|s| s.0).collect();
+        assert!(matches!(other[..], [t] if t.abs_diff(301 * 32000 / 60) < 1200), "{options:?}: {other:?}");
+        assert_eq!(chip.regs[0x70..0x78], [60, 60, 0, 8, 31, 0, 0, 0x7f], "{options:?}");
+        let place = 0x300 + 4 * 31;
+        let start = u16::from_le_bytes([s.apu.ram()[place], s.apu.ram()[place + 1]]) as usize;
+        assert!(s.apu.ram()[start..].starts_with(&jump[6..]), "{options:?}: the sound has changed on its way");
+        // All of it is loud enough to hear and never too loud.
+        let from = 2 * (bass[0] as usize + 2000);
+        for part in chip.sound[from..].chunks(16000) {
+            let most = part.iter().map(|v| v.unsigned_abs()).max().unwrap();
+            assert!((2000..32000).contains(&most), "{options:?}: {most}");
+        }
+    }
+}

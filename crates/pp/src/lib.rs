@@ -184,8 +184,9 @@ struct Embed {
     offset: usize,
     /// Numbers of 16 bits, low byte first: tile maps, for example.
     words: bool,
-    /// Made from a picture.
+    /// Made from a picture, or from sounds or music.
     picture: Option<Part>,
+    sound: Option<loomcc_sound::Part>,
     prefix: Vec<Token>,
     suffix: Vec<Token>,
     if_empty: Vec<Token>,
@@ -1345,7 +1346,8 @@ impl Preprocessor {
             Ok(b) => b,
             Err(e) => return self.error(directive.loc, format!("{}: {}", path.display(), e)),
         };
-        let bytes = match how.picture.map(|part| loomcc_picture::convert(&bytes, part)) {
+        let picture = how.picture.map(|part| loomcc_picture::convert(&bytes, part));
+        let bytes = match picture.or_else(|| Some(loomcc_sound::convert(&bytes, how.sound?))) {
             None => bytes,
             Some(Ok(b)) => b,
             Some(Err(e)) => return self.error(directive.loc, format!("{}: {}", path.display(), e)),
@@ -1380,7 +1382,7 @@ impl Preprocessor {
     }
 
     fn embed_parameters(&mut self, line: &[Token]) -> Result<Embed, (Loc, String)> {
-        let mut how = Embed { limit: usize::MAX, offset: 0, words: false, picture: None, prefix: vec![], suffix: vec![], if_empty: vec![] };
+        let mut how = Embed { limit: usize::MAX, offset: 0, words: false, picture: None, sound: None, prefix: vec![], suffix: vec![], if_empty: vec![] };
         let mut k = 0;
         while k < line.len() {
             let t = &line[k];
@@ -1435,6 +1437,8 @@ impl Preprocessor {
                 "loomcc::palette" => how.picture = Some(Part::Palette(picture(1)?.0)),
                 "loomcc::map" => how.picture = picture(3).map(|(b, t, p)| Some(Part::Map(b, t, p)))?,
                 "loomcc::screens" => how.picture = picture(3).map(|(b, t, p)| Some(Part::Screens(b, t, p)))?,
+                "loomcc::sounds" => how.sound = Some(loomcc_sound::Part::Sounds),
+                "loomcc::song" => how.sound = Some(loomcc_sound::Part::Song),
                 "loomcc::mode7" => how.picture = Some(Part::Mode7),
                 "prefix" => how.prefix = inside,
                 "suffix" => how.suffix = inside,

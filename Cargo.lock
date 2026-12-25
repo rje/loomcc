@@ -28,6 +28,7 @@ dependencies = [
  "loomcc-parse",
  "loomcc-pp",
  "loomcc-sema",
+ "loomcc-sound",
  "loomcc-w65816",
  "serde_json",
 ]
@@ -85,6 +86,7 @@ name = "loomcc-pp"
 version = "0.1.0"
 dependencies = [
  "loomcc-picture",
+ "loomcc-sound",
 ]
 
 [[package]]
@@ -94,6 +96,10 @@ dependencies = [
  "loomcc-parse",
  "loomcc-pp",
 ]
+
+[[package]]
+name = "loomcc-sound"
+version = "0.1.0"
 
 [[package]]
 name = "loomcc-tests"

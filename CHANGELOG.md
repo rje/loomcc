@@ -13,7 +13,7 @@ First release for PVSnesLib projects.
   72 examples and the six games work this way.
 - `--standalone` makes a ROM without PVSnesLib: loomcc's own start-up code, `<string.h>`,
   `<stdlib.h>` and `<stdio.h>`, and `<snesio.h>` with the registers, joypads, DMA and a
-  text screen, and functions at lines of the screen; see [docs/STANDALONE.md](docs/STANDALONE.md).
+  text screen, functions at lines of the screen, and music and sounds from MOD and WAV files; see [docs/STANDALONE.md](docs/STANDALONE.md).
 - `asm("...")` between the C, with the program's own names, and `#embed` for files as
   data.
 - `#embed` converts PNG pictures: `loomcc::tiles(4)`, `loomcc::map(4)`, `loomcc::palette(4)` and

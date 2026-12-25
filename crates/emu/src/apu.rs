@@ -1,7 +1,8 @@
 //! The sound module as the main CPU sees it: the four ports, the sound CPU,
 //! its RAM and timers. The boot loader is simulated (its protocol, not its
-//! code), and the DSP keeps its registers but makes no sound.
+//! code).
 
+use crate::dsp::Dsp;
 use crate::spc700::{Spc700, SpcBus};
 
 const SPC_HZ: u64 = 1_024_000;
@@ -25,7 +26,7 @@ struct Mem {
     to_spc: [u8; 4],
     to_cpu: [u8; 4],
     dsp_addr: u8,
-    dsp: [u8; 128],
+    dsp: Dsp,
     control: u8,
     target: [u8; 3],
     stage: [u8; 3],
@@ -50,6 +51,9 @@ impl Mem {
     fn timers(&mut self, cycles: u32) {
         for _ in 0..cycles {
             self.clock = self.clock.wrapping_add(1);
+            if self.clock % 32 == 0 {
+                self.dsp.run(&self.ram);
+            }
             for t in 0..3 {
                 let period = if t == 2 { 16 } else { 128 };
                 if self.clock % period == 0 && self.control & 1 << t != 0 {
@@ -68,7 +72,7 @@ impl SpcBus for Mem {
     fn read(&mut self, a: u16) -> u8 {
         match a {
             0xf2 => self.dsp_addr,
-            0xf3 => self.dsp[self.dsp_addr as usize & 0x7f],
+            0xf3 => self.dsp.read(self.dsp_addr),
             0xf4..=0xf7 => self.to_spc[a as usize - 0xf4],
             0xfd..=0xff => std::mem::take(&mut self.out[a as usize - 0xfd]),
             0xf0 | 0xf1 | 0xfa..=0xfc => 0,
@@ -94,10 +98,7 @@ impl SpcBus for Mem {
                 self.control = v;
             }
             0xf2 => self.dsp_addr = v,
-            0xf3 if self.dsp_addr < 0x80 => {
-                // Any write clears ENDX.
-                self.dsp[self.dsp_addr as usize] = if self.dsp_addr == 0x7c { 0 } else { v };
-            }
+            0xf3 => self.dsp.write(self.dsp_addr, v),
             0xf4..=0xf7 => self.to_cpu[a as usize - 0xf4] = v,
             0xfa..=0xfc => self.target[a as usize - 0xfa] = v,
             _ => {}
@@ -120,7 +121,7 @@ impl Apu {
                 to_spc: [0; 4],
                 to_cpu: [0; 4],
                 dsp_addr: 0,
-                dsp: [0; 128],
+                dsp: Dsp::default(),
                 control: 0x80,
                 target: [0; 3],
                 stage: [0; 3],
@@ -147,9 +148,12 @@ impl Apu {
     pub fn ram(&self) -> &[u8] {
         &self.mem.ram
     }
-    /// The DSP's registers as last written.
+    /// The DSP's registers.
     pub fn dsp(&self) -> &[u8; 128] {
-        &self.mem.dsp
+        &self.mem.dsp.regs
+    }
+    pub fn sound_chip(&mut self) -> &mut Dsp {
+        &mut self.mem.dsp
     }
     /// True once an uploaded program is running.
     pub fn running(&self) -> bool {

@@ -182,6 +182,7 @@ Unfetched suites report UNSUPPORTED. See
 ```
 crates/pp       loomcc-pp      lexer and C17 preprocessor
 crates/picture  loomcc-picture tiles, maps and palettes from PNG files, for #embed
+crates/sound    loomcc-sound   sounds and songs from WAV and MOD files, for #embed
 crates/parse    loomcc-parse   recursive-descent parser to an AST
 crates/sema     loomcc-sema    types, 816-tcc-compatible layout, constant evaluation
 crates/ir       loomcc-ir      IR (CFG over typed virtual registers), lowering, interpreter

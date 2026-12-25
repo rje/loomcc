@@ -46,6 +46,36 @@ void snes_on_line(uint8_t line, void (*handler)(void));
 void snes_console(void);
 void snes_at(uint8_t column, uint8_t row);
 
+/* Sounds, from WAV files or from a MOD file:
+
+     static const uint8_t sounds[] = {
+     #embed "tune.mod" loomcc::sounds
+       ,
+     #embed "jump.wav" loomcc::sounds
+     };
+     static const uint8_t tune[] = {
+     #embed "tune.mod" loomcc::song
+     };
+
+   snes_sounds(sounds, sizeof sounds) brings them to the sound unit, which has
+   room for 62 KB; that takes some 1/30 of a second for each KB. They count from
+   1; a MOD file has 31, so that jump.wav is number 32 here. 56 can be there. */
+void snes_sounds(const void *sounds, uint16_t bytes);
+/* The bytes after those: an array has 32 KB at most (64 KB with -H), and a MOD
+   file can have more, for example 40 KB with `limit(32000)` behind the first
+   loomcc::sounds and `loomcc::offset(32000)` behind a second. */
+void snes_more_sounds(const void *sounds, uint16_t bytes);
+/* Plays a sound, 0 to 127 loud on the left and on the right; two at 127
+   are too much together. Returns its voice, for snes_sound_stop (or 8: there is no
+   such sound). Eight can play at a time, less the channels of the music. */
+uint8_t snes_sound(uint8_t number, uint8_t left, uint8_t right);
+void snes_sound_stop(uint8_t voice);
+/* Plays a song from its beginning, again and again; 0: none. snes_wait() keeps it
+   going, before it waits. The sounds of its MOD file have to be the first of snes_sounds(). */
+void snes_music(const void *song);
+/* 0 to 64; snes_music() sets it to 64. */
+extern uint8_t snes_music_volume;
+
 /* Copies by DMA, in vertical blanking or while the screen is off (INIDISP =
    0x80). `from` may not cross the end of a bank; 0 bytes are 65536. */
 void snes_to_vram(uint16_t word_address, const void *from, uint16_t bytes);

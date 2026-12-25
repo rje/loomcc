@@ -14,6 +14,7 @@ program works with the hardware, or brings its own.
 [examples/hello](../examples/hello/hello.c) is a first program;
 [examples/picture](../examples/picture/picture.c) shows a picture and a sprite from PNG files,
 which `#embed` converts: see [Pictures](PVSNESLIB.md#pictures).
+[examples/sound](../examples/sound/sound.c) plays music and a sound.
 
 ## Start and end
 
@@ -36,6 +37,8 @@ The options for the ROM are those of [PVSnesLib projects](PVSNESLIB.md#without-t
 | `snes_on_vblank(f)` | calls `f` in each vertical blanking; 0 for none |
 | `snes_on_line(line, f)` | calls `f` in each frame when the beam is about to draw that line of the picture, 0 to 223; 0 for none |
 | `snes_to_vram`, `snes_to_cgram`, `snes_to_oam`, `snes_fill_vram` | copies by DMA, in vertical blanking or with the screen off |
+| `snes_sounds(s, n)`, `snes_sound(k, l, r)` | brings sounds to the sound unit; plays number `k`, so loud on the left and on the right |
+| `snes_music(song)`, `snes_music_volume` | plays a song |
 | `snes_console()`, `snes_at(x, y)` | a text screen for `printf`, 32 characters by 28 |
 
 A loop for a game:
@@ -99,7 +102,48 @@ A program may define any of these functions itself; then its own is used.
 registers, arguments from `4,s` up, the result in `tcc__r0` (and `tcc__r1` for the upper
 half of a `long`, `tcc__r0h` for a pointer's bank).
 
+## Sounds and music
+
+`#embed` turns WAV files into the sound chip's format, and MOD files (most music trackers can
+write them) into sounds and a song:
+
+```c
+static const uint8_t sounds[] = {
+#embed "tune.mod" loomcc::sounds
+  ,
+#embed "jump.wav" loomcc::sounds
+};
+static const uint8_t tune[] = {
+#embed "tune.mod" loomcc::song
+};
+
+snes_sounds(sounds, sizeof sounds);   /* once; 1/30 second for each KB */
+snes_music(tune);
+...
+snes_sound(32, 60, 60);               /* a MOD file has 31: this is jump.wav */
+```
+
+[examples/sound](../examples/sound/sound.c) is a whole program. To know:
+
+- **Room.** The sound unit takes 62 KB, 9 bytes for 16 samples, and 56 sounds. An array has
+  32 KB at most without `-H`; `snes_more_sounds` brings the rest from a second one, made with
+  `limit(32000)` for the first and `loomcc::offset(32000)` for the second. Sounds that no pattern
+  of the MOD file plays are left out (their numbers stay).
+- **WAV files** have 8 to 32 bits and any number of samples in a second; 8,000 to 16,000 are
+  usual, and more than 128,000 cannot be played. Two channels become one. A loop in the file is
+  kept. A loop whose length is not a multiple of 16 samples is written several times until it
+  is: choose one that is.
+- **MOD files** have 31 samples and 1 to 8 channels. All effects work but E0, E3, E4, E7 and EF. A
+  sound that starts in the middle (9xx) can begin with a click.
+- **Time.** `snes_wait()` plays the music before it waits, so a program needs to call it in each
+  frame. If a frame takes longer, the music catches up. Four channels take some 5% of the CPU's
+  time; the song stays in ROM, and the sound unit's memory is all for the sounds.
+- **Voices.** The music has the first ones, a sound the next of the others. If the music has all
+  eight, a sound takes the last one until the next note there.
+- `loomcc-emu run game.sfc --frames 1200 --wav game.wav` writes what one hears.
+
+For PVSnesLib there is its own `smconv`; these functions are not for it.
+
 ## Not there yet
 
-Sound (`APUIO0` to `APUIO3` are there for a program that brings a sound driver), the mouse and
-other controllers.
+The mouse and other controllers.

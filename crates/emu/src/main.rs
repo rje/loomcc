@@ -18,6 +18,7 @@ loomcc-emu: runs a SNES ROM without a window
       --watch ADDR[,...]   print the words at these addresses at the end
       --pad SCRIPT         joypad 1: FRAME=BUTTONS[,...], e.g. 60=A,90=,120=Right+B
       --ppm FILE           write the last frame as an image
+      --wav FILE           write the sound
       --fill BYTE          what RAM holds at power-on (hex, default 55: a program
                            that needs it to be zero would fail on a console)
       --shots DIR@N        write every Nth frame as DIR/NNNNN.ppm
@@ -126,6 +127,20 @@ fn ppm(s: &Snes) -> Vec<u8> {
     out
 }
 
+/// Two channels of 16 bits, 32 000 times a second.
+fn wav(sound: &[i16]) -> Vec<u8> {
+    let bytes = 2 * sound.len() as u32;
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + bytes).to_le_bytes());
+    out.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    out.extend(32000u32.to_le_bytes());
+    out.extend(128000u32.to_le_bytes());
+    out.extend(b"\x04\0\x10\0data");
+    out.extend(bytes.to_le_bytes());
+    out.extend(sound.iter().flat_map(|s| s.to_le_bytes()));
+    out
+}
+
 /// FNV-1a.
 fn fnv(it: impl Iterator<Item = u64>) -> u64 {
     it.fold(0xcbf2_9ce4_8422_2325, |h, c| (h ^ c).wrapping_mul(0x100_0000_01b3))
@@ -159,12 +174,13 @@ fn shots(a: &Args) -> Result<Option<(&str, u64)>, String> {
 fn run(args: &[String]) -> Result<ExitCode, String> {
     let a = Args::parse(
         args,
-        &["frames", "until", "watch", "pad", "ppm", "fill", "shots", "vram", "profile", "profile-from", "source", "rows"],
+        &["frames", "until", "watch", "pad", "ppm", "wav", "fill", "shots", "vram", "profile", "profile-from", "source", "rows"],
         &["hash", "stats", "allow-faults"],
     )?;
     let [rom] = &a.rest[..] else { return Err("run takes one ROM".into()) };
     let mut s = load(Path::new(rom), hex(a.get("fill").unwrap_or("55"))? as u8)?;
     let frames = a.number("frames", 600)?;
+    s.apu.sound_chip().record = a.get("wav").is_some();
     let until = match a.get("until") {
         Some(u) => {
             let (l, r) = u.split_once('=').ok_or("--until takes ADDR=VALUE")?;
@@ -214,6 +230,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     }
     if let Some(f) = a.get("ppm") {
         std::fs::write(f, ppm(&s)).map_err(|e| format!("{f}: {e}"))?;
+    }
+    if let Some(f) = a.get("wav") {
+        std::fs::write(f, wav(&s.apu.sound_chip().sound)).map_err(|e| format!("{f}: {e}"))?;
     }
     if let Some(f) = a.get("vram") {
         let bytes: Vec<u8> = s.ppu.vram.iter().flat_map(|w| w.to_le_bytes()).collect();
