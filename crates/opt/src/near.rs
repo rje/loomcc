@@ -516,7 +516,7 @@ fn rewrite(m: &mut Module, index: &HashMap<String, usize>, regs: &[Vec<Kinds>], 
                         };
                     }
                     Inst::Conv { src, .. } | Inst::Un { a: src, .. } => w.full(src),
-                    Inst::MulWide { .. } => {}
+                    Inst::MulWide { .. } | Inst::AddWord { .. } => {}
                     Inst::Cmp { cc, ty, a, b, .. } => {
                         if *ty == IrTy::Ptr {
                             compare(&mut w, &near, cc, ty, a, b);

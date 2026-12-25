@@ -357,8 +357,17 @@ pub enum Inst {
         dst: VReg,
         a: Operand,
     },
-    /// dst (i32) = the whole product of two i16.
+    /// dst (i32) = the whole product of two i16; an i16 dst gets its bits 8 to
+    /// 23, which are the product of two numbers with 8 bits after the point.
     MulWide {
+        signed: bool,
+        dst: VReg,
+        a: Operand,
+        b: Operand,
+    },
+    /// dst = a + b, or a - b: i32, but for `b`, an i16 with a sign or without.
+    AddWord {
+        minus: bool,
         signed: bool,
         dst: VReg,
         a: Operand,
@@ -426,6 +435,7 @@ impl Inst {
             | Inst::Un { dst, .. }
             | Inst::Cmp { dst, .. }
             | Inst::MulWide { dst, .. }
+            | Inst::AddWord { dst, .. }
             | Inst::Conv { dst, .. }
             | Inst::Load { dst, .. }
             | Inst::Lea { dst, .. } => Some(*dst),
@@ -472,7 +482,7 @@ impl Inst {
     pub fn operands(&self) -> Vec<&Operand> {
         match self {
             Inst::Mov { src, .. } | Inst::Conv { src, .. } | Inst::Store { src, .. } => vec![src],
-            Inst::Bin { a, b, .. } | Inst::MulWide { a, b, .. } | Inst::Cmp { a, b, .. } => vec![a, b],
+            Inst::Bin { a, b, .. } | Inst::MulWide { a, b, .. } | Inst::AddWord { a, b, .. } | Inst::Cmp { a, b, .. } => vec![a, b],
             Inst::Un { a, .. } => vec![a],
             Inst::Call { callee, args, .. } => match callee {
                 Callee::Indirect(o) => args.iter().chain([o]).collect(),
@@ -491,7 +501,7 @@ impl Inst {
         };
         match self {
             Inst::Mov { src, .. } => op(src, &mut v),
-            Inst::Bin { a, b, .. } | Inst::MulWide { a, b, .. } | Inst::Cmp { a, b, .. } => {
+            Inst::Bin { a, b, .. } | Inst::MulWide { a, b, .. } | Inst::AddWord { a, b, .. } | Inst::Cmp { a, b, .. } => {
                 op(a, &mut v);
                 op(b, &mut v);
             }
@@ -562,7 +572,7 @@ impl Inst {
         }
         match self {
             Inst::Mov { src, .. } => op(src, f),
-            Inst::Bin { a, b, .. } | Inst::MulWide { a, b, .. } | Inst::Cmp { a, b, .. } => {
+            Inst::Bin { a, b, .. } | Inst::MulWide { a, b, .. } | Inst::AddWord { a, b, .. } | Inst::Cmp { a, b, .. } => {
                 op(a, f);
                 op(b, f);
             }
@@ -901,6 +911,9 @@ pub fn print_inst(func: &Func, i: &Inst) -> String {
         Inst::Bin { op, dst, a, b } => format!("%{} = {} {} {}, {}", dst.0, op.name(), t(dst), a, b),
         Inst::Un { op, dst, a } => format!("%{} = {} {} {}", dst.0, if *op == UnOp::Neg { "neg" } else { "not" }, t(dst), a),
         Inst::MulWide { signed, dst, a, b } => format!("%{} = mulwide.{} {}, {}", dst.0, if *signed { "s" } else { "u" }, a, b),
+        Inst::AddWord { minus, signed, dst, a, b } => {
+            format!("%{} = {}word.{} {}, {}", dst.0, if *minus { "sub" } else { "add" }, if *signed { "s" } else { "u" }, a, b)
+        }
         Inst::Cmp { cc, ty, dst, a, b } => format!("%{} = cmp {} {} {}, {}", dst.0, cc.name(), ty, a, b),
         Inst::Conv { kind, dst, src, from } => format!(
             "%{} = {} {} {} to {}",

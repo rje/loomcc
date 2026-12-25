@@ -100,21 +100,38 @@ fn only_counts(f: &Func, places: &Places, l: &Loop, s: &Stepped) -> Option<(Cond
     }
 }
 
-/// What is known of a counter that a constant and a test right after the step
-/// keep in bounds.
+/// What is known of a counter that starts with a constant and that a test
+/// right after the step keeps in bounds.
 pub struct Bound {
     pub reg: VReg,
     /// The most it ever holds, and what it holds in the loop until its step.
     pub most: u64,
     pub inside: u64,
+    /// The least that it holds in the loop until its step.
+    pub least: u64,
+    /// It is tested against this register, unsigned or signed, and steps by
+    /// that much: `most` and `inside` are what it starts with (see `limited`).
+    pub limit: Option<(VReg, bool, i64)>,
     pub step: (usize, usize),
     pub body: std::collections::BTreeSet<usize>,
 }
 
+impl Bound {
+    /// `most` and `inside` if what it is tested against is no more than `limit`.
+    pub fn limited(&self, limit: u64, mask: u64) -> (u64, u64) {
+        let Some((_, signed, by)) = self.limit else { return (self.most, self.inside) };
+        let most = (limit + by as u64).saturating_sub(1);
+        if most > if signed { mask >> 1 } else { mask } {
+            return (mask, mask);
+        }
+        (most.max(self.most), limit.saturating_sub(1).max(self.inside))
+    }
+}
+
 pub fn bounds(f: &Func) -> Vec<Bound> {
     let tested = |b: &Block| {
-        let Term::BrCmp { a: Operand::Reg(r), b: Operand::Imm(_), .. } = &b.term else { return false };
-        b.insts.iter().any(|i| matches!(i, Inst::Bin { op: BinOp::Add | BinOp::Sub, dst, a: Operand::Reg(x), b: Operand::Imm(_) } if dst == r && x == r))
+        matches!(&b.term, Term::BrCmp { a: Operand::Reg(_), b: Operand::Imm(_) | Operand::Reg(_), .. })
+            && b.insts.iter().any(|i| matches!(i, Inst::Bin { op: BinOp::Add | BinOp::Sub, dst, a: Operand::Reg(x), b: Operand::Imm(_) } if dst == x))
     };
     if !f.blocks.iter().any(tested) {
         return vec![];
@@ -123,16 +140,28 @@ pub fn bounds(f: &Func) -> Vec<Bound> {
     let mut out = vec![];
     for l in &loops {
         for s in stepped(f, &loops, l, &defs, &places, &idom) {
-            let ty = f.ty(s.reg);
             let Inst::Mov { src: Operand::Imm(first), .. } = &f.blocks[s.start.0].insts[s.start.1] else { continue };
-            let Term::BrCmp { cc, ty: t, a: Operand::Reg(r), b: Operand::Imm(k), t: yes, f: no } = &f.blocks[s.at.0].term else { continue };
+            let Term::BrCmp { cc, ty: t, a: Operand::Reg(r), b: with, t: yes, f: no } = &f.blocks[s.at.0].term else { continue };
             let (stays, leaves) = (l.body.contains(&(yes.0 as usize)), l.body.contains(&(no.0 as usize)));
-            if *r != s.reg || *t != ty || stays == leaves {
+            // (Its lower byte will do for one that never needs more.)
+            let ty = *t;
+            let low = |i: &Inst| matches!(i, Inst::Conv { kind: ConvKind::Trunc, dst, src: Operand::Reg(x), .. } if dst == r && *x == s.reg);
+            let byte = || ty == IrTy::I8 && defs[r.0 as usize] == 1 && f.blocks[s.at.0].insts[s.at.1..].iter().any(low) && (0..0x100).contains(first);
+            if stays == leaves || if *r == s.reg { ty != f.ty(s.reg) } else { !byte() } {
                 continue;
             }
             let cc = if stays { *cc } else { cc.negate() };
-            let (first, k, by) = (ty.zext(*first), ty.zext(*k), ty.sext(s.by));
+            let (first, by) = (ty.zext(*first), ty.sext(s.by));
             let half = ty.mask() as i64 >> 1;
+            let k = match with {
+                Operand::Imm(k) => ty.zext(*k),
+                Operand::Reg(n) if *n != s.reg && *r == s.reg && by > 0 && (cc == Cond::LtU || cc == Cond::LtS && first <= half) => {
+                    let (most, limit) = (first as u64, Some((*n, cc == Cond::LtS, by)));
+                    out.push(Bound { reg: s.reg, most, inside: most, least: if by == 1 { most } else { 0 }, limit, step: s.at, body: l.body.clone() });
+                    continue;
+                }
+                _ => continue,
+            };
             let (most, inside) = match cc {
                 Cond::LtU if by > 0 && k > 0 => (k - 1 + by, k - 1),
                 Cond::LtS if by > 0 && k > 0 && first <= half && k <= half && k - 1 + by <= half => (k - 1 + by, k - 1),
@@ -143,7 +172,8 @@ pub fn bounds(f: &Func) -> Vec<Bound> {
             };
             if (0..=ty.mask() as i64).contains(&most.max(first)) {
                 let (most, inside) = (most.max(first) as u64, inside.max(first) as u64);
-                out.push(Bound { reg: s.reg, most, inside, step: s.at, body: l.body.clone() });
+                let least = if by > 0 { first } else { first.min(if cc == Cond::Ne { k - by } else { k + 1 }) } as u64;
+                out.push(Bound { reg: s.reg, most, inside, least, limit: None, step: s.at, body: l.body.clone() });
             }
         }
     }

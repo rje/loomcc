@@ -55,6 +55,18 @@ fn final_target(f: &Func, mut b: BlockId) -> BlockId {
     b
 }
 
+/// Would a copy of `t` at the end of block `i` jump into the middle of a loop
+/// that starts with `t`? Such a loop is none for the other passes.
+fn second_entry(f: &Func, i: usize, t: BlockId) -> bool {
+    let t = t.0 as usize;
+    let succs = f.blocks[t].term.succs();
+    // (Most have no way back.)
+    if succs.len() < 2 || !f.blocks.iter().any(|b| b.term.succs().iter().any(|s| s.0 as usize == t)) {
+        return false;
+    }
+    crate::licm::find_loops(f).iter().any(|l| l.header == t && !l.body.contains(&i) && succs.iter().all(|s| l.body.contains(&(s.0 as usize))))
+}
+
 fn thread_jumps(f: &mut Func) -> bool {
     let mut changed = false;
     for i in 0..f.blocks.len() {
@@ -70,7 +82,7 @@ fn thread_jumps(f: &mut Func) -> bool {
         // predecessor that jumps to it (tail duplication of tiny blocks).
         if let Term::Jmp(t) = f.blocks[i].term {
             let tb = &f.blocks[t.0 as usize];
-            if tb.insts.is_empty() && t.0 as usize != i {
+            if tb.insts.is_empty() && t.0 as usize != i && !second_entry(f, i, t) {
                 if let Term::Ret(_) | Term::BrCmp { .. } | Term::Br { .. } = tb.term {
                     let nt = tb.term.clone();
                     let place = f.blocks[t.0 as usize].place;

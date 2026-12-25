@@ -248,6 +248,7 @@ pub fn inline_call(f: &mut Func, bi: usize, k: usize, g: &Func) {
                 Inst::Mov { dst, src } => Inst::Mov { dst: r(*dst), src: map_op(src) },
                 Inst::Bin { op, dst, a, b } => Inst::Bin { op: *op, dst: r(*dst), a: map_op(a), b: map_op(b) },
                 Inst::Un { op, dst, a } => Inst::Un { op: *op, dst: r(*dst), a: map_op(a) },
+                Inst::AddWord { minus, signed, dst, a, b } => Inst::AddWord { minus: *minus, signed: *signed, dst: r(*dst), a: map_op(a), b: map_op(b) },
                 Inst::MulWide { signed, dst, a, b } => Inst::MulWide { signed: *signed, dst: r(*dst), a: map_op(a), b: map_op(b) },
                 Inst::Cmp { cc, ty, dst, a, b } => Inst::Cmp { cc: *cc, ty: *ty, dst: r(*dst), a: map_op(a), b: map_op(b) },
                 Inst::Conv { kind, dst, src, from } => Inst::Conv { kind: *kind, dst: r(*dst), src: map_op(src), from: *from },

@@ -45,10 +45,11 @@ impl Ones {
             o.bits[r.0 as usize] = f.ty(*r).mask();
         }
         let mut most = vec![u64::MAX; f.vregs.len()];
-        for c in &o.counters {
-            most[c.reg.0 as usize] &= fill(c.most);
-        }
         loop {
+            for c in &o.counters {
+                let limit = c.limit.map_or(0, |(r, ..)| o.bits[r.0 as usize]);
+                most[c.reg.0 as usize] = fill(c.limited(limit, f.ty(c.reg).mask()).0);
+            }
             let mut changed = false;
             for (b, block) in f.blocks.iter().enumerate() {
                 for (k, i) in block.insts.iter().enumerate() {
@@ -78,7 +79,14 @@ impl Ones {
     pub fn operand_at(&self, o: &Operand, t: IrTy, (b, k): (usize, usize)) -> u64 {
         let all = self.operand(o, t);
         let before = |c: &&crate::count::Bound| o.reg() == Some(c.reg) && c.body.contains(&b) && !(b == c.step.0 && k > c.step.1);
-        self.counters.iter().filter(before).fold(all, |v, c| v & fill(c.inside))
+        let inside = |c: &crate::count::Bound| c.limited(c.limit.map_or(0, |(r, ..)| self.bits[r.0 as usize]), t.mask()).1;
+        self.counters.iter().filter(before).fold(all, |v, c| v & fill(inside(c)))
+    }
+
+    /// The least that a register holds there.
+    pub fn least_at(&self, r: VReg, (b, k): (usize, usize)) -> u64 {
+        let before = |c: &&crate::count::Bound| r == c.reg && c.body.contains(&b) && !(b == c.step.0 && k > c.step.1);
+        self.counters.iter().filter(before).map(|c| c.least).max().unwrap_or(0)
     }
 
     pub fn positive(&self, o: &Operand, t: IrTy) -> bool {
@@ -349,6 +357,14 @@ fn compare_source(f: &Func, ones: &Ones, from: &Origin, cc: Cond, a: &Operand, b
         Inst::Bin { op: BinOp::ShrU, dst, a: x, b: Operand::Imm(k) } if (1..16).contains(k) && f.ty(*dst) == IrTy::I16 => {
             (ones.operand(x, IrTy::I16).trailing_zeros() as i64 >= *k).then(|| (cc, IrTy::I16, x.clone()))
         }
+        // A byte cut from a word that holds no more.
+        Inst::Conv { kind: ConvKind::Trunc, dst, src: x, from: IrTy::I16 } if f.ty(*dst) == IrTy::I8 && ones.operand(x, IrTy::I16) <= 0xff => {
+            Some((cc, IrTy::I16, x.clone()))
+        }
+        // The highest bit is the sign.
+        Inst::Bin { op: BinOp::And, dst, a: x, b: Operand::Imm(k) } if f.ty(*dst) == IrTy::I16 && k & 0xffff == 0x8000 => {
+            Some((if cc == Cond::Ne { Cond::LtS } else { Cond::GeS }, IrTy::I16, x.clone()))
+        }
         _ => None,
     }
 }
@@ -467,15 +483,77 @@ fn rewrite(f: &Func, ones: &Ones, from: &Origin, at: (usize, usize)) -> Option<I
     }
 }
 
+/// A pointer loaded to become a long number is loaded as one: they look alike.
+fn whole_pointers(f: &mut Func, defs: &[u32]) {
+    let uses = uses(f);
+    let mut loaded = std::collections::HashSet::new();
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let Inst::Load { dst, volatile: false, .. } = i {
+            if f.ty(*dst) == IrTy::Ptr && defs[dst.0 as usize] == 1 && uses[dst.0 as usize] == 1 {
+                loaded.insert(*dst);
+            }
+        }
+    }
+    let mut long = vec![];
+    for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        if let Inst::Conv { kind: ConvKind::Zext, dst, src: Operand::Reg(r), from: IrTy::Ptr } = i {
+            if loaded.contains(r) {
+                long.push(*r);
+                *i = Inst::Mov { dst: *dst, src: Operand::Reg(*r) };
+            }
+        }
+    }
+    long.iter().for_each(|r| f.vregs[r.0 as usize] = IrTy::I32);
+    // And one stored as a long number is stored as it is.
+    let from = Origin::of(f);
+    for b in 0..f.blocks.len() {
+        for k in 0..f.blocks[b].insts.len() {
+            let Inst::Store { src, .. } = &f.blocks[b].insts[k] else { continue };
+            let Some(Inst::Conv { kind: ConvKind::Zext, src: p @ Operand::Reg(_), from: IrTy::Ptr, .. }) = from.find(f, src, (b, k)) else { continue };
+            let (p, whole) = (p.clone(), src.reg().is_some_and(|r| f.ty(r) == IrTy::I32));
+            if let (true, Inst::Store { src, ty, .. }) = (whole, &mut f.blocks[b].insts[k]) {
+                (*src, *ty) = (p, IrTy::Ptr);
+            }
+        }
+    }
+}
+
+/// Hardware registers by number, `*(char *)(0x4300 + channel * 16)`: an
+/// address with an index, if the sum stays in the bank.
+pub fn registers(f: &mut Func) -> bool {
+    let (ones, from) = (Ones::of(f), Origin::of(f));
+    let mut found = vec![];
+    for (b, block) in f.blocks.iter().enumerate() {
+        for (k, i) in block.insts.iter().enumerate() {
+            let (Inst::Load { addr, .. } | Inst::Store { addr, .. }) = i else { continue };
+            let Addr { base: Base::Reg(p), index: None, offset, .. } = addr else { continue };
+            let Some(Inst::Conv { kind: ConvKind::Zext, src: sum, from: IrTy::I16, .. }) = from.find(f, &Operand::Reg(*p), (b, k)) else { continue };
+            let Some(Inst::Bin { op: BinOp::Add, a, b: with, .. }) = from.find(f, sum, (b, k)) else { continue };
+            let (Operand::Reg(x), Operand::Imm(at)) = (if a.imm().is_some() { (with, a) } else { (a, with) }) else { continue };
+            let (at, most) = (IrTy::I16.zext(*at), ones.operand(&Operand::Reg(*x), IrTy::I16) as i64);
+            if f.ty(*p) == IrTy::Ptr && (0..0x100).contains(offset) && at + most + offset < 0xfff0 {
+                found.push((b, k, at as u32, *x));
+            }
+        }
+    }
+    for &(b, k, at, x) in &found {
+        if let Inst::Load { addr, .. } | Inst::Store { addr, .. } = &mut f.blocks[b].insts[k] {
+            (addr.base, addr.index) = (Base::Abs(at), Some((x, 1)));
+        }
+    }
+    !found.is_empty()
+}
+
 /// Does with 16 bits what only 16 bits are used of: the word cut from a
 /// 32-bit sum is the sum of the words.
 pub fn narrow_words(f: &mut Func) -> bool {
     let defs = def_counts(f);
+    whole_pointers(f, &defs);
     let mut uses = vec![0u32; f.vregs.len()];
     f.blocks.iter().flat_map(|b| b.insts.iter().flat_map(|i| i.uses()).chain(b.term.uses())).for_each(|r| uses[r.0 as usize] += 1);
     let mut cuts = std::collections::HashMap::new();
     for i in f.blocks.iter().flat_map(|b| &b.insts) {
-        if let Inst::Conv { kind: k @ (ConvKind::Trunc | ConvKind::Part(8 | 16)), dst, src: Operand::Reg(r), from: IrTy::I32 } = i {
+        if let Inst::Conv { kind: k @ (ConvKind::Trunc | ConvKind::Part(8 | 16)), dst, src: Operand::Reg(r), from: IrTy::I32 | IrTy::Ptr } = i {
             if uses[r.0 as usize] == 1 && defs[r.0 as usize] == 1 && matches!(f.ty(*dst), IrTy::I8 | IrTy::I16) {
                 cuts.insert(*r, *k);
             }
@@ -485,7 +563,7 @@ pub fn narrow_words(f: &mut Func) -> bool {
     for b in 0..f.blocks.len() {
         let mut out = Vec::with_capacity(f.blocks[b].insts.len());
         for i in std::mem::take(&mut f.blocks[b].insts) {
-            let cut = i.def().and_then(|d| Some((d, *cuts.get(&d)?)));
+            let cut = i.def().and_then(|d| Some((d, *cuts.get(&d)?))).filter(|(d, _)| f.ty(*d) == IrTy::I32 || matches!(i, Inst::Load { .. }));
             let low = |f: &mut Func, out: &mut Vec<Inst>, o: &Operand| match o {
                 Operand::Imm(v) => Operand::Imm(IrTy::I16.zext(*v)),
                 o => {
@@ -527,7 +605,7 @@ pub fn narrow_words(f: &mut Func) -> bool {
     }
     for b in 0..f.blocks.len() {
         for k in 0..f.blocks[b].insts.len() {
-            if let Inst::Conv { dst, src: Operand::Reg(r), from: IrTy::I32, .. } = &f.blocks[b].insts[k] {
+            if let Inst::Conv { dst, src: Operand::Reg(r), from: IrTy::I32 | IrTy::Ptr, .. } = &f.blocks[b].insts[k] {
                 if let Some(w) = word.get(r) {
                     let (dst, src) = (*dst, Operand::Reg(*w));
                     f.blocks[b].insts[k] = match f.ty(dst) {
@@ -547,26 +625,88 @@ fn uses(f: &Func) -> Vec<u32> {
     n
 }
 
+/// Fields of a few bits. `x << 3 >> 5` is one shift by the difference and a
+/// mask; and what is added to a field and put back, `(x >> 3 & 7) + 1 << 3`,
+/// is added to it where it is: the bits below it are 0 or masked, and give
+/// no carry.
+pub fn fields(f: &mut Func) -> bool {
+    let from = Origin::of(f);
+    let mut found = vec![];
+    for (b, block) in f.blocks.iter().enumerate() {
+        for (k, i) in block.insts.iter().enumerate() {
+            let Inst::Bin { op, dst, a, b: Operand::Imm(n @ 1..=15) } = i else { continue };
+            if f.ty(*dst) != IrTy::I16 {
+                continue;
+            }
+            let made = |o: &Operand| match from.find(f, o, (b, k)) {
+                Some(Inst::Bin { op, a, b: Operand::Imm(j), .. }) => Some((*op, a.clone(), IrTy::I16.zext(*j))),
+                _ => None,
+            };
+            let (n, by) = (*n, |op, k: i64| (op, IrTy::I16.zext(k)));
+            let new = match (op, made(a)) {
+                (BinOp::ShrU, Some((BinOp::Shl, x, up @ 1..=15))) if up != n => {
+                    let shift = if n > up { by(BinOp::ShrU, n - up) } else { by(BinOp::Shl, up - n) };
+                    Some((x, shift, by(BinOp::And, 0xffff >> n)))
+                }
+                (BinOp::Shl, Some((BinOp::Add, y, add))) => match made(&y) {
+                    Some((BinOp::ShrU | BinOp::ShrS, x, down)) if down == n => Some((x, by(BinOp::And, 0xffff << n), by(BinOp::Add, add << n))),
+                    Some((BinOp::And, y, m)) => match made(&y) {
+                        Some((BinOp::ShrU | BinOp::ShrS, x, down)) if down == n => Some((x, by(BinOp::And, m << n), by(BinOp::Add, add << n))),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            };
+            found.extend(new.map(|new| (b, k, *dst, new)));
+        }
+    }
+    let did = !found.is_empty();
+    for (b, k, dst, (x, (op, by), (op2, by2))) in found.into_iter().rev() {
+        let t = f.new_vreg(IrTy::I16);
+        f.blocks[b].insts[k] = Inst::Bin { op: op2, dst, a: Operand::Reg(t), b: Operand::Imm(by2) };
+        f.blocks[b].insts.insert(k, Inst::Bin { op, dst: t, a: x, b: Operand::Imm(by) });
+    }
+    did
+}
+
 /// `(x >> 4) << 7`, a row of a map from a position, is one mask and one
-/// shift by the difference; so is `rows[x >> 4]` with rows of 128 bytes. The
+/// shift by the difference; so is `rows[x >> 4]` with rows of 128 bytes, and
+/// so are both where the row is cut to the size of the map. The
 /// bits of the sign that `>>` brings in go out again, or stay where the
 /// shorter shift puts them.
 pub fn shift_once(f: &mut Func, in_addresses: bool) {
     let (from, uses) = (Origin::of(f), uses(f));
-    // What is shifted down and up again at (b, k), with that word.
+    // Cycles, about, of a shift, which may go through `xba`.
+    let cost = |n: i64| if n < 6 { 2 * n } else { 3 + 2 * (8 - n).abs() };
+    // What is shifted down and up again at (b, k), with that word and the bits
+    // that are kept in between.
     let shifts = |b: usize, k: usize, r: VReg, up: i64| {
+        let find = |r: VReg| from.find(f, &Operand::Reg(r), (b, k));
+        if let Some(Inst::Bin { op: BinOp::And, dst, a: Operand::Reg(y), b: Operand::Imm(m) }) = find(r) {
+            let Some(Inst::Bin { op: op @ (BinOp::ShrU | BinOp::ShrS), a: x, b: Operand::Imm(down @ 1..=15), .. }) = find(*y) else { return None };
+            let shorter = cost((up - down).abs()) < cost(up) + if uses[y.0 as usize] == 1 { cost(*down) } else { 0 };
+            let good = f.ty(*dst) == IrTy::I16 && (1..16).contains(&up) && uses[r.0 as usize] == 1 && shorter;
+            return good.then(|| (*op, x.clone(), up, *down, IrTy::I16.zext(*m)));
+        }
         let Some(Inst::Bin { op: op @ (BinOp::ShrU | BinOp::ShrS), dst, a: x, b: Operand::Imm(down) }) = from.find(f, &Operand::Reg(r), (b, k)) else {
             return None;
         };
         let steps = (up - down).abs() + 1;
-        let good = f.ty(*dst) == IrTy::I16 && (1..16).contains(&up) && (1..16).contains(down) && (up > 1 || *down == 1);
-        (good && (uses[r.0 as usize] == 1 || steps < up)).then(|| (*op, x.clone(), up, *down))
+        // (Down by 3 with a sign takes much more than by 2.)
+        let good = f.ty(*dst) == IrTy::I16 && (1..16).contains(&up) && (1..16).contains(down) && (up > 1 || *down == 1 || (*op, *down) == (BinOp::ShrS, 3));
+        (good && (uses[r.0 as usize] == 1 || steps < up)).then(|| (*op, x.clone(), up, *down, 0xffff))
     };
     let mut found = vec![];
     for (b, block) in f.blocks.iter().enumerate() {
         for (k, i) in block.insts.iter().enumerate() {
             let s = match i {
                 Inst::Bin { op: BinOp::Shl, dst, a: Operand::Reg(r), b: Operand::Imm(up) } if !in_addresses && f.ty(*dst) == IrTy::I16 => shifts(b, k, *r, *up),
+                Inst::Bin { op: BinOp::Mul, dst, a: Operand::Reg(r), b: Operand::Imm(by) }
+                    if !in_addresses && f.ty(*dst) == IrTy::I16 && by.count_ones() == 1 =>
+                {
+                    shifts(b, k, *r, by.trailing_zeros() as i64)
+                }
                 Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } if in_addresses => match addr.index {
                     Some((r, scale)) if scale.is_power_of_two() => shifts(b, k, r, scale.trailing_zeros() as i64),
                     _ => None,
@@ -576,9 +716,9 @@ pub fn shift_once(f: &mut Func, in_addresses: bool) {
             found.extend(s.map(|s| (b, k, s)));
         }
     }
-    for (b, k, (op, x, up, down)) in found.into_iter().rev() {
+    for (b, k, (op, x, up, down, m)) in found.into_iter().rev() {
         let bin = |op, dst, a, b| Inst::Bin { op, dst, a, b: Operand::Imm(b) };
-        let mask = |n: i64| 0xffff << n & 0xffff;
+        let mask = |n: i64| m << n & 0xffff;
         let t = f.new_vreg(IrTy::I16);
         // (What is done before the last step, then what it does it to.)
         let (mut first, last) = match up >= down {
@@ -592,7 +732,7 @@ pub fn shift_once(f: &mut Func, in_addresses: bool) {
         let i = &mut f.blocks[b].insts[k];
         match i {
             Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } => addr.index = Some((last, 1 << rest)),
-            Inst::Bin { a, b, .. } => (*a, *b) = (Operand::Reg(last), Operand::Imm(rest)),
+            Inst::Bin { op, a, b, .. } => (*op, *a, *b) = (BinOp::Shl, Operand::Reg(last), Operand::Imm(rest)),
             _ => unreachable!(),
         }
         f.blocks[b].insts.splice(k..k, first.drain(..));

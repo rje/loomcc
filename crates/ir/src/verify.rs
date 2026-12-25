@@ -106,11 +106,19 @@ impl Checker<'_> {
                 }
             }
             Inst::Un { dst, a, .. } => self.op(a, ty(dst)),
+            Inst::AddWord { dst, a, b, .. } => {
+                self.op(a, IrTy::I32)?;
+                self.op(b, IrTy::I16)?;
+                match ty(dst) {
+                    IrTy::I32 => Ok(()),
+                    t => err(format!("long sum in {t}")),
+                }
+            }
             Inst::MulWide { dst, a, b, .. } => {
                 self.op(a, IrTy::I16)?;
                 self.op(b, IrTy::I16)?;
                 match ty(dst) {
-                    IrTy::I32 => Ok(()),
+                    IrTy::I16 | IrTy::I32 => Ok(()),
                     t => err(format!("whole product in {t}")),
                 }
             }

@@ -204,12 +204,23 @@ impl ModuleInfo {
         format!("lcf_{}", f)
     }
 
+    /// Four bytes of the 32-bit helpers, where a division leaves the remainder.
+    pub fn work_ram(&self, irq: bool) -> String {
+        format!("lcc_h32{}_{}", if irq { "i" } else { "" }, self.tag)
+    }
+
     pub fn helper_name(&self, h: Helper) -> String {
         let base = match h {
             Helper::Mul16 => "mul16",
             Helper::MulWordByte => "mulwb",
             Helper::MulU32 => "mulu",
             Helper::MulS32 => "muls",
+            Helper::MulWideByte(false) => "mulub",
+            Helper::MulWideByte(true) => "mulsb",
+            Helper::MulMiddle(false, false) => "mulum",
+            Helper::MulMiddle(true, false) => "mulsm",
+            Helper::MulMiddle(false, true) => "mulumb",
+            Helper::MulMiddle(true, true) => "mulsmb",
             Helper::DivU16 => "divu16",
             Helper::DivS16 => "divs16",
             Helper::JslR10 => "jslr10",
@@ -1563,6 +1574,9 @@ fn helper_text(h: Helper, name: &str, mi: &ModuleInfo) -> String {
             "{name}:\n  sep #$20\n  sta.l $004202\n  txa\n  sta.l $004203\n  xba\n  bne {name}_wide\n  rep #$20\n  lda.l $004216\n  rtl\n{name}_wide:\n  sta.l $004202\n  rep #$20\n  lda.l $004216\n  sta.b $1c\n  sep #$20\n  txa\n  sta.l $004203\n  lda.b $1d\n  clc\n  adc.l $004216\n  sta.b $1d\n  rep #$20\n  lda.b $1c\n  rtl\n"
         ),
         Helper::MulU32 | Helper::MulS32 => arith::mul_wide(name, h == Helper::MulS32),
+        Helper::MulWideByte(signed) => arith::mul_wide_byte(name, signed),
+        Helper::MulMiddle(signed, true) => arith::mul_middle_byte(name, signed),
+        Helper::MulMiddle(signed, false) => arith::mul_middle(name, signed),
         Helper::Mul16Soft => format!(
             "{name}:\n  sta.b $18\n  stx.b $1a\n  lda.w #$0000\n  ldx.b $1a\n  beq {name}_done\n{name}_loop:\n  lsr.b $1a\n  bcc {name}_skip\n  clc\n  adc.b $18\n{name}_skip:\n  asl.b $18\n  ldx.b $1a\n  bne {name}_loop\n{name}_done:\n  rtl\n"
         ),
@@ -1583,7 +1597,7 @@ fn helper_text(h: Helper, name: &str, mi: &ModuleInfo) -> String {
         Helper::A32(code, irq) => {
             // Operands a at $18/$1a, b at $1c/$1e; result A (low), X (high).
             // Work RAM in bank $7E (a private copy for interrupt context).
-            let ram = format!("lcc_h32{}_{}", if irq { "i" } else { "" }, mi.tag);
+            let ram = mi.work_ram(irq);
             let core = mi.helper_name(Helper::A32(1, irq));
             match code {
                 0 if !irq => arith::mul32(name, &mi.helper_name(Helper::MulU32)).replace('~', &ram),

@@ -147,6 +147,144 @@ pub(crate) fn mul_wide(name: &str, signed: bool) -> String {
     s.replace('@', name)
 }
 
+/// A * X, below 256, to A (low) and X (high): of a negative A the multiplier
+/// makes 65536 * X too much.
+pub(crate) fn mul_wide_byte(name: &str, signed: bool) -> String {
+    // $18: a, $1a: b, $1c: a's low byte and b, and then the product.
+    let sign = "  ldy.b $18
+  bpl @_a
+  lda.b $1e
+  sec
+  sbc.b $1a
+  sta.b $1e
+@_a:
+";
+    let s = format!(
+        "@:
+  sta.b $18
+  sta.b $1c
+  stx.b $1a
+  stx.b $1d
+  lda.b $1c
+  sta.l $004202
+  ldy.b $19
+  lda.l $004216
+  sta.b $1c
+  tya
+  sta.l $004202
+  stz.b $1e
+  clc
+  lda.b $1d
+  adc.l $004216
+  sta.b $1d
+{}  ldx.b $1e
+  lda.b $1c
+  rtl
+",
+        if signed { sign } else { "" }
+    );
+    s.replace('@', name)
+}
+
+/// Bits 8 to 23 of A * X, below 256, to A. Of the first product the upper
+/// byte is read, together with what is at $4218.
+pub(crate) fn mul_middle_byte(name: &str, signed: bool) -> String {
+    // b is at $1a, so without the byte below the word at $19 is 256 * b.
+    let sign = "  ldy.b $18
+  bpl @_a
+  stz.b $18
+  sec
+  sbc.b $19
+@_a:
+";
+    let s = format!(
+        "@:
+  sta.b $18
+  sta.b $1c
+  stx.b $1a
+  stx.b $1d
+  lda.b $1c
+  sta.l $004202
+  ldy.b $19
+  lda.l $004217
+  and.w #$00ff
+  tax
+  tya
+  sta.l $004202
+  clc
+  txa
+  adc.l $004216
+{}  rtl
+",
+        if signed { sign } else { "" }
+    );
+    s.replace('@', name)
+}
+
+/// Bits 8 to 23 of A * X to A: the upper byte of low * low, the two products in
+/// the middle, and the lower byte of high * high on top. What a product has
+/// beyond that does not matter, nor does a carry.
+pub(crate) fn mul_middle(name: &str, signed: bool) -> String {
+    // A negative factor counts 256 times the other too much here.
+    let top = if signed {
+        "  sep #$20
+  lda.l $004216
+  ldy.b $18
+  bpl @_a
+  sec
+  sbc.b $1a
+@_a:
+  ldy.b $1a
+  bpl @_b
+  sec
+  sbc.b $18
+@_b:
+  clc
+  adc.b $1d
+  xba
+  lda.b $1c
+  rep #$20
+"
+    } else {
+        "  lda.l $004215
+  and.w #$ff00
+  clc
+  adc.b $1c
+"
+    };
+    let s = format!(
+        "@:
+  sta.b $18
+  sta.b $1c
+  stx.b $1a
+  stx.b $1d
+  lda.b $1c
+  sta.l $004202
+  ldy.b $1e
+  lda.l $004217
+  and.w #$00ff
+  tax
+  tya
+  sta.l $004203
+  clc
+  txa
+  adc.l $004216
+  tax
+  lda.b $19
+  sta.l $004202
+  clc
+  txa
+  adc.l $004216
+  tax
+  lda.b $1b
+  sta.l $004203
+  stx.b $1c
+{top}  rtl
+"
+    );
+    s.replace('@', name)
+}
+
 /// `n` steps of a division of A and the word at `low` by the one at `by`, below
 /// $8000 or more than A gets: the last quotient bit comes and goes in C.
 fn steps(label: &str, low: &str, by: &str, n: u32) -> String {

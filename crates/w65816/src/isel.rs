@@ -144,6 +144,10 @@ pub enum Helper {
     /// A * X, unsigned or signed, all 32 bits to A and X.
     MulU32,
     MulS32,
+    /// A * X with X below 256 to A (low) and X (high); is A signed?
+    MulWideByte(bool),
+    /// Bits 8 to 23 of A * X to A: signed?, X below 256?
+    MulMiddle(bool, bool),
 }
 
 /// What A, X and Y hold on every way into a block (by block): a loop then does
@@ -868,6 +872,9 @@ impl<'a> Gen<'a> {
             self.place = block.insts.iter().map(|i| self.place_of(i)).find(|p| p.get().is_some()).unwrap_or(block.place).or(self.place);
             for (k, inst) in block.insts.iter().enumerate() {
                 self.cur_k = k;
+                if k > 0 && self.other_half(k - 1).is_some() {
+                    continue;
+                }
                 self.place = self.place_of(inst).or(self.place);
                 self.gen_inst(inst);
             }
@@ -888,6 +895,22 @@ impl<'a> Gen<'a> {
             let label = self.block_label(BlockId(*b as u32));
             self.broken |= self.arrivals.get(&label).is_some_and(|h| !h.has(a));
         }
+    }
+
+    /// One division gives the quotient and the remainder: where instruction `k`
+    /// of the block wants one and the next the other, what the next defines.
+    fn other_half(&self, k: usize) -> Option<VReg> {
+        let insts = &self.f.blocks[self.cur_bi].insts;
+        let (Inst::Bin { op, dst, a, b }, Inst::Bin { op: op2, dst: dst2, a: a2, b: b2 }) = (&insts[k], insts.get(k + 1)?) else { return None };
+        let fits = match (op, op2, self.f.ty(*dst)) {
+            (BinOp::DivU, BinOp::RemU, _) | (BinOp::RemU, BinOp::DivU, _) => true,
+            (BinOp::DivS, BinOp::RemS, t) | (BinOp::RemS, BinOp::DivS, t) => t != IrTy::I32,
+            _ => false,
+        };
+        let same = (a, b, self.f.ty(*dst)) == (a2, b2, self.f.ty(*dst2)) && ![a, b].contains(&&Operand::Reg(*dst));
+        let helper = b.imm().is_none_or(|k| ![k & 0xffff, self.f.ty(*dst).zext(k)].iter().any(|k| k.count_ones() == 1));
+        // (A third one starts with the second.)
+        (fits && same && helper && dst != dst2 && (k == 0 || self.other_half(k - 1).is_none())).then_some(*dst2)
     }
 
     /// Whether no register lives in X (or Y) anywhere in this block.
@@ -1303,6 +1326,7 @@ impl<'a> Gen<'a> {
                 }
             }
             Inst::MulWide { signed, dst, a, b } => self.gen_mul_wide(*signed, *dst, a, b),
+            Inst::AddWord { minus, signed, dst, a, b } => self.gen_add_word(*minus, *signed, *dst, a, b),
             Inst::Cmp { cc, ty, dst, a, b } => {
                 if self.dead(*dst) {
                     return;
@@ -1765,6 +1789,26 @@ impl<'a> Gen<'a> {
                     self.load_a_x(&a, &b);
                 }
                 self.call_helper(if signed { Helper::DivS16 } else { Helper::DivU16 });
+                if let Some(other) = self.other_half(self.cur_k) {
+                    let (quotient, remainder) = if rem { (other, dst) } else { (dst, other) };
+                    self.acc = None;
+                    if self.al.forwarded[remainder.0 as usize] {
+                        // It is to be in A.
+                        self.i("stx", Mode::Dp(SCRATCH_WORD));
+                        self.sta_reg(quotient, 0);
+                        self.i("lda", Mode::Dp(SCRATCH_WORD));
+                        self.sta_reg(remainder, 0);
+                        self.flags_a = true;
+                        return;
+                    }
+                    // The remainder first: the quotient may go to X.
+                    self.stx_reg(remainder, 0);
+                    self.acc = None;
+                    self.flags_a = false;
+                    self.xv = Some(Val::Reg(remainder, 0));
+                    self.sta_reg(quotient, 0);
+                    return;
+                }
                 if rem {
                     self.i("txa", Mode::Implied);
                 }
@@ -1976,7 +2020,168 @@ impl<'a> Gen<'a> {
         self.acc = None;
     }
 
+    /// Where both words of `a` are and `dst` goes, if that is one place that
+    /// `inc` reaches.
+    fn both_here(&mut self, dst: VReg, a: &Operand) -> Option<Spot> {
+        let r = a.reg()?;
+        if let (Some(to), Some(from)) = (&self.al.into[dst.0 as usize], &self.al.folded[r.0 as usize]) {
+            if (&to.base, to.index, to.offset) != (&from.base, from.index, from.offset) {
+                return None;
+            }
+            let near = matches!(&to.base, Base::Global(g) if self.global_is_near(g)) || matches!(to.base, Base::Slot(_));
+            let to = to.clone();
+            return near.then(|| self.place(&to, true)).filter(|p| matches!(p, Spot::Abs(_) | Spot::AbsX(_)));
+        }
+        match self.src(a, 0) {
+            Src::Dp(d) if r == dst => Some(Spot::Dp(d)),
+            Src::Abs(e) if r == dst => Some(Spot::Abs(e)),
+            _ => None,
+        }
+    }
+
+    /// The high word at `p` steps up or down, unless the carry is (or is not)
+    /// set.
+    fn carry_on(&mut self, p: &Spot, up: bool, unless: &'static str) {
+        let done = self.fresh();
+        self.i(unless, Mode::Label(done.clone()));
+        self.mem_op(if up { "inc" } else { "dec" }, p, 1);
+        self.label(done);
+    }
+
+    /// 32 bits and a constant, in place: often without a look at the high
+    /// word. Is it done?
+    fn step_long(&mut self, dst: VReg, a: &Operand, k: i64) -> bool {
+        let k = IrTy::I32.sext(k);
+        let (low, high) = (k & 0xffff, k >> 16);
+        if !(low == 0 || high == 0 || high == -1) || k == 0 {
+            return false;
+        }
+        let Some(p) = self.both_here(dst, a) else { return false };
+        self.acc = None;
+        match k {
+            1 => {
+                self.mem_op("inc", &p, 0);
+                self.carry_on(&p, true, "bne");
+            }
+            -1 => {
+                let some = self.fresh();
+                self.mem_op("lda", &p, 0);
+                self.i("bne", Mode::Label(some.clone()));
+                self.mem_op("dec", &p, 1);
+                self.label(some);
+                self.mem_op("dec", &p, 0);
+            }
+            _ => {
+                let word = (low == 0) as u32;
+                self.mem_op("lda", &p, word);
+                self.i("clc", Mode::Implied);
+                self.i("adc", Mode::Imm(w(if low == 0 { high & 0xffff } else { low })));
+                self.mem_op("sta", &p, word);
+                if low != 0 {
+                    self.carry_on(&p, high == 0, if high == 0 { "bcc" } else { "bcs" });
+                }
+            }
+        }
+        self.invalidate_reg(dst);
+        self.acc = None;
+        self.flags_a = false;
+        true
+    }
+
+    /// 32 bits and a word. The high word gets the carry, and one less if the
+    /// word is negative.
+    fn gen_add_word(&mut self, minus: bool, signed: bool, dst: VReg, a: &Operand, b: &Operand) {
+        if let Some(k) = b.imm() {
+            let k = if signed { IrTy::I16.sext(k) } else { IrTy::I16.zext(k) };
+            return self.gen_bin32(BinOp::Add, dst, a, &Operand::Imm(IrTy::I32.zext(if minus { -k } else { k })));
+        }
+        let (ready, op) = if minus { ("sec", "sbc") } else { ("clc", "adc") };
+        let here = self.both_here(dst, a);
+        // The word, where `sbc` can have it; an addition has it in A.
+        let mut word = Src::InA;
+        if minus {
+            word = self.src(b, 0);
+            if !matches!(word, Src::Dp(_) | Src::Abs(_)) {
+                self.lda(b, 0);
+                self.i("sta", Mode::Dp(SCRATCH_WORD));
+                word = Src::Dp(SCRATCH_WORD);
+            }
+        }
+        if let Some(p) = here {
+            let sum = |s: &mut Self| {
+                if minus {
+                    s.mem_op("lda", &p, 0);
+                    s.i(ready, Mode::Implied);
+                    s.op_src(op, &word);
+                } else {
+                    s.i(ready, Mode::Implied);
+                    s.mem_op(op, &p, 0);
+                }
+                s.mem_op("sta", &p, 0);
+            };
+            if signed || !minus {
+                self.lda(b, 0);
+            }
+            if signed {
+                let (negative, done) = (self.fresh(), self.fresh());
+                self.i("cmp", Mode::Imm(w(0)));
+                self.i("bmi", Mode::Label(negative.clone()));
+                sum(self);
+                self.carry_on(&p, !minus, if minus { "bcs" } else { "bcc" });
+                self.i("bra", Mode::Label(done.clone()));
+                self.label(negative);
+                sum(self);
+                self.carry_on(&p, minus, if minus { "bcc" } else { "bcs" });
+                self.label(done);
+            } else {
+                sum(self);
+                self.carry_on(&p, !minus, if minus { "bcs" } else { "bcc" });
+            }
+            self.invalidate_reg(dst);
+            self.acc = None;
+            self.flags_a = false;
+            return;
+        }
+        // The sign in all of a word.
+        const SIGN: u8 = SCRATCH_WORD + 2;
+        if signed {
+            self.i("stz", Mode::Dp(SIGN));
+        }
+        if signed || !minus {
+            self.lda(b, 0);
+        }
+        if signed {
+            let positive = self.fresh();
+            self.i("cmp", Mode::Imm(w(0)));
+            self.i("bpl", Mode::Label(positive.clone()));
+            self.i("dec", Mode::Dp(SIGN));
+            self.label(positive);
+        }
+        self.acc = None;
+        let low = self.src(a, 0);
+        if minus {
+            self.op_src("lda", &low);
+        }
+        self.i(ready, Mode::Implied);
+        self.op_src(op, if minus { &word } else { &low });
+        self.acc = None;
+        self.sta_reg(dst, 0);
+        self.acc = None;
+        let high = self.src(a, 1);
+        self.op_src("lda", &high);
+        self.i(op, if signed { Mode::Dp(SIGN) } else { Mode::Imm(w(0)) });
+        self.acc = None;
+        self.sta_reg(dst, 1);
+        self.acc = None;
+        self.flags_a = false;
+    }
+
     fn gen_bin32(&mut self, op: BinOp, dst: VReg, a: &Operand, b: &Operand) {
+        if let (BinOp::Add | BinOp::Sub, Some(k)) = (op, b.imm()) {
+            if self.step_long(dst, a, if op == BinOp::Add { k } else { -k }) {
+                return;
+            }
+        }
         match op {
             BinOp::Add | BinOp::Sub => {
                 self.i(if op == BinOp::Add { "clc" } else { "sec" }, Mode::Implied);
@@ -2071,6 +2276,22 @@ impl<'a> Gen<'a> {
                     _ => 4,
                 };
                 let irq = self.mi.interrupt_funcs.contains(&self.f.name);
+                if let Some(other) = self.other_half(self.cur_k) {
+                    let (quotient, remainder) = if op == BinOp::RemU { (other, dst) } else { (dst, other) };
+                    let divide = Helper::A32(1, irq);
+                    self.helpers.insert(divide);
+                    let name = self.mi.helper_name(divide);
+                    self.i("jsl", Mode::Label(name));
+                    self.forget();
+                    self.store_a_x(quotient);
+                    for k in 0..2 {
+                        self.acc = None;
+                        self.i("lda", Mode::Abs(Expr::Sym(self.mi.work_ram(irq), 2 * k as i64)));
+                        self.sta_reg(remainder, k);
+                    }
+                    self.acc = None;
+                    return;
+                }
                 self.helpers.insert(Helper::A32(code, irq));
                 if code != 0 {
                     self.helpers.insert(Helper::A32(1, irq));
@@ -2086,6 +2307,13 @@ impl<'a> Gen<'a> {
     }
 
     fn gen_mul_wide(&mut self, signed: bool, dst: VReg, a: &Operand, b: &Operand) {
+        let middle = self.f.ty(dst) == IrTy::I16;
+        let byte = |s: &Self, o: &Operand| match o.imm() {
+            Some(k) => IrTy::I16.zext(k) < 0x100,
+            None => s.is_byte(o),
+        };
+        let (a, b) = if byte(self, a) && !byte(self, b) { (b, a) } else { (a, b) };
+        let byte = byte(self, b);
         self.load_a_x(a, b);
         if self.mi.interrupt_funcs.contains(&self.f.name) {
             // The multiplier may be at work for what was interrupted.
@@ -2103,10 +2331,25 @@ impl<'a> Gen<'a> {
             let name = self.mi.helper_name(Helper::A32(0, true));
             self.i("jsl", Mode::Label(name));
             self.forget();
+            if middle {
+                self.i("sta", Mode::Dp(0x18));
+                self.i("stx", Mode::Dp(0x1a));
+                self.i("lda", Mode::Dp(0x19));
+            }
         } else {
-            self.call_helper(if signed { Helper::MulS32 } else { Helper::MulU32 });
+            self.call_helper(match (middle, byte) {
+                (true, _) => Helper::MulMiddle(signed, byte),
+                (_, true) => Helper::MulWideByte(signed),
+                _ if signed => Helper::MulS32,
+                _ => Helper::MulU32,
+            });
         }
-        self.store_a_x(dst);
+        if middle {
+            self.sta_reg(dst, 0);
+            self.acc = Some(Val::Reg(dst, 0));
+        } else {
+            self.store_a_x(dst);
+        }
     }
 
     /// A 32-bit result from A and X.

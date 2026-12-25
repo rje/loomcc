@@ -64,6 +64,10 @@ First release for PVSnesLib projects.
   around it; the carry and the size of values are followed through a function, so that `clc`, `sec`
   and masks that change nothing go; a number that is in a register already is not loaded again; a
   product of two bytes uses the CPU's multiplier without a call.
+  `(long)x * y >> 8` makes only the bytes that are kept; `a / b` next to `a % b` or `a - a / b * b` is
+  one division; a word is added to a `long` as a word and a carry, `score += points`; `a[i] = a[i + 1]`
+  is one index and two addresses; `map[row + x]` in a loop steps the sum; `*p++` steps the pointer after
+  its use; a register of DMA channel `n`, `*(char *)(0x4300 + n * 16)`, is an indexed address.
 - `-g` labels the code with the lines of C it comes from, and `loomcc-emu run
   --profile game.sym` shows which functions and lines take the time; see
   [docs/PVSNESLIB.md](docs/PVSNESLIB.md#finding-what-is-slow).

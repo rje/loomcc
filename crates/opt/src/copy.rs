@@ -244,6 +244,62 @@ pub fn propagate_local(f: &mut Func) {
     }
 }
 
+/// `t = p; p = p + 1; ... t ...`, from `*p++` and `n++`, steps after the last
+/// use of `t` instead, and needs no `t`.
+pub fn step_after_use(f: &mut Func) -> bool {
+    let (uses, defs) = (use_counts(f), def_counts(f));
+    let mut did = false;
+    for block in &mut f.blocks {
+        let mut i = 0;
+        while i < block.insts.len() {
+            i += 1;
+            let Inst::Mov { dst: t, src: Operand::Reg(p) } = block.insts[i - 1] else { continue };
+            if t == p || defs[t.0 as usize] != 1 || f.param_regs.contains(&Some(t)) || f.vregs[t.0 as usize] != f.vregs[p.0 as usize] {
+                continue;
+            }
+            let Some(j) = block.insts[i..].iter().position(|x| x.def() == Some(p)).map(|n| i + n) else { continue };
+            let step = match &block.insts[j] {
+                Inst::Bin { op: BinOp::Add | BinOp::Sub, a: Operand::Reg(r), b: Operand::Imm(_), .. } => *r == p,
+                Inst::Lea { addr, .. } => addr.base == Base::Reg(p) && addr.index.is_none(),
+                _ => false,
+            };
+            let of = |x: &Inst, r: VReg| x.uses().iter().filter(|u| **u == r).count() as u32;
+            // `while (n--)`: the new value says as much.
+            if let (true, Term::BrCmp { cc: Cond::Eq | Cond::Ne, ty, a: a @ Operand::Reg(_), b: Operand::Imm(k), .. }) =
+                (step && uses[t.0 as usize] == 1, &mut block.term)
+            {
+                if let (Operand::Reg(r), Inst::Bin { op, b: Operand::Imm(by), .. }) = (&*a, &block.insts[j]) {
+                    let ty = *ty;
+                    if *r == t && matches!(ty, IrTy::I8 | IrTy::I16) && f.vregs[t.0 as usize] == ty {
+                        *k = ty.zext(if *op == BinOp::Add { *k + by } else { *k - by });
+                        *a = Operand::Reg(p);
+                        block.insts.remove(i - 1);
+                        i -= 1;
+                        did = true;
+                        continue;
+                    }
+                }
+            }
+            let Some(last) = block.insts.iter().rposition(|x| of(x, t) > 0).filter(|&n| n > j) else { continue };
+            // All uses of the copy are here, and nobody asks for the new value
+            // until the last of them.
+            let here = block.insts[i..].iter().map(|x| of(x, t)).sum::<u32>() == uses[t.0 as usize];
+            let asked = block.insts[j + 1..=last].iter().any(|x| of(x, p) > 0 || x.def() == Some(p));
+            if !step || !here || asked {
+                continue;
+            }
+            block.insts[j..=last].rotate_left(1);
+            for x in &mut block.insts[i..last] {
+                x.map_uses(&mut |r| Operand::Reg(if r == t { p } else { r }));
+            }
+            i -= 1;
+            block.insts.remove(i);
+            did = true;
+        }
+    }
+    did
+}
+
 /// `t = op ...; ...; d = t` (t used once) becomes `d = op ...` when nothing
 /// in between reads or writes d.
 pub fn retarget_defs(f: &mut Func) {
@@ -304,6 +360,7 @@ pub fn set_def(i: &mut Inst, d: VReg) {
         | Inst::Bin { dst, .. }
         | Inst::Un { dst, .. }
         | Inst::MulWide { dst, .. }
+        | Inst::AddWord { dst, .. }
         | Inst::Cmp { dst, .. }
         | Inst::Conv { dst, .. }
         | Inst::Load { dst, .. }

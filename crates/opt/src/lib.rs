@@ -179,11 +179,16 @@ pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool, 
             if level >= 2 {
                 pass!(bits::simplify);
                 pass!(bits::narrow_words);
+                pass!(bits::fields);
+                pass!(bits::registers);
             }
             pass!(copy::propagate);
             pass!(copy::retarget_defs);
             pass!(copy::propagate_local);
             pass!(copy::retarget_defs);
+            if level >= 2 {
+                pass!(copy::step_after_use);
+            }
             if level >= 2 && (pass!(bytes::narrow_arithmetic) | pass!(bytes::widen_counters)) {
                 pass!(copy::propagate);
                 pass!(copy::retarget_defs);
@@ -204,10 +209,12 @@ pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool, 
             pass!(range::unsign_compares);
             pass!(dce::dce);
             if level >= 2 {
+                pass!(late::offsets_in_place);
                 pass!(licm::hoist_invariants(globals));
                 pass!(licm::walk_rows);
                 pass!(licm::strength_reduce);
                 pass!(count::simplify_counters);
+                pass!(dce::unseen);
             }
             if level >= 2 {
                 // (An inlined function's result had been behind a pointer.)

@@ -312,7 +312,14 @@ impl<'m> Machine<'m> {
             Inst::MulWide { signed, dst, a, b } => {
                 let whole = |x: i64| if *signed { IrTy::I16.sext(x) } else { IrTy::I16.zext(x) };
                 let (x, y) = (v(a, regs, self), v(b, regs, self));
-                regs[dst.0 as usize] = IrTy::I32.zext(whole(x) * whole(y));
+                let product = whole(x) * whole(y);
+                let t = f.ty(*dst);
+                regs[dst.0 as usize] = t.zext(if t == IrTy::I32 { product } else { product >> 8 });
+            }
+            Inst::AddWord { minus, signed, dst, a, b } => {
+                let (x, y) = (v(a, regs, self), v(b, regs, self));
+                let y = if *signed { IrTy::I16.sext(y) } else { IrTy::I16.zext(y) };
+                regs[dst.0 as usize] = IrTy::I32.zext(if *minus { x.wrapping_sub(y) } else { x.wrapping_add(y) });
             }
             Inst::Cmp { cc, ty, dst, a, b } => {
                 let x = v(a, regs, self);

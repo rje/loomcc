@@ -186,6 +186,77 @@ fn step_pointer(f: &mut Func, l: &Loop) -> bool {
     true
 }
 
+/// `map[row + x]` in a loop over `x`: the sum, scaled, is a variable that is
+/// stepped along. (With more than two of them it might only move the work.)
+fn step_sum(f: &mut Func, l: &Loop) -> bool {
+    let defs = def_counts(f);
+    let inside = |r: VReg| l.body.iter().flat_map(|&b| &f.blocks[b].insts).filter(|i| i.def() == Some(r)).count();
+    let mut found = vec![];
+    for &b in &l.body {
+        for (k, i) in f.blocks[b].insts.iter().enumerate() {
+            let Inst::Bin { op: op @ (BinOp::Add | BinOp::Sub), dst: sum, a: Operand::Reg(x), b: Operand::Reg(y) } = i else { continue };
+            if defs[sum.0 as usize] != 1 || f.ty(*sum) != IrTy::I16 {
+                continue;
+            }
+            let step = |iv: VReg| {
+                let all = l.body.iter().flat_map(|&b| f.blocks[b].insts.iter().enumerate().map(move |(k, i)| (b, k, i)));
+                let mut all = all.filter(|(_, _, i)| i.def() == Some(iv));
+                match (all.next(), all.next()) {
+                    (Some((ub, uk, Inst::Bin { op: op @ (BinOp::Add | BinOp::Sub), a: Operand::Reg(r), b: Operand::Imm(c), .. })), None) if *r == iv => {
+                        Some((ub, uk, if *op == BinOp::Add { *c } else { -*c }))
+                    }
+                    _ => None,
+                }
+            };
+            let (iv, other) = if inside(*y) == 0 { (*x, *y) } else { (*y, *x) };
+            if inside(other) != 0 || *op == BinOp::Sub && iv != *x {
+                continue;
+            }
+            let Some((ub, uk, c)) = step(iv) else { continue };
+            // It is the index of addresses, all with one scale, that follow in
+            // this block before the step.
+            let end = if ub == b && uk > k { uk } else { f.blocks[b].insts.len() };
+            let mut scale = None;
+            let mut fits = !f.blocks.iter().any(|o| o.term.uses().contains(sum));
+            for (n, block) in f.blocks.iter().enumerate() {
+                for (m, i) in block.insts.iter().enumerate().filter(|(_, i)| i.uses().contains(sum)) {
+                    let addr = match i {
+                        Inst::Load { addr, .. } | Inst::Lea { addr, .. } => Some(addr),
+                        Inst::Store { addr, src, .. } if *src != Operand::Reg(*sum) => Some(addr),
+                        _ => None,
+                    };
+                    let by = addr.filter(|a| a.base != Base::Reg(*sum)).and_then(|a| a.index).map(|(_, s)| s);
+                    fits &= n == b && m > k && m < end && by.is_some() && scale.is_none_or(|s| Some(s) == by);
+                    scale = by;
+                }
+            }
+            if let (true, Some(s)) = (fits, scale) {
+                found.push((*sum, i.clone(), (ub, uk), IrTy::I16.zext(IrTy::I16.sext(c) * s as i64), s));
+            }
+        }
+    }
+    if found.is_empty() || found.len() > 2 {
+        return false;
+    }
+    let (sum, mut add, (ub, uk), by, s) = found.swap_remove(0);
+    let Some(ph) = preheader(f, l) else { return false };
+    let (first, j) = (f.new_vreg(IrTy::I16), f.new_vreg(IrTy::I16));
+    crate::copy::set_def(&mut add, first);
+    f.blocks[ph].insts.push(add);
+    f.blocks[ph].insts.push(Inst::Bin { op: BinOp::Mul, dst: j, a: Operand::Reg(first), b: Operand::Imm(s as i64) });
+    f.blocks[ub].insts.insert(uk + 1, Inst::Bin { op: BinOp::Add, dst: j, a: Operand::Reg(j), b: Operand::Imm(by) });
+    for &b in &l.body {
+        for i in &mut f.blocks[b].insts {
+            if let Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } = i {
+                if addr.index == Some((sum, s)) {
+                    addr.index = Some((j, 1));
+                }
+            }
+        }
+    }
+    true
+}
+
 /// Basic induction variables (`i = i +/- c` once in the loop, 16-bit) make
 /// `i*K` and scaled indexes `[b + i*s]` into variables stepped by `c*K`.
 pub fn strength_reduce(f: &mut Func) {
@@ -198,7 +269,7 @@ pub fn reduce(f: &mut Func, least: usize) {
         let loops = find_loops(f);
         let mut did = false;
         for l in &loops {
-            if reduce_one(f, l, least) || least == 1 && step_pointer(f, l) {
+            if reduce_one(f, l, least) || least == 1 && (step_pointer(f, l) || step_sum(f, l)) {
                 did = true;
                 break;
             }

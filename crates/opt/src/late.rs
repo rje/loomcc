@@ -37,11 +37,15 @@ pub fn finish(m: &mut Module, check: bool) {
         crate::bits::shift_by_swapping(f);
         crate::bits::widen_loosely(f);
         crate::copy::propagate(f);
+        middle_products(f);
+        remainders(f);
+        add_words(f);
         crate::dce::dce(f);
         crate::stores::bytes_to_words(f);
         crate::stores::step_in_memory(f, &near);
         crate::sink::long_loads(f);
         crate::sink::order_loads(f);
+        pair_divisions(f);
         if check {
             if let Err(e) = verify::verify_func(f) {
                 panic!("internal IR error in the last pass: {e}\n{}", print_func(f));
@@ -129,9 +133,9 @@ fn shifts_of_constants(f: &mut Func, private: &str, tables: &mut Tables) {
     }
 }
 
-/// `table[i + 3]`: the 3 costs nothing as part of the address, if the sum
-/// does not wrap round.
-fn offsets_in_place(f: &mut Func) {
+/// `table[i + 3]` or `table[i - 1]`: the 3 costs nothing as part of the
+/// address, if the sum does not wrap round.
+pub fn offsets_in_place(f: &mut Func) {
     let (ones, from) = (Ones::of(f), Origin::of(f));
     // Sums used as indexes alone.
     let mut other = vec![false; f.vregs.len()];
@@ -154,11 +158,22 @@ fn offsets_in_place(f: &mut Func) {
                 if other[r.0 as usize] {
                     return None;
                 }
-                let Some(Inst::Bin { op: BinOp::Add, a: x, b: y, .. }) = from.find(f, &Operand::Reg(r), (b, k)) else { return None };
+                let Some(Inst::Bin { op: op @ (BinOp::Add | BinOp::Sub), a: x, b: y, .. }) = from.find(f, &Operand::Reg(r), (b, k)) else { return None };
                 let ((Operand::Reg(i), Operand::Imm(n)) | (Operand::Imm(n), Operand::Reg(i))) = (x, y) else { return None };
-                let n = IrTy::I16.zext(*n);
-                let fits = f.ty(*i) == IrTy::I16 && (ones.operand(&Operand::Reg(*i), IrTy::I16) as i64 + n) * s as i64 <= 0xffff;
-                (fits && (0..0x2000).contains(&(a.offset + n * s as i64))).then(|| Addr { offset: a.offset + n * s as i64, index: Some((*i, s)), ..a.clone() })
+                if f.ty(*i) != IrTy::I16 || *op == BinOp::Sub && y.imm().is_none() {
+                    return None;
+                }
+                let n = if *op == BinOp::Add { *n } else { -*n };
+                // (The register holds there what it held when the sum was made.)
+                let most = ones.operand_at(&Operand::Reg(*i), IrTy::I16, (b, k)) as i64;
+                let back = -IrTy::I16.sext(n);
+                let n = if back > 0 && back <= ones.least_at(*i, (b, k)) as i64 { -back } else { IrTy::I16.zext(n) };
+                let fits = (most + n.max(0)) * s as i64 <= 0xffff;
+                (fits && (-0x100..0x2000).contains(&(a.offset + n * s as i64))).then(|| Addr {
+                    offset: a.offset + n * s as i64,
+                    index: Some((*i, s)),
+                    ..a.clone()
+                })
             };
             let new = match &f.blocks[b].insts[k] {
                 Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } => better(addr),
@@ -233,6 +248,117 @@ fn whole_products(f: &mut Func) {
         f.blocks[b].insts.splice(k..=k, before);
     }
     crate::dce::dce(f);
+}
+
+/// A long number and a word made long for that: the word is added as it is.
+fn add_words(f: &mut Func) {
+    let mut uses = vec![0u32; f.vregs.len()];
+    f.blocks.iter().flat_map(|b| b.insts.iter().flat_map(|i| i.uses()).chain(b.term.uses())).for_each(|r| uses[r.0 as usize] += 1);
+    for b in 0..f.blocks.len() {
+        for k in 0..f.blocks[b].insts.len() {
+            let Inst::Bin { op: op @ (BinOp::Add | BinOp::Sub), dst, a, b: by } = &f.blocks[b].insts[k] else { continue };
+            if f.ty(*dst) != IrTy::I32 {
+                continue;
+            }
+            // Made long in this block, for this only, from what is the same still.
+            let word = |o: &Operand| {
+                let r = o.reg().filter(|r| uses[r.0 as usize] == 1)?;
+                let at = f.blocks[b].insts[..k].iter().rposition(|i| i.def() == Some(r))?;
+                let Inst::Conv { kind: kind @ (ConvKind::Zext | ConvKind::Sext), src, from: from @ (IrTy::I8 | IrTy::I16), .. } = &f.blocks[b].insts[at] else {
+                    return None;
+                };
+                let same = *from == IrTy::I8 || f.blocks[b].insts[at..k].iter().all(|i| i.def().is_none() || i.def() != src.reg());
+                same.then(|| (at, *kind, src.clone(), *from))
+            };
+            let Some((to, (at, kind, src, from))) = word(by).map(|w| (a, w)).or_else(|| if *op == BinOp::Add { word(a).map(|w| (by, w)) } else { None }) else {
+                continue;
+            };
+            let (minus, dst, to) = (*op == BinOp::Sub, *dst, to.clone());
+            let mut word = src.clone();
+            if from == IrTy::I8 {
+                let t = f.new_vreg(IrTy::I16);
+                f.blocks[b].insts[at] = Inst::Conv { kind, dst: t, src, from };
+                word = Operand::Reg(t);
+            }
+            // (A byte without a sign is a word without one.)
+            f.blocks[b].insts[k] = Inst::AddWord { minus, signed: kind == ConvKind::Sext, dst, a: to, b: word };
+        }
+    }
+}
+
+/// `a - a / b * b` is the remainder, which the division gives along with the
+/// quotient.
+fn remainders(f: &mut Func) {
+    let from = Origin::of(f);
+    for b in 0..f.blocks.len() {
+        for k in 0..f.blocks[b].insts.len() {
+            let Inst::Bin { op: BinOp::Sub, dst, a, b: product @ Operand::Reg(_) } = &f.blocks[b].insts[k] else { continue };
+            let Some(Inst::Bin { op: BinOp::Mul, a: q, b: by, .. }) = from.find(f, product, (b, k)) else { continue };
+            let Some(Inst::Bin { op: op @ (BinOp::DivU | BinOp::DivS), a: a2, b: by2, dst: quotient }) = from.find(f, q, (b, k)) else { continue };
+            // (Only next to the division it costs nothing.)
+            let here = f.blocks[b].insts[..k].iter().any(|i| i.def() == Some(*quotient));
+            if here && a2 == a && by2 == by && f.ty(*quotient) == f.ty(*dst) {
+                let op = if *op == BinOp::DivU { BinOp::RemU } else { BinOp::RemS };
+                f.blocks[b].insts[k] = Inst::Bin { op, dst: *dst, a: a.clone(), b: by.clone() };
+            }
+        }
+    }
+}
+
+/// Puts `a % b` next to `a / b`: the code for both is one division.
+fn pair_divisions(f: &mut Func) {
+    for b in 0..f.blocks.len() {
+        for k in 0..f.blocks[b].insts.len() {
+            let insts = &f.blocks[b].insts;
+            let Inst::Bin { op, dst, a, b: by } = &insts[k] else { continue };
+            let other = match op {
+                BinOp::DivU => BinOp::RemU,
+                BinOp::RemU => BinOp::DivU,
+                BinOp::DivS => BinOp::RemS,
+                BinOp::RemS => BinOp::DivS,
+                _ => continue,
+            };
+            let mut n = k + 1;
+            let is = |i: &Inst| matches!(i, Inst::Bin { op, a: a2, b: by2, dst: d } if (*op, a2, by2, f.ty(*d)) == (other, a, by, f.ty(*dst)));
+            let changes = |i: &Inst| i.def().is_some_and(|d| [a.reg(), by.reg()].contains(&Some(d)));
+            if changes(&insts[k]) {
+                continue;
+            }
+            while n < insts.len() && !is(&insts[n]) && !changes(&insts[n]) {
+                n += 1;
+            }
+            let Some(d) = insts.get(n).filter(|i| is(i)).and_then(|i| i.def()) else { continue };
+            if d != *dst && insts[k + 1..n].iter().all(|i| i.def() != Some(d) && !i.uses().contains(&d)) {
+                f.blocks[b].insts[k + 1..=n].rotate_right(1);
+            }
+        }
+    }
+}
+
+/// Of a whole product with one use, its bits 8 to 23, no more is made.
+fn middle_products(f: &mut Func) {
+    let mut uses = vec![0u32; f.vregs.len()];
+    f.blocks.iter().flat_map(|b| b.insts.iter().flat_map(|i| i.uses()).chain(b.term.uses())).for_each(|r| uses[r.0 as usize] += 1);
+    let defs = def_counts(f);
+    for b in 0..f.blocks.len() {
+        for k in 0..f.blocks[b].insts.len() {
+            let Inst::MulWide { dst: whole, .. } = f.blocks[b].insts[k] else { continue };
+            if uses[whole.0 as usize] != 1 || defs[whole.0 as usize] != 1 {
+                continue;
+            }
+            let part = f.blocks[b].insts[k + 1..]
+                .iter()
+                .position(|i| matches!(i, Inst::Conv { kind: ConvKind::Part(8), src: Operand::Reg(r), dst, .. } if *r == whole && f.ty(*dst) == IrTy::I16));
+            let Some(at) = part.map(|n| k + 1 + n) else { continue };
+            let Some(to) = f.blocks[b].insts[at].def() else { continue };
+            // (`to` may be in use until there.)
+            let middle = if at == k + 1 { to } else { f.new_vreg(IrTy::I16) };
+            f.blocks[b].insts[at] = Inst::Mov { dst: to, src: Operand::Reg(middle) };
+            if let Inst::MulWide { dst, .. } = &mut f.blocks[b].insts[k] {
+                *dst = middle;
+            }
+        }
+    }
 }
 
 /// The 65816 shifts right without a sign only: `x >> n` is then

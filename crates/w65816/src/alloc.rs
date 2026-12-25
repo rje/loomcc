@@ -179,6 +179,8 @@ fn accepts_a(f: &Func, inst: &Inst, v: VReg) -> bool {
         Inst::Bin { dst, a, b, .. } => (is(a) || is(b)) && narrow(f.ty(*dst)),
         Inst::Un { dst, a, .. } => is(a) && narrow(f.ty(*dst)),
         Inst::MulWide { a, b, .. } => is(a) || is(b),
+        // (A subtraction takes it from memory.)
+        Inst::AddWord { minus, b, .. } => is(b) && !minus,
         Inst::Cmp { ty, .. } => narrow(*ty),
         Inst::Conv { src, .. } => is(src),
         Inst::Store { src, addr, .. } => is(src) || addr.index.is_some_and(|(r, _)| r == v) || near(addr),
@@ -281,6 +283,7 @@ fn long_in_place<'a>(f: &Func, load: &'a Inst, next: &[Inst], term: &Term) -> Op
     let takes = match next {
         Some(Inst::Bin { op: BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor, a, b, .. }) => one(a, b),
         Some(Inst::Cmp { ty: IrTy::I32, a, b, .. }) => one(a, b),
+        Some(Inst::AddWord { a, .. }) => is(a),
         // (To another variable, which the words cannot lie across; and with
         // one index at most.)
         Some(Inst::Store { addr: to, src, volatile: false, .. }) if is(src) => apart(addr, to) && (addr.index.is_none() || to.index.is_none()),
@@ -337,7 +340,7 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
                 }
                 continue;
             }
-            if let (Inst::Bin { op: BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor, .. }, IrTy::I32) = (inst, f.ty(d)) {
+            if let (Inst::Bin { op: BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor, .. } | Inst::AddWord { .. }, IrTy::I32) = (inst, f.ty(d)) {
                 let Some(Inst::Store { addr, src, volatile: false, .. }) = b.insts.get(k + 1) else { continue };
                 // What is read in place: from that same place or none of it.
                 let read = b.insts[..k].iter().rev().map_while(|i| i.def().and_then(|r| folded[r.0 as usize].as_ref()));

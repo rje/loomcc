@@ -12,7 +12,7 @@ use loomcc_ir::*;
 fn movable(i: &Inst) -> bool {
     match i {
         Inst::Bin { op, .. } => !matches!(op, BinOp::DivS | BinOp::DivU | BinOp::RemS | BinOp::RemU),
-        Inst::Mov { .. } | Inst::Un { .. } | Inst::MulWide { .. } | Inst::Cmp { .. } | Inst::Conv { .. } | Inst::Lea { .. } => true,
+        Inst::Mov { .. } | Inst::Un { .. } | Inst::MulWide { .. } | Inst::AddWord { .. } | Inst::Cmp { .. } | Inst::Conv { .. } | Inst::Lea { .. } => true,
         _ => false,
     }
 }
@@ -125,6 +125,7 @@ pub fn long_loads(f: &mut Func) {
                 Some(Inst::Bin { op: BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor, a, b, .. } | Inst::Cmp { a, b, .. }) => {
                     [a, b].contains(&&Operand::Reg(*dst))
                 }
+                Some(Inst::AddWord { a, .. }) => *a == Operand::Reg(*dst),
                 Some(Inst::Store { src, .. }) if ty == IrTy::I32 => *src == Operand::Reg(*dst),
                 Some(Inst::Lea { addr, .. }) => addr.base == Base::Reg(*dst),
                 Some(_) => false,
