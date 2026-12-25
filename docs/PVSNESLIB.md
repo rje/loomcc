@@ -27,8 +27,11 @@ its speed comes from, so a change to one compiles them all (well under a
 second for most games). To pass options, put for example
 `LOOMCCFLAGS := -O1 -Wno-pointer-sign` before the `include`.
 
-Declare functions and variables `static` when only one file uses them: code
-that no other file can call is inlined more freely and leaves nothing behind.
+The rules also show loomcc the project's `.asm` files. A C function that none
+of them names can only be called from C, so loomcc may inline it everywhere and
+drop it, as if it were `static`. If something else calls a C function by name,
+such as an `.obj` file you link, the linker reports it as missing: add
+`--export=name` to `LOOMCCFLAGS`.
 
 To go back to 816-tcc, put the old `include` line back.
 
@@ -66,8 +69,8 @@ If it warns that it cannot tell which function becomes the handler, add the
 pragma to the file that defines it. Any other way to run C from an interrupt
 (your own IRQ code in assembly) needs the pragma too.
 
-One case is not covered: a handler that calls *assembly* that calls back into a
-C function which the main program uses as well. Use separate C functions there.
+A handler may also call assembly that calls back into C, as long as the direct
+page is still the one PVSnesLib set for the handler.
 
 ## Assembly
 
@@ -78,9 +81,7 @@ A/X/Y and data bank `$7e` at every call. C functions and variables have
 their C names, except `static` ones.
 
 - C functions that assembly calls must not be `static`.
-- If assembly that C calls may call back into C, and the C function it calls
-  can be active already, name the file:
-  `LOOMCCFLAGS := -Wno-pointer-sign --asm-callbacks=src/file.asm`.
+- Assembly may call back into C; `loomcc_rules` tells loomcc which functions.
 - Assembly must not count on the value of `tcc__r0` to `tcc__r10` across a call
   to C, as with 816-tcc.
 

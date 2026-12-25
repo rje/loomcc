@@ -107,18 +107,6 @@ them. Loom's samples have under 2 KB.
 Now an error that says so and suggests `const`: a game cannot use that much
 initialised RAM. Test: `t5-snes/unsupported/data-over-a-bank.c`.
 
-### F45. Assembly called from an interrupt that calls back into C (open, low priority)
-
-Interrupt code gets its own copies of the C functions it reaches by direct
-calls and through pointers (F42). Hand-written assembly calls a C function by
-its one public name, so if an interrupt handler calls assembly that calls back
-into C, and main-line code uses that C function too, both run the same copy
-with the same static frame. Until this is fixed, such a function should be
-used by one of the two contexts only. Test (expected to fail):
-`t5-snes/nmi/callback-from-assembly.c`, with an NMI at each instruction in
-turn (`loomcc-nmi: everywhere`). A fix would copy every function assembly can
-name, which costs more than the pattern is worth.
-
 ## Design questions
 
 ### Q2. PVSnesLib's `int32_t` under loomcc
@@ -492,6 +480,22 @@ the same unit.
 
 Fixed in loomcc dcb6439.
 
+### F45. Assembly called from an interrupt that calls back into C (1c79962, rom)
+
+Test: `t5-snes/nmi/callback-from-assembly.c`, with an NMI at each instruction
+in turn (`loomcc-nmi: everywhere`). Interrupt code gets its own copies of the
+C functions it reaches (F42), but hand-written assembly calls a C function by
+its one public name: when an interrupt handler called assembly that calls back
+into C, and main-line code used that C function too, both ran the same copy
+with the same static frame.
+
+A function that assembly names (`--asm`, `--asm-callbacks`), and that an
+interrupt can reach through external code, now has a copy with an entry of its
+own. The public entry goes on to it when the direct page is not 0: PVSnesLib
+runs the handler with another direct page, and it is 0 at every other call.
+Without either option loomcc knows nothing about the assembly and does as
+before.
+
 ### F46. Zero-initialised variables were not zero at power-on (1c79962, rom with garbage in RAM)
 
 Tests: `crates/w65816/src/tests.rs`, and every ROM test, since the built-in
@@ -570,6 +574,23 @@ Three causes, found with generated programs:
 
 600 functions with three calls each: over a minute before, 1.3 s now. No
 benchmark changed in size or speed.
+
+### F55. PVSnesLib functions that read past their arguments (601fcfb, rom)
+
+Tests: `t5-snes/interop/reads-past-arguments.c`, `crates/w65816/src/tests.rs`; found with the example
+`graphics/Effects/HDMAGradient`. Not loomcc's fault, but visible when a
+project changes compilers. In 4.6.0 and 4.8.0:
+
+| function | reads |
+|---|---|
+| `setModeHdmaGradient` | its argument at `8,s`; it is at `7,s` |
+| `oamMetaDraw8` | `ofsgfx` at `22,s`; it is at `20,s` |
+| `consoleSetTextPal` | the byte `palsize` as 16 bits |
+| `consoleSetvwTextMapAttr` | the byte `mapAttr` as 16 bits |
+
+They get what the caller has on the stack there, with 816-tcc often a local
+variable that makes it look right. loomcc puts the argument there again, or a
+zero byte (`pad_arguments`), so that they do what their documentation says.
 
 ### Extensions taken from 816-tcc
 

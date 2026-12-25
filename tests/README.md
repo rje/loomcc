@@ -52,6 +52,7 @@ loomcc-tests [options] [test paths or directories...]
                        (mode: a loomcc mode, or ref:<tool> for a reference)
                        (a path may be a directory prefix)
   -O0, -O1, -O2        loomcc's optimisation level (default: each test's own, else -O2)
+  --whole-program      ROM runs: functions no assembly names are internal (as loomcc_rules has it)
   -j N                 parallel jobs (default 2)
   -v / -vv             print every result / also command lines and tool output on failure
   --json FILE          one JSON object per result

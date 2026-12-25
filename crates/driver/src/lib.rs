@@ -135,6 +135,9 @@ pub struct Request<'a> {
     pub opt_level: u8,
     /// Functions to inline nothing into.
     pub no_inline_into: &'a std::collections::HashSet<String>,
+    /// The names code outside the program may use, when that is known: a
+    /// function not among them is as good as `static`.
+    pub public: Option<&'a std::collections::HashSet<String>>,
     pub quiet: Quiet,
 }
 
@@ -188,6 +191,11 @@ pub fn compile_ir(r: &Request) -> Compiled {
     let (mut m, diags) = loomcc_ir::lower::lower_units_prefixed(&units, r.prefix);
     for (ui, d) in &diags {
         out.report(&sources[*ui], std::slice::from_ref(d), r.quiet);
+    }
+    if let Some(public) = r.public {
+        for f in &mut m.funcs {
+            f.exported &= public.contains(&f.name);
+        }
     }
     if !out.failed {
         loomcc_opt::optimize_module(&mut m, &loomcc_opt::Options { level: r.opt_level, inline: true, no_inline_into: r.no_inline_into.clone() });

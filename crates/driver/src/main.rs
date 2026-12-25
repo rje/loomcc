@@ -92,10 +92,57 @@ fn callback_targets(files: &[PathBuf]) -> Result<Option<HashSet<String>>, String
     Ok(Some(out))
 }
 
+/// Every name in the program's assembly files and the files they include.
+/// Returns the files read, too.
+fn assembly_names(files: &[PathBuf]) -> Result<(HashSet<String>, Vec<PathBuf>), String> {
+    let mut names = HashSet::new();
+    let mut read: Vec<PathBuf> = Vec::new();
+    let mut work = files.to_vec();
+    while let Some(f) = work.pop() {
+        if read.contains(&f) {
+            continue;
+        }
+        let bytes = std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            let line = line.split(';').next().unwrap_or("");
+            names.extend(
+                line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|w| w.starts_with(|c: char| !c.is_ascii_digit())).map(String::from),
+            );
+            // wla-65816 looks for an included file from where it runs.
+            if line.trim_start().to_ascii_lowercase().starts_with(".inc") {
+                if let Some(name) = line.split('"').nth(1).filter(|n| !n.is_empty()) {
+                    let near = f.parent().map(|d| d.join(name));
+                    work.extend([Some(PathBuf::from(name)), near].into_iter().flatten().find(|p| p.is_file()));
+                }
+            }
+        }
+        read.push(f);
+    }
+    Ok((names, read))
+}
+
 /// The modes that lower all the files to one module.
 fn whole_program(args: &Args) -> Result<ExitCode, String> {
     let stem = args.output.as_ref().or(args.inputs.first()).and_then(|p| p.file_stem());
     let tag = stem.map_or_else(|| "unit".into(), |s| s.to_string_lossy().to_string());
+    let mut assembly_read = Vec::new();
+    let mut public = None;
+    if args.whole_program {
+        let (mut names, read) = assembly_names(&args.asm)?;
+        names.extend(args.exports.iter().cloned());
+        assembly_read = read;
+        public = Some(names);
+    }
+    // The startup code's own call is no callback.
+    let callbacks =
+        match (&public.as_ref().map(|p| p.iter().filter(|n| **n != args.entry).cloned().collect::<HashSet<_>>()), callback_targets(&args.asm_callbacks)?) {
+            (_, Some(named)) => loomcc_w65816::Callbacks::Named(named),
+            (Some(names), None) => loomcc_w65816::Callbacks::Assembly(names.clone()),
+            (None, None) => loomcc_w65816::Callbacks::Unknown,
+        };
+    if let Some(p) = &mut public {
+        p.insert(args.entry.clone());
+    }
     let mut no_inline: HashSet<String> = HashSet::new();
     let compile = |no_inline: &HashSet<String>| {
         loomcc::compile_ir(&Request {
@@ -104,6 +151,7 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
             prefix: &if args.mode == Mode::Assembly { format!("{tag}_") } else { String::new() },
             opt_level: args.opt,
             no_inline_into: no_inline,
+            public: public.as_ref(),
             quiet: args.quiet,
         })
     };
@@ -128,7 +176,7 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
             let opts = loomcc_w65816::Options {
                 tag: tag.clone(),
                 rom_base: if args.hirom { 0xc0 } else { 0x80 },
-                callbacks: callback_targets(&args.asm_callbacks)?,
+                callbacks: callbacks.clone(),
                 stack_budget: args.stack_budget,
                 entry: args.entry.clone(),
             };
@@ -174,7 +222,7 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
         return Err("warnings are errors (-Werror)".into());
     }
     write_output(args, &out)?;
-    write_deps(args, &c.included)?;
+    write_deps(args, &c.included.into_iter().chain(assembly_read).collect::<Vec<_>>())?;
     Ok(ExitCode::SUCCESS)
 }
 

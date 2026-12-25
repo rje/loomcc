@@ -442,7 +442,14 @@ fn run_loomcc(job: &Job, t: &Test, cfg: &Config, work: &Path, log: &mut String) 
             args.extend(flags.clone());
             // Hand assembly may call back into C: loomcc keeps the frames
             // of the functions it calls disjoint from its callers'.
-            args.extend(t.asm_sources.iter().map(|a| format!("--asm-callbacks={}", a)));
+            // With --whole-program it is told that there is nothing else, which
+            // is not so for a test with 816-tcc objects.
+            if cfg.whole_program && t.tcc_sources.is_empty() {
+                args.push("--whole-program".into());
+                args.extend(t.asm_sources.iter().map(|a| format!("--asm={}", a)));
+            } else {
+                args.extend(t.asm_sources.iter().map(|a| format!("--asm-callbacks={}", a)));
+            }
             // The harness's main calls the test's (F46).
             args.push("--entry=loomcc_test_main".into());
             args.extend(["-S".into(), file.clone()]);

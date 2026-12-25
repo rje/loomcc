@@ -59,6 +59,8 @@ pub struct ModuleInfo {
     /// The program's entry function clears the module's zero-initialised
     /// variables: its name, their first symbol and their size (even).
     pub clear_bss: Option<(String, String, u32)>,
+    /// Functions whose 816-tcc entry looks which context calls it.
+    pub nmi_entries: HashSet<String>,
 }
 
 impl ModuleInfo {
@@ -110,7 +112,7 @@ fn interrupt_reach(m: &Module) -> HashSet<String> {
 
 /// Strongly connected components of the direct call graph that contain a
 /// cycle (recursion).
-fn recursive_components(m: &Module, callbacks: &HashSet<String>) -> Vec<Vec<usize>> {
+fn recursive_components(m: &Module, callbacks: &Callbacks) -> Vec<Vec<usize>> {
     let n = m.funcs.len();
     let index: HashMap<&str, usize> = m.funcs.iter().enumerate().map(|(i, f)| (f.name.as_str(), i)).collect();
     let succ: Vec<Vec<usize>> = m
@@ -124,8 +126,7 @@ fn recursive_components(m: &Module, callbacks: &HashSet<String>) -> Vec<Vec<usiz
                         Inst::Call { callee: Callee::Direct(c), .. } => match index.get(c.as_str()) {
                             Some(&j) => v.push(j),
                             // Code outside the module may call back.
-                            None if !may_call_back(c) => {}
-                            None => v.extend(m.funcs.iter().enumerate().filter(|(_, g)| callbacks.contains(&g.name)).map(|(j, _)| j)),
+                            None => v.extend(callbacks.targets(m, f, c)),
                         },
                         // In interrupt code only foreign targets are left
                         // (clone_for_interrupts).
@@ -219,11 +220,8 @@ pub struct Options {
     pub rom_base: u32,
     /// Unit tag for private labels (the output file stem).
     pub tag: String,
-    /// Functions that code outside the module (hand assembly) calls back
-    /// while one of our functions is active (found by scanning `.asm`
-    /// inputs for `jsl`/`jsr.l` targets). None: any exported or
-    /// address-taken function may be called back from any external call.
-    pub callbacks: Option<HashSet<String>>,
+    /// The functions that code outside the module calls back.
+    pub callbacks: Callbacks,
     /// Bytes of hardware stack the program may use (Loom reserves 7,632);
     /// recursion is reported against it.
     pub stack_budget: u32,
@@ -233,9 +231,53 @@ pub struct Options {
     pub entry: String,
 }
 
+/// Which functions code outside the module (hand assembly, PVSnesLib) may
+/// call while one of our functions is active.
+#[derive(Clone, Debug, Default)]
+pub enum Callbacks {
+    /// Nothing is known: any exported or address-taken function.
+    #[default]
+    Unknown,
+    /// Exactly these.
+    Named(HashSet<String>),
+    /// All names in the program's assembly files. Those files may call the
+    /// functions they name; they and libraries may call what a pointer names.
+    Assembly(HashSet<String>),
+}
+
+/// The name of an interrupt's own copy of a function.
+const NMI_COPY: &str = "__nmi";
+
+impl Callbacks {
+    /// Whether a call of the external function `callee` (None: through a
+    /// pointer) may call `f` back, `f` being no interrupt's copy.
+    fn calls_back(&self, callee: Option<&str>, f: &Func) -> bool {
+        if callee.is_some_and(|c| !may_call_back(c)) {
+            return false;
+        }
+        match self {
+            Callbacks::Unknown => f.exported || f.address_taken,
+            Callbacks::Named(names) => names.contains(&f.name),
+            // A handler's address is taken for nmiSet; nothing else calls it.
+            Callbacks::Assembly(names) => f.address_taken && !f.interrupt || callee.is_none_or(|c| names.contains(c)) && names.contains(&f.name),
+        }
+    }
+
+    /// The functions `caller` may get called back by calling `callee`. In an
+    /// interrupt these are the copies `clone_for_interrupts` made.
+    fn targets(&self, m: &Module, caller: &Func, callee: &str) -> Vec<usize> {
+        let copies = caller.interrupt && !matches!(self, Callbacks::Unknown);
+        let called = |g: &Func| match g.name.strip_suffix(NMI_COPY).filter(|_| g.interrupt) {
+            Some(name) => copies && self.calls_back(Some(callee), &Func { name: name.into(), interrupt: false, ..Func::clone(g) }),
+            None => !copies && self.calls_back(Some(callee), g),
+        };
+        (0..m.funcs.len()).filter(|&j| called(&m.funcs[j])).collect()
+    }
+}
+
 impl Default for Options {
     fn default() -> Options {
-        Options { rom_base: 0x80, tag: "unit".into(), callbacks: None, stack_budget: 7632, entry: "main".into() }
+        Options { rom_base: 0x80, tag: "unit".into(), callbacks: Callbacks::Unknown, stack_budget: 7632, entry: "main".into() }
     }
 }
 
@@ -481,21 +523,38 @@ fn call_matches(f: &Func, inst: &Inst) -> bool {
 /// calls that function's copy; only a pointer to code outside the module is
 /// still called through. Likewise main-line code that calls an interrupt
 /// handler directly gets its own copy of it (`name__main`).
-pub fn clone_for_interrupts(m: &mut Module) {
+///
+/// Assembly has one name for a function. Those it may call back from an
+/// interrupt are returned: their 816-tcc entry must go on to the copy when an
+/// interrupt is running (F45).
+pub fn clone_for_interrupts(m: &mut Module, callbacks: &Callbacks) -> HashSet<String> {
     let index: HashMap<String, usize> = m.funcs.iter().enumerate().map(|(i, f)| (f.name.clone(), i)).collect();
     let roots: Vec<usize> = m.funcs.iter().enumerate().filter(|(_, f)| f.interrupt).map(|(i, _)| i).collect();
     if roots.is_empty() {
-        return;
+        return HashSet::new();
     }
+    let known = !matches!(callbacks, Callbacks::Unknown);
+    let mut called_back: BTreeSet<usize> = BTreeSet::new();
     let mut reach: BTreeSet<usize> = BTreeSet::new();
     let mut stack = roots.clone();
     while let Some(v) = stack.pop() {
         for i in m.funcs[v].blocks.iter().flat_map(|b| &b.insts) {
-            let targets: Vec<usize> = match i {
-                Inst::Call { callee: Callee::Direct(n), .. } => index.get(n).copied().into_iter().collect(),
-                Inst::Call { callee: Callee::Indirect(_), .. } => (0..m.funcs.len()).filter(|&j| call_matches(&m.funcs[j], i)).collect(),
-                _ => continue,
+            let Inst::Call { callee, .. } = i else { continue };
+            let mut targets: Vec<usize> = match callee {
+                Callee::Direct(n) => index.get(n).copied().into_iter().collect(),
+                Callee::Indirect(_) => (0..m.funcs.len()).filter(|&j| call_matches(&m.funcs[j], i)).collect(),
             };
+            let external = match callee {
+                Callee::Direct(n) if index.contains_key(n) => None,
+                Callee::Direct(n) => Some(Some(n.as_str())),
+                Callee::Indirect(_) => Some(None),
+            };
+            if let (Some(name), true) = (external, known) {
+                let back = (0..m.funcs.len()).filter(|&j| !roots.contains(&j) && callbacks.calls_back(name, &m.funcs[j]));
+                let back: Vec<usize> = back.collect();
+                called_back.extend(&back);
+                targets.extend(back);
+            }
             for j in targets {
                 if !roots.contains(&j) && reach.insert(j) {
                     stack.push(j);
@@ -529,11 +588,15 @@ pub fn clone_for_interrupts(m: &mut Module) {
     let to_main: HashSet<String> = main_copies.iter().map(|&i| m.funcs[i].name.clone()).collect();
     // What a pointer called in interrupt code may hold, and what to call.
     let targets: Vec<Func> = m.funcs.iter().filter(|f| f.address_taken).cloned().collect();
-    let clones: Vec<Func> =
-        reach.iter().map(|&i| copy(&m.funcs[i], "__nmi", true)).chain(main_copies.iter().map(|&i| copy(&m.funcs[i], "__main", false))).collect();
+    let clones: Vec<Func> = reach
+        .iter()
+        .map(|&i| Func { address_taken: called_back.contains(&i), ..copy(&m.funcs[i], NMI_COPY, true) })
+        .chain(main_copies.iter().map(|&i| copy(&m.funcs[i], "__main", false)))
+        .collect();
+    let called_back = called_back.iter().map(|&i| m.funcs[i].name.clone()).collect();
     m.funcs.extend(clones);
     for f in &mut m.funcs {
-        let (renamed, suffix) = if f.interrupt { (&to_nmi, "__nmi") } else { (&to_main, "__main") };
+        let (renamed, suffix) = if f.interrupt { (&to_nmi, NMI_COPY) } else { (&to_main, "__main") };
         for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
             if let Inst::Call { callee: Callee::Direct(n), .. } = i {
                 if renamed.contains(n.as_str()) {
@@ -544,6 +607,39 @@ pub fn clone_for_interrupts(m: &mut Module) {
         if f.interrupt {
             dispatch_pointer_calls(f, &targets, &to_nmi);
         }
+    }
+    called_back
+}
+
+/// PVSnesLib functions (4.6.0 to 4.8.0) that read past their arguments, and so
+/// get whatever their caller has on the stack there: a number of arguments,
+/// and what has to follow them for the function to do what it should.
+fn pad_arguments(m: &mut Module) {
+    enum Pad {
+        /// The last argument is read one place too high.
+        Again,
+        /// The last argument is a byte and read as 16 bits.
+        Zero,
+    }
+    let defined: HashSet<String> = m.funcs.iter().map(|f| f.name.clone()).collect();
+    for i in m.funcs.iter_mut().flat_map(|f| &mut f.blocks).flat_map(|b| &mut b.insts) {
+        let Inst::Call { callee: Callee::Direct(name), args, arg_tys, arg_kinds, .. } = i else { continue };
+        let (count, pad) = match name.as_str() {
+            "setModeHdmaGradient" => (1, Pad::Again),
+            "oamMetaDraw8" => (5, Pad::Again),
+            "consoleSetTextPal" => (3, Pad::Zero),
+            "consoleSetvwTextMapAttr" => (1, Pad::Zero),
+            _ => continue,
+        };
+        if defined.contains(name) || [args.len(), arg_tys.len(), arg_kinds.len()] != [count; 3] {
+            continue;
+        }
+        args.push(match pad {
+            Pad::Again => args[count - 1].clone(),
+            Pad::Zero => Operand::Imm(0),
+        });
+        arg_tys.push(arg_tys[count - 1]);
+        arg_kinds.push(arg_kinds[count - 1]);
     }
 }
 
@@ -570,7 +666,7 @@ fn dispatch_pointer_calls(f: &mut Func, targets: &[Func], copied: &HashSet<Strin
         for t in targets.iter().filter(|t| call_matches(t, &call)) {
             let mut direct = call.clone();
             if let Inst::Call { callee, .. } = &mut direct {
-                *callee = Callee::Direct(if copied.contains(&t.name) { format!("{}__nmi", t.name) } else { t.name.clone() });
+                *callee = Callee::Direct(if copied.contains(&t.name) { format!("{}{NMI_COPY}", t.name) } else { t.name.clone() });
             }
             let hit = push(f, vec![direct], Term::Jmp(tail));
             let test = Term::BrCmp { cc: Cond::Eq, ty: IrTy::Ptr, a: ptr.clone(), b: Operand::Global(t.name.clone(), 0), t: hit, f: next };
@@ -582,7 +678,8 @@ fn dispatch_pointer_calls(f: &mut Func, targets: &[Func], copied: &HashSet<Strin
 
 pub fn compile_module(m: &Module, opts: &Options) -> Output {
     let mut owned = m.clone();
-    clone_for_interrupts(&mut owned);
+    pad_arguments(&mut owned);
+    let nmi_entries = clone_for_interrupts(&mut owned, &opts.callbacks);
     let tag = sanitize(&opts.tag);
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
@@ -591,11 +688,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
     // Recursion: components of the call graph (with callbacks through
     // external code), the functions interrupts reach, and the candidates
     // for a frame on the hardware stack.
-    let callbacks: HashSet<String> = match &opts.callbacks {
-        Some(c) => c.clone(),
-        None => owned.funcs.iter().filter(|f| f.exported || f.address_taken).map(|f| f.name.clone()).collect(),
-    };
-    let sccs = recursive_components(&owned, &callbacks);
+    let sccs = recursive_components(&owned, &opts.callbacks);
     let mut scc_index: Vec<Option<usize>> = vec![None; owned.funcs.len()];
     for (k, comp) in sccs.iter().enumerate() {
         for &v in comp {
@@ -607,7 +700,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
     // pointers) gets frames on the hardware stack. A cycle only through
     // callbacks from external code keeps static frames, saved around the
     // external calls.
-    let real: HashSet<usize> = recursive_components(&owned, &HashSet::new()).into_iter().flatten().collect();
+    let real: HashSet<usize> = recursive_components(&owned, &Callbacks::Named(HashSet::new())).into_iter().flatten().collect();
     let dyn_cand: Vec<bool> = owned.funcs.iter().enumerate().map(|(v, f)| real.contains(&v) && !interrupt_funcs.contains(&f.name) && !f.variadic).collect();
     for (v, f) in owned.funcs.iter_mut().enumerate() {
         if dyn_cand[v] {
@@ -787,7 +880,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
     // The compiled stack: frames placed by call-graph depth (dynamic
     // frames live on the hardware stack instead).
     let static_sizes: Vec<u32> = (0..m.funcs.len()).map(|v| if is_dyn[v] { 0 } else { allocs[v].frame_size }).collect();
-    let (frame_base, cstack_bytes) = place_frames(m, &static_sizes, &callbacks);
+    let (frame_base, cstack_bytes) = place_frames(m, &static_sizes, &opts.callbacks);
 
     let externs = m.extern_funcs.iter().map(|(n, p, _, _)| (n.clone(), p.clone())).collect();
     let mut scc_of = HashMap::new();
@@ -825,7 +918,18 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
     let bss: Vec<&Global> = m.globals.iter().filter(|g| g.init.is_some() && g.section == Section::Bss).collect();
     let bss_bytes: u32 = bss.iter().map(|g| g.size.max(1)).sum();
     let clear_bss = bss.first().map(|g| (opts.entry.clone(), g.name.clone(), (bss_bytes + 1) & !1));
-    let mi = ModuleInfo { funcs, near_globals, tag: tag.clone(), frame_base: frame_base.clone(), externs, interrupt_funcs, scc_of, scc_members, clear_bss };
+    let mi = ModuleInfo {
+        funcs,
+        near_globals,
+        tag: tag.clone(),
+        frame_base: frame_base.clone(),
+        externs,
+        interrupt_funcs,
+        scc_of,
+        scc_members,
+        clear_bss,
+        nmi_entries,
+    };
 
     let mut out = String::new();
     let _ = writeln!(out, "; generated by loomcc");
@@ -1029,11 +1133,10 @@ fn resolve_frames(l: &Line, bases: &HashMap<String, u32>, cstack: &str) -> Line 
 /// function's frame starts after every caller's frame ends (longest path in
 /// the call graph). Calls to code outside the module may come back into any
 /// function with an ABI entry.
-fn place_frames(m: &Module, sizes: &[u32], callbacks: &HashSet<String>) -> (HashMap<String, u32>, u32) {
+fn place_frames(m: &Module, sizes: &[u32], callbacks: &Callbacks) -> (HashMap<String, u32>, u32) {
     let n = m.funcs.len();
     let index: HashMap<&str, usize> = m.funcs.iter().enumerate().map(|(i, f)| (f.name.as_str(), i)).collect();
     let mut succ: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
-    let callbacks: Vec<usize> = m.funcs.iter().enumerate().filter(|(_, f)| callbacks.contains(&f.name)).map(|(i, _)| i).collect();
     let address_taken: Vec<usize> = m.funcs.iter().enumerate().filter(|(_, f)| f.address_taken).map(|(i, _)| i).collect();
     for (i, f) in m.funcs.iter().enumerate() {
         for b in &f.blocks {
@@ -1044,14 +1147,7 @@ fn place_frames(m: &Module, sizes: &[u32], callbacks: &HashSet<String>) -> (Hash
                             Some(&j) => {
                                 succ[i].insert(j);
                             }
-                            None if !may_call_back(name) => {}
-                            None => {
-                                // External code may call back into the
-                                // functions named as callbacks.
-                                for &j in &callbacks {
-                                    succ[i].insert(j);
-                                }
-                            }
+                            None => succ[i].extend(callbacks.targets(m, f, name)),
                         },
                         Callee::Indirect(_) if f.interrupt => {}
                         Callee::Indirect(_) => {

@@ -32,6 +32,7 @@ usage: loomcc-tests [options] [test paths or directories...]
   --modes LIST         loomcc modes to run: E,syntax,S,ir,rom (default: all that apply)
   --xfail-list FILE    extra expected failures: lines `path [mode] # reason`
   -O0, -O1, -O2        loomcc's optimisation level (default: each test's own, else loomcc's)
+  --whole-program      ROM runs: functions no assembly names are internal (as loomcc_rules has it)
   -j N                 parallel jobs (default 2; one loom-emulator at a time)
   -v                   print every result, not only the unexpected ones
   -vv                  also print command lines and tool output for failures
@@ -59,6 +60,8 @@ pub struct Config {
     pub work: PathBuf,
     /// `-O0` to `-O2` for every loomcc run.
     pub opt_level: Option<String>,
+    /// ROM runs tell loomcc that it sees the whole program.
+    pub whole_program: bool,
 }
 
 fn main() {
@@ -92,6 +95,7 @@ fn real_main() -> Result<i32, String> {
     let mut json = None;
     let mut work = None;
     let mut opt_level = None;
+    let mut whole_program = false;
     let mut keep = false;
     let mut list = false;
     let mut paths: Vec<PathBuf> = Vec::new();
@@ -130,6 +134,7 @@ fn real_main() -> Result<i32, String> {
             "--modes" => modes = Some(val("--modes")?.split(',').map(String::from).collect()),
             "--xfail-list" => xfail_file = Some(PathBuf::from(val("--xfail-list")?)),
             "-j" => jobs = val("-j")?.parse().map_err(|_| "-j needs a number")?,
+            "--whole-program" => whole_program = true,
             "-O0" | "-O1" | "-O2" => opt_level = Some(a),
             "-v" => verbose = verbose.max(1),
             "-vv" => verbose = 2,
@@ -234,7 +239,7 @@ fn real_main() -> Result<i32, String> {
         None => Vec::new(),
     };
     let tools = tools::Tools::discover(&root, loomcc, tool_over);
-    let cfg = Arc::new(Config { root: root.clone(), tools, run_loomcc, refs, modes, xfail_list, verbose, work: work.clone(), opt_level });
+    let cfg = Arc::new(Config { root: root.clone(), tools, run_loomcc, refs, modes, xfail_list, verbose, work: work.clone(), opt_level, whole_program });
 
     // Plan the jobs: one per (test, mode).
     let mut jobs_list: Vec<modes::Job> = Vec::new();

@@ -7,6 +7,10 @@ use std::path::Path;
 
 /// Compiles the units as one program, without the optimiser.
 fn asm(units: &[&str]) -> String {
+    asm_with(units, crate::Callbacks::Unknown)
+}
+
+fn asm_with(units: &[&str], callbacks: crate::Callbacks) -> String {
     let mut hirs = Vec::new();
     for (i, src) in units.iter().enumerate() {
         let name = format!("t{}.c", i);
@@ -20,7 +24,7 @@ fn asm(units: &[&str]) -> String {
     }
     let (m, d) = loomcc_ir::lower::lower_units(&hirs);
     assert!(d.is_empty());
-    let o = crate::compile_module(&m, &crate::Options { tag: "t".into(), ..Default::default() });
+    let o = crate::compile_module(&m, &crate::Options { tag: "t".into(), callbacks, ..Default::default() });
     assert!(o.errors.is_empty(), "{:?}", o.errors);
     o.asm
 }
@@ -140,4 +144,35 @@ fn the_entry_function_clears_bss() {
 fn constants_are_split_over_sections() {
     let a = asm(&["const char a[20000] = {1}, b[20000] = {2}, c = 3, d = 4; int f(int i) { return a[i] + b[i] + c + d; }"]);
     assert_eq!(a.matches(".SECTION \"lcc.rodata").count(), 3, "{}", a);
+}
+
+#[test]
+fn arguments_pvsneslib_reads_too_high_are_there() {
+    let pushes = |call: &str| {
+        let a = asm(&[&format!(
+            "typedef unsigned char u8; typedef unsigned u16;
+             void setModeHdmaGradient(u8); void oamMetaDraw8(u16, int, int, u8 *, u16); void consoleSetTextPal(u8, u8 *, u8); void consoleSetvwTextMapAttr(u8);
+             void other(u8); u8 *p; void f(void) {{ {call}; }}"
+        )]);
+        body(&a, "f").iter().take_while(|l| !l.starts_with("jsl")).filter(|l| l.starts_with('p')).count()
+    };
+    assert_eq!(pushes("other(3)"), 1);
+    assert_eq!(pushes("setModeHdmaGradient(3)"), 2);
+    assert_eq!(pushes("consoleSetvwTextMapAttr(3)"), 2);
+    // A pointer is two pushes.
+    assert_eq!(pushes("consoleSetTextPal(1, p, 3)"), 5);
+    assert_eq!(pushes("oamMetaDraw8(1, 2, 3, p, 4)"), 7);
+}
+
+#[test]
+fn the_entry_assembly_calls_knows_an_interrupt() {
+    let names = |v: &[&str]| crate::Callbacks::Assembly(v.iter().map(|n| n.to_string()).collect());
+    let src = "void nmiSet(void (*)(void)); void hook(void); void library(void); unsigned n; void back(void) { n++; } void other(void) { n--; }
+               void on_nmi(void) { hook(); } int main(void) { back(); other(); nmiSet(on_nmi); for (;;) ; }";
+    let a = asm_with(&[src], names(&["hook", "back"]));
+    assert!(a.contains("back:\n  tdc\n  beq lcb_back_main\n  jml.l back__nmi\n"), "{}", a);
+    assert!(!a.contains("other__nmi"), "{}", a);
+    // Nothing the interrupt calls can come back: no copies.
+    let a = asm_with(&[&src.replace("hook(); }", "library(); }")], names(&["hook", "back"]));
+    assert!(!a.contains("back__nmi"), "{}", a);
 }

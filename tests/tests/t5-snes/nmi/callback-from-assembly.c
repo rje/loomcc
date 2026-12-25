@@ -3,7 +3,6 @@
 // loomcc-skip-mode: ir
 // loomcc-nmi: everywhere
 // loomcc-asm-sources: parts/nmi-hook.asm
-// loomcc-xfail: F45: assembly has one name for a C function, so both contexts run one copy
 // The handler calls assembly that calls back into a C function the main
 // program uses too.
 #include "loomcc-test.h"

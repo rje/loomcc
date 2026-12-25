@@ -615,6 +615,7 @@ impl<'a> Gen<'a> {
         if let Some(size) = self.dynf {
             if abi_entry {
                 self.label(f.name.clone());
+                self.nmi_entry();
                 self.clear_bss();
                 self.dyn_abi_entry(&info.body_label);
             }
@@ -623,6 +624,7 @@ impl<'a> Gen<'a> {
         } else {
             if abi_entry {
                 self.label(f.name.clone());
+                self.nmi_entry();
                 self.clear_bss();
                 self.abi_prologue();
             }
@@ -667,6 +669,21 @@ impl<'a> Gen<'a> {
         self.i("inx", Mode::Implied);
         self.i("cpx", Mode::Imm(w(*bytes as i64)));
         self.i("bcc", Mode::Label(top));
+        self.forget();
+    }
+
+    /// Assembly calls this function in an interrupt too: go on to the
+    /// interrupt's copy then. PVSnesLib runs the handler with a direct page
+    /// of its own, and it is 0 everywhere else at a call.
+    fn nmi_entry(&mut self) {
+        if !self.mi.nmi_entries.contains(&self.f.name) {
+            return;
+        }
+        let main = format!("{}_main", self.mi.funcs[&self.f.name].body_label);
+        self.i("tdc", Mode::Implied);
+        self.i("beq", Mode::Label(main.clone()));
+        self.i("jml", Mode::Long(Expr::Sym(format!("{}{}", self.f.name, crate::NMI_COPY), 0)));
+        self.label(main);
         self.forget();
     }
 

@@ -32,10 +32,14 @@ endif
 
 include $(PVSNESLIB_HOME)/devkitsnes/snes_rules
 
-$(loomcc_dir)/$(ROMNAME).asm: $(loomcc_sources)
+# The project's own assembly: loomcc looks there for the C functions it calls.
+# (SFILES is snes_rules' list; the sound bank in it is generated data.)
+loomcc_asm := $(filter-out hdr.asm $(SOUNDBANK).asm,$(wildcard $(SFILES)))
+
+$(loomcc_dir)/$(ROMNAME).asm: $(loomcc_sources) $(loomcc_asm)
 	@echo Compiling with loomcc ... $(notdir $(loomcc_sources))
 	@mkdir -p $(loomcc_dir)
-	$(LOOMCC) $(CFLAGS) $(if $(filter 1,$(HIROM)),-H) $(LOOMCCFLAGS) -S -MMD $(loomcc_sources) -o $@
+	$(LOOMCC) $(CFLAGS) $(if $(filter 1,$(HIROM)),-H) --whole-program $(addprefix --asm=,$(loomcc_asm)) $(LOOMCCFLAGS) -S -MMD $(loomcc_sources) -o $@
 
 .SECONDARY: $(loomcc_dir)/$(ROMNAME).asm
 -include $(loomcc_dir)/$(ROMNAME).d

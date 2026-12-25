@@ -34,6 +34,10 @@ options:
   -F, -H                816-tcc's memory maps: FastROM (the default; also
                         right for SlowROM), HiROM
   --entry=NAME          the function the startup code calls (default main)
+  --asm=FILE.asm        one of the program's assembly files. Give all of them:
+                        a C function that none of them names is as good as static
+  --whole-program       the same for a program without assembly files
+  --export=NAME         a function that is called from elsewhere all the same
   --asm-callbacks=FILE.asm     hand assembly whose jsl targets are C functions
   --stack-budget=BYTES  hardware stack the program may use (default 7632)
   --long-long=64        standard C's long long, for -fsyntax-only and --run-ir;
@@ -76,6 +80,10 @@ pub struct Args {
     /// Hand-written assembly whose `jsl` targets are C functions called back
     /// while the assembly runs (frames must stay disjoint).
     pub asm_callbacks: Vec<PathBuf>,
+    /// `asm` holds all the assembly of the program.
+    pub whole_program: bool,
+    pub asm: Vec<PathBuf>,
+    pub exports: Vec<String>,
     /// Hardware stack bytes available (recursion is reported against it).
     pub stack_budget: u32,
 }
@@ -120,6 +128,9 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
         hirom: false,
         entry: "main".into(),
         asm_callbacks: Vec::new(),
+        whole_program: false,
+        asm: Vec::new(),
+        exports: Vec::new(),
         stack_budget: 7632,
     };
     let mut mode: Option<(Mode, String)> = None;
@@ -172,6 +183,15 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
             a.asm_callbacks.push(f.into());
             continue;
         }
+        if let Some(f) = arg.strip_prefix("--asm=") {
+            a.asm.push(f.into());
+            a.whole_program = true;
+            continue;
+        }
+        if let Some(n) = arg.strip_prefix("--export=") {
+            a.exports.push(n.into());
+            continue;
+        }
         if let Some(n) = arg.strip_prefix("--entry=") {
             a.entry = n.into();
             continue;
@@ -201,6 +221,7 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     "--no-target-macros" => a.pp.target_macros = false,
                     "--long-long=32" => a.pp.long_long_64 = false,
                     "--long-long=64" => a.pp.long_long_64 = true,
+                    "--whole-program" => a.whole_program = true,
                     "-w" => a.quiet.all = true,
                     "-Werror" => a.warnings_are_errors = true,
                     "-MMD" | "-MD" => deps = true,
