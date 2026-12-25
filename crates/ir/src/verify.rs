@@ -49,6 +49,10 @@ impl Checker<'_> {
             Operand::Global(n, _) => self.symbol(n)?,
             Operand::Slot(s, _) => self.slot(*s)?,
         }
+        // The low word of an address: a near pointer.
+        if ty == IrTy::I16 && matches!(o, Operand::Global(..) | Operand::Slot(..)) {
+            return Ok(());
+        }
         let is = self.f.op_ty(o, ty);
         match is == ty {
             true => Ok(()),
@@ -66,6 +70,8 @@ impl Checker<'_> {
 
     fn addr(&self, a: &Addr) -> Check {
         match &a.base {
+            // (16 bits: a near pointer, into bank $7E.)
+            Base::Reg(r) if self.reg(*r).is_ok() && self.f.ty(*r) == IrTy::I16 => {}
             Base::Reg(r) => self.op(&Operand::Reg(*r), IrTy::Ptr)?,
             Base::Global(n) => self.symbol(n)?,
             Base::Slot(s) => self.slot(*s)?,
@@ -122,7 +128,7 @@ impl Checker<'_> {
             Inst::Load { addr, .. } | Inst::Lea { addr, .. } => {
                 self.addr(addr)?;
                 match i {
-                    Inst::Lea { dst, .. } if ty(dst) != IrTy::Ptr => err("address in a register that is not a pointer"),
+                    Inst::Lea { dst, .. } if !matches!(ty(dst), IrTy::Ptr | IrTy::I16) => err("address in a register that is not a pointer"),
                     _ => Ok(()),
                 }
             }

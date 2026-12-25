@@ -104,7 +104,9 @@ impl Operand {
 pub enum Base {
     Global(String),
     Slot(SlotId),
-    /// A pointer in a register.
+    /// A pointer in a register. One of 16 bits is a near pointer: the bank is
+    /// $7E, where the program's variables and frames are, and which the data
+    /// bank register holds.
     Reg(VReg),
     /// An absolute 24-bit address (hardware registers, casts of constants).
     Abs(u32),
@@ -379,7 +381,7 @@ pub enum Inst {
         ty: IrTy,
         volatile: bool,
     },
-    /// dst (ptr) = the address.
+    /// dst (ptr, or i16 for a near pointer) = the address.
     Lea {
         dst: VReg,
         addr: Addr,
@@ -422,7 +424,16 @@ impl Inst {
         }
     }
 
-    /// Its operands, without the registers in addresses.
+    /// The addresses in it.
+    pub fn addrs(&self) -> Vec<&Addr> {
+        match self {
+            Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } | Inst::Memset { dst: addr, .. } => vec![addr],
+            Inst::Memcpy { dst, src, .. } => vec![dst, src],
+            Inst::Call { sret, .. } => sret.iter().collect(),
+            _ => vec![],
+        }
+    }
+
     /// Where it comes from, if it says so itself.
     pub fn place(&self) -> Place {
         match self {

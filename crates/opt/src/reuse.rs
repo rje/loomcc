@@ -18,7 +18,7 @@ enum Expr {
     Un(UnOp, IrTy, Operand),
     Cmp(Cond, IrTy, IrTy, Operand, Operand),
     Conv(ConvKind, IrTy, IrTy, Operand),
-    Lea(Addr),
+    Lea(IrTy, Addr),
     Copy(IrTy, Operand),
 }
 
@@ -26,7 +26,7 @@ impl Expr {
     fn reads(&self, r: VReg) -> bool {
         let is = |o: &Operand| *o == Operand::Reg(r);
         match self {
-            Expr::Load(_, a) | Expr::Lea(a) => a.regs().contains(&r),
+            Expr::Load(_, a) | Expr::Lea(_, a) => a.regs().contains(&r),
             Expr::Bin(_, _, a, b) | Expr::Cmp(_, _, _, a, b) => is(a) || is(b),
             Expr::Un(_, _, a) | Expr::Conv(_, _, _, a) | Expr::Copy(_, a) => is(a),
         }
@@ -50,7 +50,7 @@ fn expr_of(f: &Func, i: &Inst, g: &Globals, roots: &Roots) -> Option<Expr> {
         Inst::Un { op, dst, a } => Expr::Un(*op, f.ty(*dst), a.clone()),
         Inst::Cmp { cc, ty, dst, a, b } => Expr::Cmp(*cc, *ty, f.ty(*dst), a.clone(), b.clone()),
         Inst::Conv { kind, dst, src, from } => Expr::Conv(*kind, *from, f.ty(*dst), src.clone()),
-        Inst::Lea { addr, .. } => Expr::Lea(addr.clone()),
+        Inst::Lea { dst, addr } => Expr::Lea(f.ty(*dst), addr.clone()),
         Inst::Mov { dst, src } if copy_fits(f, src, f.ty(*dst)) => Expr::Copy(f.ty(*dst), src.clone()),
         _ => return None,
     })
@@ -61,7 +61,7 @@ fn copy_fits(f: &Func, o: &Operand, t: IrTy) -> bool {
     match o {
         Operand::Reg(r) => f.ty(*r) == t,
         Operand::Imm(_) => t != IrTy::Ptr,
-        _ => t == IrTy::Ptr,
+        _ => matches!(t, IrTy::Ptr | IrTy::I16),
     }
 }
 
@@ -156,7 +156,7 @@ impl Facts {
         let mut by_reg = vec![vec![0u64; words]; f.vregs.len()];
         for (k, x) in all.iter().enumerate() {
             let regs = match &x.expr {
-                Expr::Load(_, a) | Expr::Lea(a) => a.regs(),
+                Expr::Load(_, a) | Expr::Lea(_, a) => a.regs(),
                 Expr::Bin(_, _, a, b) | Expr::Cmp(_, _, _, a, b) => a.reg().into_iter().chain(b.reg()).collect(),
                 Expr::Un(_, _, a) | Expr::Conv(_, _, _, a) | Expr::Copy(_, a) => a.reg().into_iter().collect(),
             };
@@ -259,7 +259,9 @@ pub fn reuse_values(f: &mut Func, g: &Globals) -> bool {
                     did = true;
                 }
             }
-            did |= replace_copies(&facts, &s, |m| f.blocks[b].insts[k].map_uses(m));
+            // (An index stays a register whatever it is a copy of.)
+            let was = f.blocks[b].insts[k].clone();
+            did |= replace_copies(&facts, &s, |m| f.blocks[b].insts[k].map_uses(m)) && f.blocks[b].insts[k] != was;
             facts.step(&i, facts.made[b][k], &roots, &mut s);
         }
         did |= replace_copies(&facts, &s, |m| f.blocks[b].term.map_uses(m));

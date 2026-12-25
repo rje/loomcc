@@ -7,16 +7,20 @@ pub mod bits;
 pub mod bytes;
 pub mod cfg;
 pub mod copy;
-pub mod dce;
+pub mod count;
+mod dce;
 pub mod fold;
 pub mod inline;
 pub mod late;
 pub mod licm;
 pub mod memory;
+pub mod near;
 pub mod range;
 pub mod reuse;
+pub mod sink;
 pub mod split;
 pub mod tailrec;
+pub mod webs;
 pub mod widen;
 
 use loomcc_ir::*;
@@ -28,13 +32,15 @@ pub struct Options {
     /// Functions nothing may be inlined into (the driver's retry for a
     /// function whose code overflowed a ROM bank).
     pub no_inline_into: std::collections::HashSet<String>,
+    /// The names that code outside the program uses; None: any may be.
+    pub public: Option<std::collections::HashSet<String>>,
     /// Check the IR after every pass (LOOMCC_CHECK_IR in the driver).
     pub check: bool,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { level: 2, inline: true, no_inline_into: Default::default(), check: cfg!(debug_assertions) || cfg!(test) }
+        Options { level: 2, inline: true, no_inline_into: Default::default(), public: None, check: cfg!(debug_assertions) || cfg!(test) }
     }
 }
 
@@ -153,6 +159,9 @@ pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool, 
             let before = f.clone();
             pass!(tailrec::eliminate);
             pass!(cfg::simplify);
+            if level >= 2 {
+                pass!(webs::split_webs);
+            }
             pass!(fold::fold);
             if level >= 2 {
                 pass!(bits::simplify);
@@ -176,11 +185,15 @@ pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool, 
                 pass!(widen::narrow_compares);
             }
             pass!(range::refold_signed_indexes);
+            if level >= 2 {
+                while pass!(range::index_objects) {}
+            }
             pass!(range::unsign_compares);
             pass!(dce::dce);
             if level >= 2 {
                 pass!(licm::hoist_invariants(globals));
                 pass!(licm::strength_reduce);
+                pass!(count::simplify_counters);
             }
             pass!(cfg::simplify);
             if *f == before {
@@ -199,6 +212,7 @@ pub fn optimize_module(m: &mut Module, opts: &Options) {
     }
     if opts.level >= 2 && opts.inline {
         inline::inline_module(m, &opts.no_inline_into);
+        near::shorten_pointers(m, &|n| opts.public.as_ref().is_none_or(|p| p.contains(n)));
         let recursive = recursive_functions(m);
         for f in &mut m.funcs {
             let r = recursive.contains(&f.name);

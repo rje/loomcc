@@ -56,7 +56,16 @@ pub fn fold(f: &mut Func) {
             let new = match &*inst {
                 Inst::Bin { op, dst, a, b } => {
                     let t = tys[dst.0 as usize];
-                    if t == IrTy::Ptr {
+                    let place = |k: i64| match (op, a) {
+                        (BinOp::Add, Operand::Global(g, o)) => Some(Operand::Global(g.clone(), o + k)),
+                        (BinOp::Add, Operand::Slot(s, o)) => Some(Operand::Slot(*s, o + k)),
+                        (BinOp::Sub, Operand::Global(g, o)) => Some(Operand::Global(g.clone(), o - k)),
+                        (BinOp::Sub, Operand::Slot(s, o)) => Some(Operand::Slot(*s, o - k)),
+                        _ => None,
+                    };
+                    if let Some(src) = b.imm().and_then(|k| place(IrTy::I16.sext(k))) {
+                        Some(Inst::Mov { dst: *dst, src })
+                    } else if t == IrTy::Ptr {
                         None
                     } else {
                         match (a.imm(), b.imm()) {
@@ -86,6 +95,16 @@ pub fn fold(f: &mut Func) {
                             _ => None,
                         }
                     }
+                }
+                // A place that is known is an operand.
+                Inst::Lea { dst, addr: Addr { base: Base::Global(g), index: None, offset, .. } } => {
+                    Some(Inst::Mov { dst: *dst, src: Operand::Global(g.clone(), *offset) })
+                }
+                Inst::Lea { dst, addr: Addr { base: Base::Slot(s), index: None, offset, .. } } => {
+                    Some(Inst::Mov { dst: *dst, src: Operand::Slot(*s, *offset) })
+                }
+                Inst::Lea { dst, addr: Addr { base: Base::Reg(p), index: None, offset: 0, .. } } if tys[p.0 as usize] == tys[dst.0 as usize] => {
+                    Some(Inst::Mov { dst: *dst, src: Operand::Reg(*p) })
                 }
                 Inst::Un { op, dst, a: Operand::Imm(x) } => {
                     let t = tys[dst.0 as usize];

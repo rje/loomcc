@@ -51,8 +51,18 @@ fn fits(f: &Func, o: &Operand, t: IrTy) -> bool {
     match o {
         Operand::Reg(r) => f.ty(*r) == t,
         Operand::Imm(_) => t != IrTy::Ptr,
-        Operand::Global(..) | Operand::Slot(..) => t == IrTy::Ptr,
+        Operand::Global(..) | Operand::Slot(..) => matches!(t, IrTy::Ptr | IrTy::I16),
     }
+}
+
+/// Registers that index an address, where the address of an object cannot
+/// stand.
+fn indexes(f: &Func) -> Vec<bool> {
+    let mut v = vec![false; f.vregs.len()];
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        i.addrs().iter().filter_map(|a| a.index).for_each(|(r, _)| v[r.0 as usize] = true);
+    }
+    v
 }
 
 /// Immediate dominators (iterative, Cooper-Harvey-Kennedy style).
@@ -149,7 +159,7 @@ pub fn propagate(f: &mut Func) {
     // registers when the copy dominates every use.
     loop {
         let defs = def_counts(f);
-        let idom = dominators(f);
+        let (idom, index) = (dominators(f), indexes(f));
         let mut found = None;
         'outer: for (bi, b) in f.blocks.iter().enumerate() {
             for (k, i) in b.insts.iter().enumerate() {
@@ -159,7 +169,8 @@ pub fn propagate(f: &mut Func) {
                     }
                     let t = f.ty(*dst);
                     let ok = match src {
-                        Operand::Imm(_) | Operand::Global(..) | Operand::Slot(..) => true,
+                        Operand::Imm(_) => true,
+                        Operand::Global(..) | Operand::Slot(..) => !index[dst.0 as usize],
                         Operand::Reg(s) => defs[s.0 as usize] == 1 && s != dst && def_dominates_uses(f, &idom, *dst, bi, k),
                     };
                     if ok && fits(f, src, t) {
@@ -189,6 +200,7 @@ pub fn propagate(f: &mut Func) {
 
 /// Within a block, a copy's uses until either side is redefined.
 pub fn propagate_local(f: &mut Func) {
+    let index = indexes(f);
     for bi in 0..f.blocks.len() {
         let mut avail: Vec<(VReg, Operand)> = Vec::new();
         let n = f.blocks[bi].insts.len();
@@ -210,7 +222,7 @@ pub fn propagate_local(f: &mut Func) {
                     let ok = match src {
                         Operand::Reg(s) => tys[s.0 as usize] == t && s != dst,
                         Operand::Imm(_) => t != IrTy::Ptr,
-                        _ => t == IrTy::Ptr,
+                        _ => t == IrTy::Ptr || t == IrTy::I16 && !index[dst.0 as usize],
                     };
                     if ok {
                         let src = match src {

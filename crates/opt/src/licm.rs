@@ -28,10 +28,9 @@ pub fn find_loops(f: &Func) -> Vec<Loop> {
             body.insert(h);
             let mut stack = vec![t];
             while let Some(x) = stack.pop() {
-                if body.insert(x) {
-                    for p in &preds[x] {
-                        stack.push(p.0 as usize);
-                    }
+                // (Not the blocks that nothing leads to any more.)
+                if idom[x].is_some() && body.insert(x) {
+                    stack.extend(preds[x].iter().map(|p| p.0 as usize));
                 }
             }
             match loops.iter_mut().find(|l| l.header == h) {
@@ -153,6 +152,40 @@ fn try_hoist_one(f: &mut Func, l: &Loop, g: &Globals) -> bool {
     true
 }
 
+/// `p = &table[i]` in each pass of a loop over `i` is a pointer that goes on
+/// by the size of an element. (Of a table whose place is known the offset is
+/// stepped: see `index_objects`.)
+fn step_pointer(f: &mut Func, l: &Loop) -> bool {
+    let defs = def_counts(f);
+    let inside = |r: VReg| l.body.iter().flat_map(|&b| &f.blocks[b].insts).filter(|i| i.def() == Some(r)).count();
+    let mut found = None;
+    for (&b, block) in l.body.iter().map(|b| (b, &f.blocks[*b])) {
+        for (k, i) in block.insts.iter().enumerate() {
+            let Inst::Lea { dst, addr: addr @ Addr { base: Base::Reg(p), index: Some((iv, s)), .. } } = i else { continue };
+            if defs[dst.0 as usize] != 1 || inside(*p) != 0 || inside(*iv) != 1 || f.ty(*dst) != IrTy::Ptr {
+                continue;
+            }
+            let steps = l.body.iter().flat_map(|&ub| f.blocks[ub].insts.iter().enumerate().map(move |(uk, u)| (ub, uk, u)));
+            let step = steps.filter_map(|(ub, uk, u)| match u {
+                Inst::Bin { op: op @ (BinOp::Add | BinOp::Sub), dst, a: Operand::Reg(x), b: Operand::Imm(c) } if dst == iv && x == iv => {
+                    Some((ub, uk, if *op == BinOp::Add { *c } else { -*c }))
+                }
+                _ => None,
+            });
+            if let Some((ub, uk, c)) = { step }.next() {
+                found = Some(((b, k), (ub, uk), *dst, addr.clone(), IrTy::I16.zext(IrTy::I16.sext(c) * *s as i64)));
+            }
+        }
+    }
+    let Some(((b, k), (ub, uk), dst, addr, by)) = found else { return false };
+    let Some(ph) = preheader(f, l) else { return false };
+    let q = f.new_vreg(IrTy::Ptr);
+    f.blocks[b].insts[k] = Inst::Mov { dst, src: Operand::Reg(q) };
+    f.blocks[ph].insts.push(Inst::Lea { dst: q, addr });
+    f.blocks[ub].insts.insert(uk + 1, Inst::Bin { op: BinOp::Add, dst: q, a: Operand::Reg(q), b: Operand::Imm(by) });
+    true
+}
+
 /// Basic induction variables (`i = i +/- c` once in the loop, 16-bit) make
 /// `i*K` and scaled indexes `[b + i*s]` into variables stepped by `c*K`.
 pub fn strength_reduce(f: &mut Func) {
@@ -160,7 +193,7 @@ pub fn strength_reduce(f: &mut Func) {
         let loops = find_loops(f);
         let mut did = false;
         for l in &loops {
-            if reduce_one(f, l) {
+            if reduce_one(f, l) || step_pointer(f, l) {
                 did = true;
                 break;
             }

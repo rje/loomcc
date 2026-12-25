@@ -10,6 +10,8 @@ use std::fmt::Write as _;
 pub enum Expr {
     Num(i64),
     Sym(String, i64),
+    /// How far into an object in bank $7E, which X or Y points to.
+    Into(i64),
     /// The bank byte of a symbol (`:sym`).
     Bank(String),
 }
@@ -17,7 +19,7 @@ pub enum Expr {
 impl Expr {
     pub fn text(&self) -> String {
         match self {
-            Expr::Num(n) => {
+            Expr::Num(n) | Expr::Into(n) => {
                 if *n < 0 {
                     format!("{}", n)
                 } else {

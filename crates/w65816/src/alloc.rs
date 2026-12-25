@@ -38,15 +38,22 @@ pub enum IdxReg {
 /// Does the code generator use `r` while emitting `inst`, other than to
 /// read or write `v` (the candidate living in `r`) as its own index?
 /// Must agree with isel.rs; when in doubt, say yes.
-pub fn inst_uses_reg(f: &Func, inst: &Inst, r: IdxReg, v: VReg) -> bool {
-    inst_uses_reg_ext(f, inst, r, v, false)
-}
-
-/// `slot_x`: frame slots may lie beyond direct-page reach of a frame on the
-/// hardware stack, where any slot access goes through X (dynframe).
-pub fn inst_uses_reg_ext(f: &Func, inst: &Inst, r: IdxReg, v: VReg, slot_x: bool) -> bool {
+///
+/// `homes`: those given out so far. `slot_x`: frame slots may lie beyond
+/// direct-page reach of a frame on the hardware stack, where any slot access
+/// goes through X (dynframe).
+fn inst_uses_reg(f: &Func, inst: &Inst, r: IdxReg, v: VReg, homes: &[Home], slot_x: bool) -> bool {
+    let in_y = |p: VReg| homes[p.0 as usize] == Home::Y;
     let addr_uses = |a: &Addr, width2: bool| -> bool {
         match &a.base {
+            // A near pointer is itself the index.
+            Base::Reg(p) if f.ty(*p) == IrTy::I16 && a.index.is_none() => {
+                let neg = !(0..0x8000).contains(&a.offset);
+                match r {
+                    IdxReg::X => *p != v && !in_y(*p) || neg,
+                    IdxReg::Y => a.offset == 0 && width2 && *p != v,
+                }
+            }
             Base::Reg(_) => {
                 let neg = a.offset < 0 || a.offset >= 0x8000;
                 match r {
@@ -141,13 +148,15 @@ fn accepts_a(f: &Func, inst: &Inst, v: VReg) -> bool {
     if count != 1 {
         return false;
     }
+    let near = |a: &Addr| a.base == Base::Reg(v) && a.index.is_none() && narrow(f.ty(v));
     match inst {
         Inst::Mov { dst, src } => is(src) && narrow(f.ty(*dst)),
         Inst::Bin { dst, a, b, .. } => (is(a) || is(b)) && narrow(f.ty(*dst)),
         Inst::Un { dst, a, .. } => is(a) && narrow(f.ty(*dst)),
         Inst::Cmp { ty, .. } => narrow(*ty),
         Inst::Conv { src, .. } => is(src),
-        Inst::Store { src, addr, .. } => is(src) || addr.index.is_some_and(|(r, _)| r == v),
+        Inst::Store { src, addr, .. } => is(src) || addr.index.is_some_and(|(r, _)| r == v) || near(addr),
+        Inst::Load { addr, .. } if near(addr) => true,
         Inst::Load { addr, .. } | Inst::Lea { addr, .. } => addr.index.is_some_and(|(r, _)| r == v) && addr.base != Base::Reg(v),
         _ => false,
     }
@@ -167,7 +176,7 @@ fn term_accepts_a(t: &Term, v: VReg) -> bool {
 /// Does the defining instruction leave its result in A?
 fn defines_in_a(f: &Func, inst: &Inst) -> bool {
     match inst {
-        Inst::Mov { dst, .. } | Inst::Bin { dst, .. } | Inst::Un { dst, .. } | Inst::Conv { dst, .. } | Inst::Load { dst, .. } => {
+        Inst::Mov { dst, .. } | Inst::Bin { dst, .. } | Inst::Un { dst, .. } | Inst::Conv { dst, .. } | Inst::Load { dst, .. } | Inst::Lea { dst, .. } => {
             matches!(f.ty(*dst), IrTy::I8 | IrTy::I16)
         }
         Inst::Cmp { .. } => true,
@@ -183,7 +192,7 @@ pub fn allocate(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Vec<u8
 }
 
 /// allocate, with frame-slot accesses using X (`slot_x`, see
-/// inst_uses_reg_ext).
+/// inst_uses_reg).
 pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Vec<u8>, slot_x: bool) -> Alloc {
     let n = f.vregs.len();
     let uses = use_counts(f);
@@ -316,6 +325,7 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
     let mut homes = vec![Home::None; n];
     {
         let mut index_use = vec![(0u64, 0u64); n]; // (score as Y, score as X)
+        let mut near_base = vec![false; n];
         for (bi, b) in f.blocks.iter().enumerate() {
             for inst in &b.insts {
                 let addr = match inst {
@@ -323,6 +333,13 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
                     _ => None,
                 };
                 if let Some(a) = addr {
+                    if let (Base::Reg(p), None) = (&a.base, a.index) {
+                        if f.ty(*p) == IrTy::I16 {
+                            near_base[p.0 as usize] = true;
+                            index_use[p.0 as usize].0 += weights[bi] as u64;
+                            index_use[p.0 as usize].1 += weights[bi] as u64;
+                        }
+                    }
                     if let Some((i, 1)) = a.index {
                         let wgt = weights[bi] as u64;
                         match a.base {
@@ -361,11 +378,21 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
             });
             for v in cands {
                 let clash = in_reg.iter().any(|&(o, r2)| r2 == reg && adj[v as usize].contains(&o));
-                if clash || !reg_free(f, &lv, VReg(v), &mentioned[v as usize], reg, slot_x) {
+                if clash || !reg_free(f, &lv, VReg(v), &mentioned[v as usize], reg, &homes, slot_x) {
                     continue;
                 }
                 homes[v as usize] = if reg == IdxReg::X { Home::X } else { Home::Y };
                 in_reg.push((v, reg));
+            }
+        }
+        // X can do more (`stz abs,x`, `inc abs,x`): a near pointer that has Y
+        // to itself is better off there.
+        for v in (0..n as u32).filter(|&v| near_base[v as usize]) {
+            let clash = in_reg.iter().any(|&(o, r2)| r2 == IdxReg::X && adj[v as usize].contains(&o));
+            if homes[v as usize] == Home::Y && !clash && reg_free(f, &lv, VReg(v), &mentioned[v as usize], IdxReg::X, &homes, slot_x) {
+                homes[v as usize] = Home::X;
+                in_reg.retain(|&(o, _)| o != v);
+                in_reg.push((v, IdxReg::X));
             }
         }
     }
@@ -538,7 +565,7 @@ fn mentions(f: &Func) -> Vec<Vec<usize>> {
 
 /// Can `v` live in `reg` from its definitions to its last uses?
 /// `mentioned`: the blocks that use or define it (in order).
-fn reg_free(f: &Func, lv: &Liveness, v: VReg, mentioned: &[usize], reg: IdxReg, slot_x: bool) -> bool {
+fn reg_free(f: &Func, lv: &Liveness, v: VReg, mentioned: &[usize], reg: IdxReg, homes: &[Home], slot_x: bool) -> bool {
     f.blocks.iter().enumerate().all(|(bi, b)| {
         if !lv.live_out[bi].get(v.0) && mentioned.binary_search(&bi).is_err() {
             return true;
@@ -551,7 +578,7 @@ fn reg_free(f: &Func, lv: &Liveness, v: VReg, mentioned: &[usize], reg: IdxReg, 
             let defd = inst.def() == Some(v);
             let live_in = (live && !defd) || inst.uses().contains(&v);
             // Wide (32-bit/pointer) results written through X.
-            if live_in && (inst_uses_reg_ext(f, inst, reg, v, slot_x) || defd && matches!(inst, Inst::Call { .. })) {
+            if live_in && (inst_uses_reg(f, inst, reg, v, homes, slot_x) || defd && matches!(inst, Inst::Call { .. })) {
                 return false;
             }
             live = live_in;

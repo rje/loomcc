@@ -61,6 +61,12 @@ on it at once, over boundary values: the shape of F38, F40 and F41.
 step, compare, wrap and leave in every way, and index arrays. It checks the
 pass that keeps byte counters in 16-bit registers (`crates/opt/src/bytes.rs`).
 
+`--pointers` hands pointers to variables, to constants and to nothing through
+parameters, results, static variables, fields and tables of functions
+(`pointers.py`). It checks the pass that gives a pointer 16 bits where it can
+only point at variables (`crates/opt/src/near.rs`). Its reference is the host's
+own compiler: host16 cannot keep pointers in memory.
+
 `--effects` puts side effects inside the targets of assignments (`f(*p++ = s)`,
 bit-fields, unions, calls with variable arguments), where evaluating one twice
 shows (F51).

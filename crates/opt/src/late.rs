@@ -15,6 +15,7 @@ pub fn finish(m: &mut Module, check: bool) {
     let mut tables = Tables::new();
     for f in &mut m.funcs {
         shifts_of_constants(f, &m.private, &mut tables);
+        while crate::sink::sink(f) {}
         index_globals(f);
         signed_by_flipping(f);
         use_low_bytes(f);

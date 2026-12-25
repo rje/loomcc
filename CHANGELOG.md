@@ -29,12 +29,14 @@ First release for PVSnesLib projects.
 - 32-bit multiplication and division use the CPU's multiplier and divider and
   are two to three and two to nine times as fast. A game with a lot of fixed-point numbers
   needs less than half the time for a tick.
-- Much faster code: the six games below need a fifth less time for a tick than
-  before these changes. Values and loads are reused instead of made again, also across
-  branches; what no bit of a result depends on is not computed; `x >> 8` and
-  its neighbours on 32-bit numbers move whole bytes; small local structures
-  live in registers; range checks take one compare; signed `s8` counters are
-  as good as `u8` ones; `n++` is one instruction where the CPU has one.
+- Much faster code: the six games below need a quarter less time for a tick than before these
+  changes. Pointers that can only point at variables have 16 bits and go through an index register;
+  loops over arrays of structures step a pointer or an offset, and test it, instead of counting
+  beside it; a loop goes to its next round without jumping over its own code. Values and loads are
+  reused instead of made again, also across branches; what no bit of a result depends on is not
+  computed; `x >> 8` and its neighbours on 32-bit numbers move whole bytes; small local structures
+  live in registers; range checks take one compare; signed `s8` counters are as good as `u8` ones;
+  `n++` is one instruction where the CPU has one.
 - `-g` labels the code with the lines of C it comes from, and `loomcc-emu run
   --profile game.sym` shows which functions and lines take the time; see
   [docs/PVSNESLIB.md](docs/PVSNESLIB.md#finding-what-is-slow).

@@ -136,9 +136,10 @@ fn the_verifier_finds_broken_functions() {
     broken("a byte moved to a word", &|f| push(f, Inst::Mov { dst: word, src: Operand::Reg(byte) }));
     broken("a sum of a byte and a word", &|f| push(f, Inst::Bin { op: BinOp::Add, dst: word, a: Operand::Reg(word), b: Operand::Reg(byte) }));
     broken("a widening of a word", &|f| push(f, Inst::Conv { kind: ConvKind::Zext, dst: word, src: Operand::Reg(word), from: IrTy::I8 }));
-    broken("an integer as an address", &|f| {
-        push(f, Inst::Load { dst: byte, addr: Addr { base: Base::Reg(word), offset: 0, index: None, place: Place::default() }, volatile: false })
-    });
+    // (A word may be one: the offset of a variable in bank $7E.)
+    let at = |base: Base| Addr { base, offset: 0, index: None, place: Place::default() };
+    broken("a byte as an address", &|f| push(f, Inst::Load { dst: byte, addr: at(Base::Reg(byte)), volatile: false }));
+    broken("an address in a byte", &|f| push(f, Inst::Lea { dst: byte, addr: at(Base::Global("a".into())) }));
     broken("a byte as an index", &|f| {
         push(
             f,

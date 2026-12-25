@@ -8,6 +8,8 @@
 //! (it would be undefined), so a sum of non-negative signed values stays
 //! non-negative.
 
+use crate::copy::{def_counts, dominates, dominators};
+use crate::licm::find_loops;
 use loomcc_ir::*;
 
 /// 16-bit registers whose value is always a byte (0..0x100): widened
@@ -145,6 +147,84 @@ pub fn refold_signed_indexes(f: &mut Func) {
             }
         }
     }
+}
+
+/// `p = &table[i]` as a place in a known object: `t = i * size` once, and
+/// `p->member` is `table+member,x` with `t` in X. That needs no pointer in
+/// direct page and no Y for the member. Where the pointer itself is wanted,
+/// it is made there.
+pub fn index_objects(f: &mut Func) -> bool {
+    let (nn, defs, idom) = (nonneg(f), def_counts(f), dominators(f));
+    let loops = find_loops(f);
+    let depth = |b: usize| loops.iter().filter(|l| l.body.contains(&b)).count();
+    for b in 0..f.blocks.len() {
+        let mut k = 0;
+        while k < f.blocks[b].insts.len() {
+            let at = k;
+            k += 1;
+            let Inst::Lea { dst: q, addr } = &f.blocks[b].insts[at] else { continue };
+            let (q, from) = (*q, addr.clone());
+            let Some((i, scale)) = from.index else { continue };
+            if !matches!(from.base, Base::Global(_) | Base::Slot(_)) || !nn[i.0 as usize] || defs[q.0 as usize] != 1 {
+                continue;
+            }
+            let member = |a: &Addr| a.base == Base::Reg(q) && a.index.is_none();
+            let (mut near, mut whole) = (vec![], vec![]);
+            let mut fits = true;
+            for (ub, block) in f.blocks.iter().enumerate() {
+                let after = |uk: usize| if ub == b { uk > at } else { dominates(&idom, b, ub) };
+                for (uk, inst) in block.insts.iter().enumerate() {
+                    let n = inst.uses().iter().filter(|&&u| u == q).count();
+                    if n == 0 {
+                        continue;
+                    }
+                    fits &= after(uk);
+                    match inst {
+                        Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } if n == 1 && member(addr) => near.push((ub, uk)),
+                        _ => whole.push((ub, uk)),
+                    }
+                }
+                if block.term.uses().contains(&q) {
+                    fits &= after(usize::MAX);
+                    whole.push((ub, usize::MAX));
+                }
+            }
+            if !fits || near.is_empty() {
+                continue;
+            }
+            let (t, mut first) = (f.new_vreg(IrTy::I16), at);
+            let by = Operand::Imm(scale as i64);
+            f.blocks[b].insts.insert(
+                at,
+                match scale {
+                    1 => Inst::Mov { dst: t, src: Operand::Reg(i) },
+                    _ => Inst::Bin { op: BinOp::Mul, dst: t, a: Operand::Reg(i), b: by },
+                },
+            );
+            f.signed[t.0 as usize] = true;
+            first += 1;
+            let to = Addr { index: Some((t, 1)), ..from };
+            let moved = |(ub, uk): (usize, usize)| (ub, if ub == b && uk != usize::MAX { uk + 1 } else { uk });
+            for (ub, uk) in near.into_iter().map(moved) {
+                if let Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } = &mut f.blocks[ub].insts[uk] {
+                    *addr = Addr { offset: to.offset + addr.offset, place: addr.place, ..to.clone() };
+                }
+            }
+            f.blocks[b].insts[first] = Inst::Lea { dst: q, addr: to };
+            match whole.into_iter().map(moved).collect::<Vec<_>>()[..] {
+                [] => {
+                    f.blocks[b].insts.remove(first);
+                }
+                [(ub, uk)] if ub != b && uk != usize::MAX && depth(ub) <= depth(b) => {
+                    let lea = f.blocks[b].insts.remove(first);
+                    f.blocks[ub].insts.insert(uk, lea);
+                }
+                _ => {}
+            }
+            return true;
+        }
+    }
+    false
 }
 
 /// Registers in 0..0x8000 without assuming signed arithmetic never

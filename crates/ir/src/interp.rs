@@ -260,10 +260,11 @@ impl<'m> Machine<'m> {
         }
     }
 
-    fn addr(&self, a: &Addr, regs: &[i64], slots: &[u32]) -> u32 {
+    fn addr(&self, f: &Func, a: &Addr, regs: &[i64], slots: &[u32]) -> u32 {
         let base = match &a.base {
             Base::Global(g) => self.symbols.get(g).copied().unwrap_or(0),
             Base::Slot(s) => slots[s.0 as usize],
+            Base::Reg(r) if f.ty(*r) == IrTy::I16 => 0x7e_0000 | (regs[r.0 as usize] as u32) & 0xffff,
             Base::Reg(r) => (regs[r.0 as usize] as u32) & 0xff_ffff,
             Base::Abs(x) => *x,
         };
@@ -327,17 +328,17 @@ impl<'m> Machine<'m> {
             }
             Inst::Load { dst, addr, .. } => {
                 let t = f.ty(*dst);
-                let a = self.addr(addr, regs, slots);
+                let a = self.addr(f, addr, regs, slots);
                 let raw = self.read(a, t.size());
                 regs[dst.0 as usize] = t.zext(raw);
             }
             Inst::Store { addr, src, ty, .. } => {
-                let a = self.addr(addr, regs, slots);
+                let a = self.addr(f, addr, regs, slots);
                 let x = v(src, regs, self);
                 self.write(a, ty.size(), x);
             }
             Inst::Lea { dst, addr } => {
-                regs[dst.0 as usize] = self.addr(addr, regs, slots) as i64;
+                regs[dst.0 as usize] = f.ty(*dst).zext(self.addr(f, addr, regs, slots) as i64);
             }
             Inst::Call { dst, callee, args, arg_kinds, sret, .. } => {
                 let mut argv: Vec<i64> = args.iter().map(|a| v(a, regs, self)).collect();
@@ -351,7 +352,7 @@ impl<'m> Machine<'m> {
                         }
                     }
                 };
-                let sret_addr = sret.as_ref().map(|s| self.addr(s, regs, slots));
+                let sret_addr = sret.as_ref().map(|s| self.addr(f, s, regs, slots));
                 let r = match self.m.funcs.iter().find(|g| g.name == name) {
                     Some(g) if g.variadic => {
                         let named = g.params.len() - 1;
@@ -385,15 +386,15 @@ impl<'m> Machine<'m> {
                 }
             }
             Inst::Memcpy { dst, src, size } => {
-                let d = self.addr(dst, regs, slots);
-                let s = self.addr(src, regs, slots);
+                let d = self.addr(f, dst, regs, slots);
+                let s = self.addr(f, src, regs, slots);
                 let bytes: Vec<i64> = (0..*size).map(|k| self.read(add_addr(s, k as i64), 1)).collect();
                 for (k, b) in bytes.into_iter().enumerate() {
                     self.write(add_addr(d, k as i64), 1, b);
                 }
             }
             Inst::Memset { dst, val, size } => {
-                let d = self.addr(dst, regs, slots);
+                let d = self.addr(f, dst, regs, slots);
                 for k in 0..*size {
                     self.write(add_addr(d, k as i64), 1, *val as i64);
                 }

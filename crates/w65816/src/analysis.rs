@@ -156,7 +156,11 @@ pub fn pointer_bases(f: &Func) -> Vec<bool> {
                 _ => vec![],
             };
             for a in addrs {
-                if let Base::Reg(r) = a.base {
+                // (A near pointer needs direct page only to be indexed.)
+                if let Base::Reg(r) = a.base.clone() {
+                    if f.ty(r) == IrTy::I16 && a.index.is_none() {
+                        continue;
+                    }
                     v[r.0 as usize] = true;
                 }
             }

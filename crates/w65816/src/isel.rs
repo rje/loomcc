@@ -48,6 +48,8 @@ enum Block {
     Near(Expr),
     Far(Expr),
     Through(u8, i64),
+    /// So far from where a near pointer points.
+    By(VReg, i64),
 }
 
 /// Where a memory access goes after address preparation.
@@ -64,6 +66,12 @@ enum Spot {
     IndY(u8),
     /// `[dp]` (single word at offset 0).
     Ind(u8),
+    /// Through a near pointer in Y.
+    AbsY(Expr),
+    /// `(dp)`, through a near pointer in direct page.
+    Near(u8),
+    /// `(dp),y`
+    NearY(u8),
 }
 
 /// What the registers hold at a point of the emitted code.
@@ -1183,7 +1191,7 @@ impl<'a> Gen<'a> {
                     return;
                 }
                 let overlap = match (&addr.base, self.home(*dst)) {
-                    (Base::Reg(p), Home::Dp(d)) => self.home(*p) == Home::Dp(d),
+                    (Base::Reg(p), Home::Dp(d)) => self.home(*p) == Home::Dp(d) && !self.is_near(*p),
                     _ => false,
                 };
                 if overlap && self.width(t) == 2 {
@@ -2051,6 +2059,82 @@ impl<'a> Gen<'a> {
         self.mi.near_globals.contains(g)
     }
 
+    /// A pointer without its bank, which is $7E, the data bank.
+    fn is_near(&self, r: VReg) -> bool {
+        self.f.ty(r) == IrTy::I16
+    }
+
+    /// dst = the near pointer p.
+    fn assign_low(&mut self, dst: VReg, p: VReg) {
+        self.lda(&Operand::Reg(p), 0);
+        self.sta_reg(dst, 0);
+    }
+
+    /// `place` for a near pointer: it is an index register, and what is added
+    /// to it is in the instruction.
+    fn place_near(&mut self, p: VReg, addr: &Addr) -> Spot {
+        let whole = Operand::Reg(p);
+        let v = Self::val_of(&whole, 0);
+        let Some((r, s)) = addr.index else {
+            if !(0..0x8000).contains(&addr.offset) {
+                // (`abs,x` would carry into the next bank.)
+                self.lda(&whole, 0);
+                self.i("clc", Mode::Implied);
+                self.i("adc", Mode::Imm(w(addr.offset)));
+                self.i("tax", Mode::Implied);
+                self.acc = None;
+                self.xv = None;
+                return Spot::AbsX(Expr::Into(0));
+            }
+            let in_x = v.is_some() && self.xv == v;
+            if !in_x && (self.home(p) == Home::Y || v.is_some() && self.yv == v) {
+                return Spot::AbsY(Expr::Into(addr.offset));
+            }
+            if let (Home::Dp(d), 0, false, false) = (self.home(p), addr.offset, in_x, self.fwd(&whole)) {
+                return Spot::Near(d);
+            }
+            self.ldx(&whole);
+            return Spot::AbsX(Expr::Into(addr.offset));
+        };
+        let dp = match self.home(p) {
+            Home::Dp(d) if (0..0x8000).contains(&addr.offset) => d,
+            _ if self.scratch_ptr == Some(p) && (0..0x8000).contains(&addr.offset) => SCRATCH_PTR,
+            _ => {
+                let idx_in_a = self.al.forwarded[r.0 as usize];
+                let held = self.acc.clone();
+                if idx_in_a {
+                    self.i("tax", Mode::Implied);
+                }
+                self.acc = None;
+                self.lda(&whole, 0);
+                if !(0..0x8000).contains(&addr.offset) {
+                    self.i("clc", Mode::Implied);
+                    self.i("adc", Mode::Imm(w(addr.offset)));
+                }
+                self.i("sta", Mode::Dp(SCRATCH_PTR));
+                self.acc = None;
+                if idx_in_a {
+                    self.i("txa", Mode::Implied);
+                    self.acc = held;
+                    self.xv = None;
+                }
+                if (0..0x8000).contains(&addr.offset) {
+                    self.scratch_ptr = Some(p);
+                }
+                SCRATCH_PTR
+            }
+        };
+        let offset = if (0..0x8000).contains(&addr.offset) { addr.offset } else { 0 };
+        if s == 1 && offset == 0 && !self.al.forwarded[r.0 as usize] {
+            self.ldy(&Operand::Reg(r));
+        } else {
+            self.scaled_index_in_a(r, s, offset);
+            self.i("tay", Mode::Implied);
+            self.yv = None;
+        }
+        Spot::NearY(dp)
+    }
+
     /// Emits what an access to `addr` needs (index into X or Y, pointer
     /// staging) and returns where the words are. `keep_a`: A holds a value
     /// that must survive (it is saved in scratch and reloaded).
@@ -2072,6 +2156,7 @@ impl<'a> Gen<'a> {
 
     fn place_needs_a(&self, addr: &Addr) -> bool {
         let base_needs = match &addr.base {
+            Base::Reg(p) if self.is_near(*p) && addr.index.is_none() => !(0..0x8000).contains(&addr.offset),
             Base::Reg(p) => !matches!(self.home(*p), Home::Dp(_)) || addr.offset < 0 || addr.offset >= 0x8000,
             _ => false,
         };
@@ -2181,6 +2266,7 @@ impl<'a> Gen<'a> {
                     }
                 }
             }
+            Base::Reg(p) if self.is_near(*p) => self.place_near(*p, addr),
             Base::Reg(p) if addr.offset < 0 || addr.offset >= 0x8000 => {
                 // A negative offset must wrap in the bank: add it in 16 bits
                 // into a scratch pointer (Y would carry into the bank byte).
@@ -2277,6 +2363,7 @@ impl<'a> Gen<'a> {
             match e {
                 Expr::Sym(s, o) => Expr::Sym(s.clone(), o + 2 * k as i64),
                 Expr::Num(n) => Expr::Num(n + 2 * k as i64),
+                Expr::Into(n) => Expr::Into(n + 2 * k as i64),
                 other => other.clone(),
             }
         };
@@ -2292,6 +2379,32 @@ impl<'a> Gen<'a> {
                 }
             }
             Spot::AbsX(e) => self.i(mnem, Mode::AbsX(add(e, k))),
+            Spot::AbsY(_) | Spot::Near(_) | Spot::NearY(_) => {
+                if k > 0 {
+                    match p {
+                        Spot::Near(_) => self.ldy_imm(2 * k as i64),
+                        Spot::NearY(_) => {
+                            self.i("iny", Mode::Implied);
+                            self.i("iny", Mode::Implied);
+                            self.yv = None;
+                        }
+                        _ => {}
+                    }
+                }
+                let mode = match p {
+                    Spot::AbsY(e) => Mode::AbsY(add(e, k)),
+                    Spot::Near(d) if k == 0 => Mode::DpInd(*d),
+                    Spot::Near(d) | Spot::NearY(d) => Mode::DpIndY(*d),
+                    _ => unreachable!(),
+                };
+                if mnem == "stz" {
+                    self.i("lda", Mode::Imm(w(0)));
+                    self.acc = Some(Val::Imm(0));
+                    self.i("sta", mode);
+                } else {
+                    self.i(mnem, mode);
+                }
+            }
             Spot::LongX(e) => {
                 if mnem == "stz" {
                     self.i("lda", Mode::Imm(w(0)));
@@ -2343,7 +2456,7 @@ impl<'a> Gen<'a> {
         let place = self.place(addr, src_in_a);
         let n = self.width(ty);
         if ty == IrTy::I8 {
-            if src.imm() == Some(0) && !matches!(place, Spot::Long(_) | Spot::LongX(_) | Spot::IndY(_) | Spot::Ind(_)) {
+            if src.imm() == Some(0) && matches!(place, Spot::Abs(_) | Spot::AbsX(_) | Spot::Dp(_) | Spot::DpX(_)) {
                 self.begin8();
                 self.mem_op("stz", &place, 0);
                 self.end8();
@@ -2381,7 +2494,8 @@ impl<'a> Gen<'a> {
 
     /// dst (ptr) = address.
     fn gen_lea_into(&mut self, addr: &Addr, dst: VReg) {
-        // Low word.
+        // The low word, which is all of a near pointer.
+        let low_only = self.is_near(dst);
         match &addr.base {
             Base::Reg(p) => {
                 match addr.index {
@@ -2391,6 +2505,7 @@ impl<'a> Gen<'a> {
                         let sp = self.src(&Operand::Reg(*p), 0);
                         self.op_src("adc", &sp);
                     }
+                    None if addr.offset == 0 && low_only => return self.assign_low(dst, *p),
                     None => {
                         self.lda(&Operand::Reg(*p), 0);
                         if addr.offset != 0 {
@@ -2401,7 +2516,12 @@ impl<'a> Gen<'a> {
                 }
                 self.acc = None;
                 self.sta_reg(dst, 0);
-                if self.home(*p) != self.home(dst) || self.home(dst) == Home::None {
+                if low_only {
+                } else if self.is_near(*p) {
+                    self.i("lda", Mode::Imm(Expr::Num(0x7e)));
+                    self.acc = None;
+                    self.sta_reg(dst, 1);
+                } else if self.home(*p) != self.home(dst) || self.home(dst) == Home::None {
                     self.lda(&Operand::Reg(*p), 1);
                     self.sta_reg(dst, 1);
                 }
@@ -2417,6 +2537,9 @@ impl<'a> Gen<'a> {
                 }
                 self.acc = None;
                 self.sta_reg(dst, 0);
+                if low_only {
+                    return;
+                }
                 self.i("lda", Mode::Imm(Expr::Num(0x7e)));
                 self.acc = None;
                 self.sta_reg(dst, 1);
@@ -2440,6 +2563,9 @@ impl<'a> Gen<'a> {
                 }
                 self.acc = None;
                 self.sta_reg(dst, 0);
+                if low_only {
+                    return;
+                }
                 self.i("lda", Mode::Imm(bank));
                 self.acc = None;
                 self.sta_reg(dst, 1);
@@ -2469,8 +2595,12 @@ impl<'a> Gen<'a> {
                     }
                 }
                 self.i("sta", Mode::Dp(dp));
-                let sp = self.src(&Operand::Reg(*p), 1);
-                self.op_src("lda", &sp);
+                if self.is_near(*p) {
+                    self.i("lda", Mode::Imm(Expr::Num(0x7e)));
+                } else {
+                    let sp = self.src(&Operand::Reg(*p), 1);
+                    self.op_src("lda", &sp);
+                }
                 self.i("sta", Mode::Dp(dp + 2));
             }
             Base::Slot(s) => {
@@ -2523,6 +2653,7 @@ impl<'a> Gen<'a> {
             Base::Slot(s) if self.dynf.is_none() => Some(Block::Near(Expr::Sym(self.frame.clone(), self.al.slot_offsets[s.0 as usize] as i64 + a.offset))),
             Base::Global(g) if self.global_is_near(g) => Some(Block::Near(Expr::Sym(g.clone(), a.offset))),
             Base::Global(g) => Some(Block::Far(Expr::Sym(g.clone(), a.offset))),
+            Base::Reg(p) if self.is_near(*p) => (0..0x4000).contains(&a.offset).then_some(Block::By(*p, a.offset)),
             Base::Reg(p) if (0..0x4000).contains(&a.offset) => match self.home(*p) {
                 Home::Dp(d) => Some(Block::Through(d, a.offset)),
                 _ => None,
@@ -2540,6 +2671,11 @@ impl<'a> Gen<'a> {
         match b {
             Block::Near(e) => self.i(mnem, Mode::Abs(plus(e))),
             Block::Far(e) => self.i(mnem, Mode::Long(plus(e))),
+            Block::By(p, o) => {
+                let addr = Addr { base: Base::Reg(*p), offset: o + at, index: None, place: Place::default() };
+                let spot = self.place_near(*p, &addr);
+                self.mem_op(mnem, &spot, 0);
+            }
             Block::Through(d, o) if o + at == 0 => self.i(mnem, Mode::DpIndLong(*d)),
             Block::Through(d, o) => {
                 self.ldy_imm(o + at);
@@ -2556,6 +2692,11 @@ impl<'a> Gen<'a> {
 
     fn gen_memcpy(&mut self, dst: &Addr, src: &Addr, size: u32) {
         if let (Some(d), Some(s), 2..=16) = (self.block_at(dst), self.block_at(src), size) {
+            if let (Block::By(p, _), Block::By(q, _)) = (&d, &s) {
+                // One in each index register.
+                self.ldy(&Operand::Reg(*p));
+                self.ldx(&Operand::Reg(*q));
+            }
             for at in Self::block_words(size) {
                 self.block_op("lda", &s, at);
                 self.block_op("sta", &d, at);
@@ -2565,13 +2706,28 @@ impl<'a> Gen<'a> {
             return;
         }
         // To work RAM bank $7E, the data bank, from a bank known when linking.
-        if let (Some(Block::Near(d)), Some(Block::Near(s) | Block::Far(s)), 17..) = (self.block_at(dst), self.block_at(src), size) {
-            let bank = match (self.block_at(src), &s) {
-                (Some(Block::Far(_)), Expr::Sym(g, _)) => Expr::Bank(g.clone()),
+        if let (Some(d @ (Block::Near(_) | Block::By(..))), Some(s @ (Block::Near(_) | Block::By(..) | Block::Far(_))), 17..) =
+            (self.block_at(dst), self.block_at(src), size)
+        {
+            let bank = match &s {
+                Block::Far(Expr::Sym(g, _)) => Expr::Bank(g.clone()),
                 _ => Expr::Num(0x7e),
             };
-            self.i("ldx", Mode::Imm(s));
-            self.i("ldy", Mode::Imm(d));
+            for (b, load, move_a) in [(&s, "ldx", "tax"), (&d, "ldy", "tay")] {
+                match b {
+                    Block::Near(e) | Block::Far(e) => self.i(load, Mode::Imm(e.clone())),
+                    Block::By(p, 0) if load == "ldx" => self.ldx(&Operand::Reg(*p)),
+                    Block::By(p, 0) => self.ldy(&Operand::Reg(*p)),
+                    Block::By(p, o) => {
+                        self.lda(&Operand::Reg(*p), 0);
+                        self.i("clc", Mode::Implied);
+                        self.i("adc", Mode::Imm(w(*o)));
+                        self.i(move_a, Mode::Implied);
+                        self.acc = None;
+                    }
+                    Block::Through(..) => unreachable!(),
+                }
+            }
             self.i("lda", Mode::Imm(w(size as i64 - 1)));
             self.i("mvn", Mode::Move(bank, Expr::Num(0x7e)));
             self.forget();
@@ -2586,7 +2742,7 @@ impl<'a> Gen<'a> {
         let v = (val as i64) | ((val as i64) << 8);
         match self.block_at(dst) {
             Some(d) if (2..=16).contains(&size) => {
-                let zero = v == 0 && matches!(d, Block::Near(_));
+                let zero = v == 0 && matches!(d, Block::Near(_) | Block::By(..));
                 if !zero {
                     self.i("lda", Mode::Imm(w(v)));
                 }

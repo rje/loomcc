@@ -158,7 +158,7 @@ impl Roots {
                     _ => None,
                 };
                 if let (Some(d), Some(base)) = (i.def(), base) {
-                    if defs[d.0 as usize] == 1 && f.ty(d) == IrTy::Ptr {
+                    if defs[d.0 as usize] == 1 && matches!(f.ty(d), IrTy::Ptr | IrTy::I16) {
                         from[d.0 as usize] = Some(base);
                     }
                 }

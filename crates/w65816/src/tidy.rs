@@ -200,6 +200,13 @@ pub fn tidy(lines: &mut Vec<Line>, volatile: &HashSet<String>) {
                 gone[k] = true;
                 continue;
             }
+            // lda d / sta d
+            if let (("lda", Mode::Dp(d)), Some(Line::Inst { mnem: "sta", mode: Mode::Dp(to), .. })) = ((*mnem, mode), lines.get(k + 1)) {
+                if d == to && narrow[k] == narrow[k + 1] {
+                    gone[k + 1] = true;
+                    continue;
+                }
+            }
             // lda m / inc a / sta m
             if *mnem != "lda" || !plain(mode) || k + 2 >= lines.len() || narrow[k] != narrow[k + 1] || narrow[k] != narrow[k + 2] {
                 continue;

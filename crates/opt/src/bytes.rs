@@ -224,9 +224,13 @@ impl Counter<'_> {
             }
         }
         // ...then down from it: every step from a solution is one too.
-        for _ in 0..3 {
+        for _ in 0..20 {
+            let before = ins.clone();
             for b in 0..n {
                 ins[b] = incoming(&ins, b);
+            }
+            if ins == before {
+                break;
             }
         }
         let mut stays = Vec::new();

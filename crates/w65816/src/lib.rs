@@ -533,6 +533,10 @@ pub fn c_name(sym: &str) -> &str {
             if digits > 0 && after[digits..].starts_with('_') {
                 return &after[digits + 1..];
             }
+            // (opt/src/late.rs)
+            if after.starts_with('k') && after.ends_with("_shifted") {
+                return "(table of shifts)";
+            }
         }
     }
     sym
