@@ -229,6 +229,54 @@ fn copied(f: &Func, i: &Inst) -> Option<(VReg, VReg)> {
     }
 }
 
+/// The address of a 32-bit load whose only user, the next instruction, can
+/// read each word where it is. Preparing the address must leave A and the
+/// carry alone, in between the words.
+fn long_in_place<'a>(f: &Func, load: &'a Inst, next: &[Inst], term: &Term) -> Option<&'a Addr> {
+    let Inst::Load { dst, addr, volatile: false } = load else { return None };
+    if f.ty(*dst) != IrTy::I32 {
+        return None;
+    }
+    let simple = match (&addr.base, addr.index) {
+        (Base::Global(_) | Base::Slot(_), None) => true,
+        (Base::Global(_), Some((_, 1))) => in_reach_of_variable(addr.offset),
+        (Base::Reg(p), None) => f.ty(*p) == IrTy::I16 && in_reach(addr.offset),
+        _ => false,
+    };
+    let is = |o: &Operand| *o == Operand::Reg(*dst);
+    let one = |a: &Operand, b: &Operand| is(a) != is(b);
+    // Another such load for the same instruction may be in between, if one
+    // index register serves both.
+    let (other, next) = match next {
+        [second @ Inst::Load { .. }, rest @ ..] => (Some((long_in_place(f, second, rest, term)?, second.def()?)), rest.first()),
+        _ => (None, next.first()),
+    };
+    if let Some((there, d)) = other {
+        let (r, t) = (addr.regs(), there.regs());
+        let both = next.map_or_else(|| term.uses(), |i| i.uses()).contains(&d);
+        if !both || !r.is_empty() && !t.is_empty() && r != t || matches!(next, Some(Inst::Store { .. })) {
+            return None;
+        }
+    }
+    let takes = match next {
+        Some(Inst::Bin { op: BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor, a, b, .. }) => one(a, b),
+        Some(Inst::Cmp { ty: IrTy::I32, a, b, .. }) => one(a, b),
+        // (To another variable, which the words cannot lie across; and with
+        // one index at most.)
+        Some(Inst::Store { addr: to, src, volatile: false, .. }) if is(src) => {
+            let apart = match (&addr.base, &to.base) {
+                (Base::Global(a), Base::Global(b)) => a != b,
+                (Base::Global(_), Base::Slot(_)) | (Base::Slot(_), Base::Global(_)) => true,
+                _ => false,
+            };
+            apart && (addr.index.is_none() || to.index.is_none())
+        }
+        None => matches!(term, Term::BrCmp { ty: IrTy::I32, a, b, .. } if one(a, b)),
+        _ => false,
+    };
+    (simple && takes).then_some(addr)
+}
+
 fn in_index_home(homes: &[Home], v: u32) -> bool {
     matches!(homes[v as usize], Home::X | Home::Y)
 }
@@ -258,6 +306,12 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
         for (k, inst) in b.insts.iter().enumerate() {
             let Some(d) = inst.def() else { continue };
             if uses[d.0 as usize] != 1 || defs[d.0 as usize] != 1 || is_param[d.0 as usize] || lv.live_out[bi].get(d.0) {
+                continue;
+            }
+            if let Some(addr) = long_in_place(f, inst, &b.insts[k + 1..], &b.term) {
+                if addr.regs().iter().all(|r| !forwarded[r.0 as usize]) {
+                    folded[d.0 as usize] = Some(addr.clone());
+                }
                 continue;
             }
             if !defines_in_a(f, inst) {
@@ -332,7 +386,9 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
                     // must not share a home with an operand still being read.
                     let wide = words(f.ty(d)) == 2 || inst.uses().iter().any(|u| words(f.ty(*u)) == 2);
                     if wide {
-                        for u in inst.uses() {
+                        // (Those of a load that is read in place are read here.)
+                        let before = b.insts[..k].iter().rev().take_while(|p| p.def().is_some_and(|r| folded[r.0 as usize].is_some()));
+                        for u in inst.uses().into_iter().chain(before.flat_map(|p| p.uses())) {
                             if needs[u.0 as usize] && Some(u.0) != same {
                                 add_edge(d.0, u.0, &mut adj);
                             }

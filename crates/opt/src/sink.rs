@@ -6,6 +6,7 @@
 
 use crate::copy::{def_counts, dominates, dominators};
 use crate::licm::find_loops;
+use crate::memory::{written, Roots};
 use loomcc_ir::*;
 
 fn movable(i: &Inst) -> bool {
@@ -91,4 +92,51 @@ pub fn sink(f: &mut Func) -> bool {
         }
     }
     false
+}
+
+/// A 32-bit load goes down to its only user in the block, which can then read
+/// the words where they are; two loads for one operation stand in its order.
+pub fn long_loads(f: &mut Func) {
+    let defs = def_counts(f);
+    let mut uses = vec![0u32; f.vregs.len()];
+    f.blocks.iter().flat_map(|b| b.insts.iter().flat_map(|i| i.uses()).chain(b.term.uses())).for_each(|r| uses[r.0 as usize] += 1);
+    let roots = Roots::of(f);
+    for b in 0..f.blocks.len() {
+        for k in (0..f.blocks[b].insts.len()).rev() {
+            let block = &f.blocks[b];
+            let Inst::Load { dst, addr, volatile: false } = &block.insts[k] else { continue };
+            if f.ty(*dst) != IrTy::I32 || defs[dst.0 as usize] != 1 || uses[dst.0 as usize] != 1 {
+                continue;
+            }
+            let regs = addr.regs();
+            let stays = |i: &Inst| {
+                let same = !i.def().is_some_and(|d| regs.contains(&d));
+                same && match i {
+                    Inst::Call { .. } => false,
+                    _ => written(i).is_none_or(|(to, n)| !roots.overlap(addr, 4, to, n)),
+                }
+            };
+            let mut to = k + 1;
+            while to < block.insts.len() && !block.insts[to].uses().contains(dst) && stays(&block.insts[to]) {
+                to += 1;
+            }
+            let there = match block.insts.get(to) {
+                Some(Inst::Bin { op: BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor, a, b, .. } | Inst::Cmp { a, b, .. }) => {
+                    [a, b].contains(&&Operand::Reg(*dst))
+                }
+                Some(Inst::Store { src, .. }) => *src == Operand::Reg(*dst),
+                Some(_) => false,
+                None => matches!(&block.term, Term::BrCmp { a, b, .. } if [a, b].contains(&&Operand::Reg(*dst))),
+            };
+            // (Before a load for the same instruction.)
+            let user = block.insts.get(to).map_or_else(|| block.term.uses(), |i| i.uses());
+            if to > k + 1 && matches!(&block.insts[to - 1], Inst::Load { dst: d, .. } if f.ty(*d) == IrTy::I32 && user.contains(d)) {
+                to -= 1;
+            }
+            if there && to > k + 1 {
+                let i = f.blocks[b].insts.remove(k);
+                f.blocks[b].insts.insert(to - 1, i);
+            }
+        }
+    }
 }

@@ -54,8 +54,8 @@ enum Src {
     /// The value lives in an index register.
     X,
     Y,
-    /// A folded load: read from its address in place.
-    Mem(VReg),
+    /// A word of a folded load: read from its address in place.
+    Mem(VReg, u32),
 }
 
 /// Where a block of memory is (see `block_at`).
@@ -532,7 +532,7 @@ impl<'a> Gen<'a> {
                     return Src::InA;
                 }
                 if self.al.folded[r.0 as usize].is_some() {
-                    return Src::Mem(*r);
+                    return Src::Mem(*r, k);
                 }
                 match self.home(*r) {
                     Home::Dp(d) => Src::Dp(d + 2 * k as u8),
@@ -575,7 +575,7 @@ impl<'a> Gen<'a> {
             Src::Dp(d) => self.i(mnem, Mode::Dp(*d)),
             Src::Abs(e) => self.i(mnem, Mode::Abs(e.clone())),
             Src::InA => self.errors.push(format!("{}: internal: {} with operand in A", self.f.name, mnem)),
-            Src::Mem(r) => {
+            Src::Mem(r, k) => {
                 let addr = self.al.folded[r.0 as usize].clone().unwrap();
                 let keep = mnem != "lda";
                 // A carry set up for adc/sbc must survive the address
@@ -591,7 +591,7 @@ impl<'a> Gen<'a> {
                 if let Some(c) = carry {
                     self.i(c, Mode::Implied);
                 }
-                self.mem_op(mnem, &p, 0);
+                self.mem_op(mnem, &p, *k);
             }
             Src::X | Src::Y => {
                 // Through the scratch word.
@@ -644,7 +644,7 @@ impl<'a> Gen<'a> {
             Src::X => return,
             Src::Y => self.i("tyx", Mode::Implied),
             Src::InA => self.i("tax", Mode::Implied),
-            Src::Mem(_) => {
+            Src::Mem(..) => {
                 self.lda(o, 0);
                 self.i("tax", Mode::Implied);
             }
@@ -670,7 +670,7 @@ impl<'a> Gen<'a> {
             Src::Y => return,
             Src::X => self.i("txy", Mode::Implied),
             Src::InA => self.i("tay", Mode::Implied),
-            Src::Mem(_) => {
+            Src::Mem(..) => {
                 self.lda(o, 0);
                 self.i("tay", Mode::Implied);
             }
@@ -1532,7 +1532,7 @@ impl<'a> Gen<'a> {
             std::mem::swap(&mut a, &mut b);
         }
         // `x & table[i]` with x in memory: the load first, as its index needs A.
-        if let (true, Src::Mem(r), Src::Dp(_) | Src::Abs(_)) = (op.commutative(), self.src(&b, 0), self.src(&a, 0)) {
+        if let (true, Src::Mem(r, _), Src::Dp(_) | Src::Abs(_)) = (op.commutative(), self.src(&b, 0), self.src(&a, 0)) {
             let addr = self.al.folded[r.0 as usize].clone().unwrap();
             if self.acc.is_none() || self.acc != Self::val_of(&a, 0) {
                 if self.place_needs_a(&addr) {
@@ -1853,7 +1853,7 @@ impl<'a> Gen<'a> {
         } else {
             // The multiplicand must be addressable for the adds.
             let s = match self.src(a, 0) {
-                Src::InA | Src::X | Src::Y | Src::Mem(_) => {
+                Src::InA | Src::X | Src::Y | Src::Mem(..) => {
                     self.i("sta", Mode::Dp(SCRATCH_WORD));
                     Src::Dp(SCRATCH_WORD)
                 }
