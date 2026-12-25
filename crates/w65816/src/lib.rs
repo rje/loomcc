@@ -974,7 +974,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
     };
     let is_near = |g: &str| near_globals.contains(g);
     let mut rewritten: Vec<(usize, Func)> = Vec::new();
-    let frames = |slot_x| alloc::Frames { slot_x, near: &is_near };
+    let frames = |slot_x| alloc::Frames { slot_x, near: &is_near, pushes: &|_| false };
     for &v in &post {
         if dyn_cand[v] {
             // Its direct-page words are its own (relative to its frame), so
@@ -1009,7 +1009,10 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
             let r = m.funcs[j].param_regs.get(k).copied().flatten()?;
             allocs_opt[j].as_ref().filter(|_| !is_dyn[j]).map(|a| a.homes[r.0 as usize])
         };
-        let allocate = |f: &Func| alloc::allocate_ext(f, DP_POOL, &clobber, &wants, frames(false));
+        // (Around the calls of a recursive function its frame is saved.)
+        let pushes = |c: &Callee| scc_index[v].is_none() && !matches!(c, Callee::Direct(n) if index.contains_key(n.as_str()));
+        let frames = alloc::Frames { slot_x: false, near: &is_near, pushes: &pushes };
+        let allocate = |f: &Func| alloc::allocate_ext(f, DP_POOL, &clobber, &wants, frames);
         let mut a = allocate(&m.funcs[v]);
         if let Some((f, better)) = opts.copies.then(|| around::put_away(&m.funcs[v], &a, &allocate)).flatten() {
             rewritten.push((v, f));

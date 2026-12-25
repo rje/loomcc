@@ -9,6 +9,43 @@ fn redefines(i: &Inst, a: &Addr) -> bool {
     i.def().is_some_and(|d| a.regs().contains(&d))
 }
 
+/// `u16 t[4] = {a, b};` clears the array and then fills it: only what is not
+/// filled needs to be cleared.
+pub fn cleared_first(f: &mut Func) {
+    let roots = Roots::of(f);
+    for b in &mut f.blocks {
+        let mut k = 0;
+        while k < b.insts.len() {
+            k += 1;
+            let Inst::Memset { dst, val, size } = &b.insts[k - 1] else { continue };
+            let (Base::Slot(_), None) = (&dst.base, dst.index) else { continue };
+            let (from, size) = (dst.offset, *size as usize);
+            let mut left = vec![true; size];
+            for i in &b.insts[k..] {
+                match i {
+                    Inst::Store { addr, ty, volatile: false, .. } if addr.base == dst.base && addr.index.is_none() => {
+                        let at = addr.offset - from;
+                        (at..at + ty.size() as i64).filter(|n| (0..size as i64).contains(n)).for_each(|n| left[n as usize] = false);
+                    }
+                    Inst::Load { dst: d, addr, volatile: false } if !roots.overlap(addr, f.vregs[d.0 as usize].size(), dst, size as u32) => {}
+                    Inst::Load { .. } | Inst::Store { .. } | Inst::Call { .. } | Inst::Memcpy { .. } | Inst::Memset { .. } => break,
+                    _ => {}
+                }
+            }
+            let Some(first) = left.iter().position(|l| *l) else {
+                b.insts.remove(k - 1);
+                k -= 1;
+                continue;
+            };
+            let last = left.iter().rposition(|l| *l).unwrap();
+            if last + 1 - first < size {
+                let dst = Addr { offset: from + first as i64, ..dst.clone() };
+                b.insts[k - 1] = Inst::Memset { dst, val: *val, size: (last + 1 - first) as u32 };
+            }
+        }
+    }
+}
+
 /// `seed ^= seed << 7; seed ^= seed >> 9;` stores `seed` once, if nothing but
 /// reads of other things is in between. (More, and an interrupt handler could
 /// miss what it had to see.)

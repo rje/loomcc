@@ -43,6 +43,29 @@ pub struct Frames<'a> {
     pub slot_x: bool,
     /// Is this variable in the data bank?
     pub near: &'a dyn Fn(&str) -> bool,
+    /// Do the arguments of this call go to the stack, with nothing else to
+    /// do before that?
+    pub pushes: &'a dyn Fn(&Callee) -> bool,
+}
+
+/// The loads just before a call whose results are its arguments and nothing
+/// else: they are pushed from where they are.
+fn pushed_from_memory(f: &Func, insts: &[Inst], k: usize, frames: Frames, uses: &[u32], defs: &[u32]) -> std::ops::Range<usize> {
+    let Inst::Call { callee, args, arg_kinds, .. } = &insts[k] else { return k..k };
+    if !(frames.pushes)(callee) || arg_kinds.iter().any(|a| matches!(a, ParamKind::Aggregate(_))) {
+        return k..k;
+    }
+    let only = |i: &Inst| match i {
+        Inst::Load { dst, addr, volatile: false } => {
+            let once = uses[dst.0 as usize] == 1 && defs[dst.0 as usize] == 1 && args.contains(&Operand::Reg(*dst));
+            // (A pointer in a register that is not in direct page would go
+            // through scratch for each word.)
+            once && (f.ty(*dst) != IrTy::Ptr && f.ty(*dst) != IrTy::I32 || simple(f, addr))
+        }
+        _ => false,
+    };
+    let first = insts[..k].iter().rposition(|i| !only(i)).map_or(0, |j| j + 1);
+    first..k
 }
 
 impl Frames<'_> {
@@ -216,7 +239,7 @@ fn defines_in_a(f: &Func, inst: &Inst) -> bool {
 /// `clobber` gives the direct-page words a call may overwrite (its callee
 /// tree's words; everything for code outside the module).
 pub fn allocate(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Vec<u8>) -> Alloc {
-    allocate_ext(f, dp_allowed, clobber, &|_, _| None, Frames { slot_x: false, near: &|_| false })
+    allocate_ext(f, dp_allowed, clobber, &|_, _| None, Frames { slot_x: false, near: &|_| false, pushes: &|_| false })
 }
 
 /// The home a callee has for an argument, if it is known.
@@ -353,9 +376,26 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
     let mut folded: Vec<Option<Addr>> = vec![None; n];
     let mut into: Vec<Option<Addr>> = vec![None; n];
     for (bi, b) in f.blocks.iter().enumerate() {
+        let mut at_call = 0..0;
         for (k, inst) in b.insts.iter().enumerate() {
+            if k >= at_call.end {
+                let call = b.insts[k..].iter().position(|i| matches!(i, Inst::Call { .. })).map(|n| k + n);
+                at_call = call.map_or(usize::MAX..usize::MAX, |c| pushed_from_memory(f, &b.insts, c, frames, &uses, &defs));
+                if at_call.is_empty() {
+                    // (Nothing more until that call is over.)
+                    at_call = call.map_or(usize::MAX..usize::MAX, |c| c + 1..c + 1);
+                }
+            }
             let Some(d) = inst.def() else { continue };
             if uses[d.0 as usize] != 1 || defs[d.0 as usize] != 1 || is_param[d.0 as usize] || lv.live_out[bi].get(d.0) {
+                continue;
+            }
+            if at_call.contains(&k) {
+                if let Inst::Load { addr, .. } = inst {
+                    if addr.regs().iter().all(|r| !forwarded[r.0 as usize]) {
+                        folded[d.0 as usize] = Some(addr.clone());
+                    }
+                }
                 continue;
             }
             if let Some(addr) = long_in_place(f, inst, &b.insts[k + 1..], &b.term).or_else(|| pointer_in_place(f, inst, b.insts.get(k + 1))) {
@@ -556,7 +596,7 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
             });
             for v in cands {
                 let clash = in_reg.iter().any(|&(o, r2)| r2 == reg && adj[v as usize].contains(&o));
-                if clash || !reg_free(f, &lv, VReg(v), &mentioned[v as usize], reg, &homes, frames) {
+                if clash || !reg_free(f, &lv, VReg(v), &mentioned[v as usize], reg, (&homes, &folded), frames) {
                     continue;
                 }
                 homes[v as usize] = if reg == IdxReg::X { Home::X } else { Home::Y };
@@ -585,7 +625,7 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
         rest.sort_by_key(|&v| std::cmp::Reverse(by_name[v as usize]));
         for v in rest {
             let clash = in_reg.iter().any(|&(o, r2)| r2 == IdxReg::Y && adj[v as usize].contains(&o));
-            if !clash && reg_free(f, &lv, VReg(v), &mentioned[v as usize], IdxReg::Y, &homes, frames) {
+            if !clash && reg_free(f, &lv, VReg(v), &mentioned[v as usize], IdxReg::Y, (&homes, &folded), frames) {
                 homes[v as usize] = Home::Y;
                 in_reg.push((v, IdxReg::Y));
             }
@@ -594,7 +634,7 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
         // to itself is better off there.
         for v in (0..n as u32).filter(|&v| near_base[v as usize]) {
             let clash = in_reg.iter().any(|&(o, r2)| r2 == IdxReg::X && adj[v as usize].contains(&o));
-            if homes[v as usize] == Home::Y && !clash && reg_free(f, &lv, VReg(v), &mentioned[v as usize], IdxReg::X, &homes, frames) {
+            if homes[v as usize] == Home::Y && !clash && reg_free(f, &lv, VReg(v), &mentioned[v as usize], IdxReg::X, (&homes, &folded), frames) {
                 homes[v as usize] = Home::X;
                 in_reg.retain(|&(o, _)| o != v);
                 in_reg.push((v, IdxReg::X));
@@ -932,7 +972,7 @@ fn mentions(f: &Func) -> Vec<Vec<usize>> {
 
 /// Can `v` live in `reg` from its definitions to its last uses?
 /// `mentioned`: the blocks that use or define it (in order).
-fn reg_free(f: &Func, lv: &Liveness, v: VReg, mentioned: &[usize], reg: IdxReg, homes: &[Home], frames: Frames) -> bool {
+fn reg_free(f: &Func, lv: &Liveness, v: VReg, mentioned: &[usize], reg: IdxReg, (homes, folded): (&[Home], &[Option<Addr>]), frames: Frames) -> bool {
     f.blocks.iter().enumerate().all(|(bi, b)| {
         if !lv.live_out[bi].get(v.0) && mentioned.binary_search(&bi).is_err() {
             return true;
@@ -941,8 +981,16 @@ fn reg_free(f: &Func, lv: &Liveness, v: VReg, mentioned: &[usize], reg: IdxReg, 
         if live && term_uses_reg(f, &b.term, reg) {
             return false;
         }
-        for inst in b.insts.iter().rev() {
+        for (k, inst) in b.insts.iter().enumerate().rev() {
             let defd = inst.def() == Some(v);
+            // What a call pushes from memory it reads there, in its order.
+            if matches!(inst, Inst::Call { .. }) {
+                let read = b.insts[..k].iter().rev().take_while(|p| p.def().is_some_and(|d| folded[d.0 as usize].is_some()));
+                let read: Vec<&Inst> = read.collect();
+                if read.iter().any(|p| p.uses().contains(&v)) && read.iter().any(|p| inst_uses_reg(f, p, reg, v, homes, frames)) {
+                    return false;
+                }
+            }
             let live_in = (live && !defd) || inst.uses().contains(&v);
             // Wide (32-bit/pointer) results written through X.
             if live_in && (inst_uses_reg(f, inst, reg, v, homes, frames) || defd && matches!(inst, Inst::Call { .. })) {

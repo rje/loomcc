@@ -107,6 +107,16 @@ fn is_call(i: &Inst) -> bool {
 /// Before instruction `k`, but not between two of which the first makes what
 /// the second takes: that stays in A.
 fn earlier(b: &Block, mut k: usize, v: VReg) -> usize {
+    // What a call pushes from memory it is given right before it.
+    let loads = b.insts[k.min(b.insts.len())..].iter().take_while(|i| matches!(i, Inst::Load { .. })).count();
+    if loads > 0 && b.insts.get(k + loads).is_some_and(|c| is_call(c) && b.insts[k].def().is_some_and(|d| c.uses().contains(&d))) {
+        k += loads;
+    }
+    if let Some(call @ Inst::Call { .. }) = b.insts.get(k) {
+        let given = |i: &Inst| matches!(i, Inst::Load { dst, .. } if *dst != v && call.uses().contains(dst));
+        k = b.insts[..k].iter().rposition(|i| !given(i)).map_or(0, |j| j + 1);
+        return k;
+    }
     while k > 0 {
         let p = &b.insts[k - 1];
         let Some(d) = p.def() else { break };

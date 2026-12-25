@@ -33,16 +33,23 @@ pub fn sink(f: &mut Func) -> bool {
         }
         block.term.uses().iter().for_each(|u| readers[u.0 as usize].push(b));
     }
-    // What can be reached from `from` before `to`, without `from` again.
+    let succs: Vec<Vec<usize>> = f.blocks.iter().map(|b| b.term.succs().iter().map(|s| s.0 as usize).collect()).collect();
+    let mut preds = vec![vec![]; n];
+    succs.iter().enumerate().for_each(|(b, to)| to.iter().for_each(|&s| preds[s].push(b)));
+    // What lies on a way from `from` to `to`, without `from` again.
     let between = |from: usize, to: usize| {
-        let mut seen = vec![false; n];
-        let mut todo: Vec<usize> = f.blocks[from].term.succs().iter().map(|s| s.0 as usize).collect();
-        while let Some(x) = todo.pop() {
-            if x != from && x != to && !std::mem::replace(&mut seen[x], true) {
-                todo.extend(f.blocks[x].term.succs().iter().map(|s| s.0 as usize));
+        let reached = |start: usize, next: &[Vec<usize>]| {
+            let mut seen = vec![false; n];
+            let mut todo = next[start].clone();
+            while let Some(x) = todo.pop() {
+                if x != from && x != to && !std::mem::replace(&mut seen[x], true) {
+                    todo.extend(&next[x]);
+                }
             }
-        }
-        seen
+            seen
+        };
+        let (after, before) = (reached(from, &succs), reached(to, &preds));
+        after.into_iter().zip(before).map(|(a, b)| a && b).collect::<Vec<bool>>()
     };
     for b in (0..n).filter(|&b| idom[b].is_some() && f.blocks[b].term.succs().len() > 1) {
         for k in (0..f.blocks[b].insts.len()).rev() {
@@ -334,6 +341,50 @@ pub fn long_loads(f: &mut Func) {
             if there && to > k + 1 {
                 let i = f.blocks[b].insts.remove(k);
                 f.blocks[b].insts.insert(to - 1, i);
+            }
+        }
+    }
+}
+
+/// `oamSetXY(id, o->x, o->y)`: what a call of a function outside the program
+/// (`outside`) is given from memory is loaded right before it, where it can go
+/// straight to the stack.
+pub fn arguments_last(f: &mut Func, outside: &dyn Fn(&str) -> bool) {
+    let stack = |c: &Callee| match c {
+        Callee::Direct(n) => outside(n),
+        Callee::Indirect(_) => true,
+    };
+    let given = |i: &Inst| matches!(i, Inst::Call { callee, args, .. } if stack(callee) && args.iter().any(|a| a.reg().is_some()));
+    if !f.blocks.iter().any(|b| b.insts.iter().any(given)) {
+        return;
+    }
+    let defs = def_counts(f);
+    let mut uses = vec![0u32; f.vregs.len()];
+    f.blocks.iter().flat_map(|b| b.insts.iter().flat_map(|i| i.uses()).chain(b.term.uses())).for_each(|r| uses[r.0 as usize] += 1);
+    let roots = Roots::of(f);
+    for b in &mut f.blocks {
+        for call in 0..b.insts.len() {
+            let args: Vec<VReg> = match &b.insts[call] {
+                i @ Inst::Call { args, .. } if given(i) => args.iter().filter_map(|a| a.reg()).collect(),
+                _ => continue,
+            };
+            let mut before = call;
+            for j in (0..call).rev() {
+                match &b.insts[j] {
+                    Inst::Call { .. } => break,
+                    Inst::Load { dst, addr, volatile: false } if args.contains(dst) && defs[dst.0 as usize] == 1 && uses[dst.0 as usize] == 1 => {
+                        let (regs, size) = (addr.regs(), f.vregs[dst.0 as usize].size());
+                        // (An index just made is in A, for this load.)
+                        let made = j > 0 && b.insts[j - 1].def().is_some_and(|d| regs.contains(&d));
+                        let changed = |i: &Inst| i.def().is_some_and(|d| regs.contains(&d)) || written(i).is_some_and(|(a, n)| roots.overlap(a, n, addr, size));
+                        let volatile = |i: &Inst| matches!(i, Inst::Load { volatile: true, .. } | Inst::Store { volatile: true, .. });
+                        if !made && !b.insts[j + 1..before].iter().any(|i| changed(i) || volatile(i)) {
+                            b.insts[j..before].rotate_left(1);
+                            before -= 1;
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
     }

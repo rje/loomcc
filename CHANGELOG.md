@@ -73,6 +73,9 @@ First release for PVSnesLib projects.
   A `long` in memory is worked with where it is, without a copy in direct page; a value that a loop tests
   and mostly does not use is read again where it is used; `a > b` for signed numbers is one
   subtraction; a comparison behind another one of the same numbers asks only what is still open.
+  An array in a function that is filled with constants and then only read, `(u8[]){0, 2, 4}[i]` too, is a
+  table in ROM; what PVSnesLib's functions are given from memory goes from there to the stack; a `long`
+  times 3, 10 or 60 is shifts and additions.
 - `-g` labels the code with the lines of C it comes from, and `loomcc-emu run
   --profile game.sym` shows which functions and lines take the time; see
   [docs/PVSNESLIB.md](docs/PVSNESLIB.md#finding-what-is-slow).

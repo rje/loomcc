@@ -6,15 +6,16 @@ use crate::copy::{def_counts, dominates, dominators};
 use crate::licm::find_loops;
 use crate::range::nonneg;
 use loomcc_ir::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// Tables of `k << n` or `k >> n`, or of what is left without those bits, by
 /// operation, constant and length.
 type Tables = BTreeMap<(bool, bool, u16, usize), String>;
 
-pub fn finish(m: &mut Module, check: bool) {
+pub fn finish(m: &mut Module, small: bool, check: bool) {
     let mut tables = Tables::new();
     let near = m.near_globals().map(|g| g.name.clone()).collect();
+    let ours: HashSet<String> = m.funcs.iter().map(|f| f.name.clone()).collect();
     for f in &mut m.funcs {
         crate::count::bytes_by_words(f);
         single_bits(f);
@@ -24,6 +25,9 @@ pub fn finish(m: &mut Module, check: bool) {
         crate::widen::scale_in_block(f);
         offsets_in_place(f);
         whole_products(f);
+        if !small {
+            products_by_shifts(f);
+        }
         crate::bits::shift_once(f, false);
         crate::bits::compare_as_bytes(f);
         crate::bits::compare_the_byte(f);
@@ -51,6 +55,7 @@ pub fn finish(m: &mut Module, check: bool) {
         crate::sink::long_loads(f);
         crate::sink::order_loads(f);
         pair_divisions(f);
+        crate::sink::arguments_last(f, &|n| !ours.contains(n));
         if check {
             if let Err(e) = verify::verify_func(f) {
                 panic!("internal IR error in the last pass: {e}\n{}", print_func(f));
@@ -187,6 +192,55 @@ pub fn offsets_in_place(f: &mut Func) {
             if let (Some(new), Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. }) = (new, &mut f.blocks[b].insts[k]) {
                 *addr = new;
             }
+        }
+    }
+}
+
+/// `score * 10` for a long: the multiplication takes about 400 cycles, a shift
+/// by one place 9 and an addition 28.
+fn products_by_shifts(f: &mut Func) {
+    const MOST: u32 = 200;
+    for b in 0..f.blocks.len() {
+        for k in (0..f.blocks[b].insts.len()).rev() {
+            let Inst::Bin { op: BinOp::Mul, dst, a: Operand::Reg(x), b: Operand::Imm(by) } = f.blocks[b].insts[k] else { continue };
+            if f.ty(dst) != IrTy::I32 {
+                continue;
+            }
+            // The factor as a sum and difference of powers of two, the
+            // smallest first: 60 is 64 - 4.
+            let mut left = IrTy::I32.sext(by);
+            let mut digits: Vec<(u32, bool)> = vec![];
+            while left != 0 && digits.len() < 5 {
+                let n = left.trailing_zeros();
+                let minus = left >> n & 3 == 3;
+                digits.push((n, minus));
+                left += if minus { 1 } else { -1 } << n;
+            }
+            let Some(&(top, minus)) = digits.last().filter(|_| left == 0) else { continue };
+            if minus || top > 31 || top * 9 + (digits.len() as u32 - 1) * 28 > MOST {
+                continue;
+            }
+            let (mut new, mut so_far, mut place) = (vec![], x, top);
+            let shift = |f: &mut Func, new: &mut Vec<Inst>, r: VReg, n: u32| {
+                if n == 0 {
+                    return r;
+                }
+                let t = f.new_vreg(IrTy::I32);
+                new.push(Inst::Bin { op: BinOp::Shl, dst: t, a: Operand::Reg(r), b: Operand::Imm(n as i64) });
+                t
+            };
+            for &(n, minus) in digits.iter().rev().skip(1) {
+                let up = shift(f, &mut new, so_far, place - n);
+                let t = f.new_vreg(IrTy::I32);
+                new.push(Inst::Bin { op: if minus { BinOp::Sub } else { BinOp::Add }, dst: t, a: Operand::Reg(up), b: Operand::Reg(x) });
+                (so_far, place) = (t, n);
+            }
+            so_far = shift(f, &mut new, so_far, place);
+            match new.last_mut() {
+                Some(Inst::Bin { dst: last, .. }) => *last = dst,
+                _ => new.push(Inst::Mov { dst, src: Operand::Reg(so_far) }),
+            }
+            f.blocks[b].insts.splice(k..=k, new);
         }
     }
 }

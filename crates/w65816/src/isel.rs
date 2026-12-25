@@ -369,6 +369,8 @@ impl<'a> Gen<'a> {
                 | "phy"
                 | "plx"
                 | "ply"
+                | "pea"
+                | "pei"
         );
         if self.m8 && !self.in8 && !index_only {
             self.ensure16();
@@ -404,6 +406,8 @@ impl<'a> Gen<'a> {
                 | "tyx"
                 | "plx"
                 | "ply"
+                | "pea"
+                | "pei"
                 | "cmp"
                 | "bit"
                 | "inc"
@@ -4195,7 +4199,22 @@ impl<'a> Gen<'a> {
     /// last); returns the bytes pushed.
     fn push_call_args(&mut self, args: &[Operand], arg_tys: &[IrTy], kinds: &[ParamKind], sret: Option<&Addr>) -> u32 {
         let mut pushed = 0u32;
+        let byte = |i: usize| match args.get(i) {
+            Some(Operand::Imm(v)) if arg_tys.get(i) == Some(&IrTy::I8) && !matches!(kinds.get(i), Some(ParamKind::Aggregate(_))) => Some(v & 0xff),
+            _ => None,
+        };
+        let mut with_next = false;
         for (i, a) in args.iter().enumerate().rev() {
+            // Two constant bytes side by side: `pea`.
+            if std::mem::take(&mut with_next) {
+                continue;
+            }
+            if let (Some(high), Some(low)) = (byte(i), i.checked_sub(1).and_then(byte)) {
+                self.i("pea", Mode::Abs(Expr::Num(high << 8 | low)));
+                pushed += 2;
+                with_next = true;
+                continue;
+            }
             if let Some(ParamKind::Aggregate(n)) = kinds.get(i) {
                 let n = *n;
                 let addr = match a {
@@ -4242,6 +4261,15 @@ impl<'a> Gen<'a> {
                         s @ (Src::Dp(_) | Src::Abs(_) | Src::Imm(_)) if !self.fwd(a) && BATCH8 => {
                             self.begin8();
                             self.op_src("lda", &s);
+                            self.i("pha", Mode::Implied);
+                            self.end8();
+                            self.acc = None;
+                        }
+                        Src::Mem(r, _) => {
+                            let addr = self.al.folded[r.0 as usize].clone().unwrap();
+                            let p = self.place(&addr, false);
+                            self.begin8();
+                            self.mem_op("lda", &p, 0);
                             self.i("pha", Mode::Implied);
                             self.end8();
                             self.acc = None;

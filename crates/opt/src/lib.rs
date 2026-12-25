@@ -23,6 +23,7 @@ pub mod reuse;
 pub mod sink;
 pub mod split;
 mod stores;
+pub mod tables;
 pub mod tailrec;
 pub mod webs;
 pub mod widen;
@@ -240,6 +241,13 @@ pub fn optimize_module(m: &mut Module, opts: &Options) {
         let r = recursive.contains(&f.name);
         optimize_func_ext(f, opts.level, r, opts.check, &globals);
     }
+    let globals = if opts.level >= 2 {
+        tables::constant_arrays(m);
+        m.funcs.iter_mut().for_each(stores::cleared_first);
+        memory::Globals::of(m)
+    } else {
+        globals
+    };
     if opts.level >= 2 && opts.inline {
         inline::inline_module(m, &opts.no_inline_into, opts.small);
         near::shorten_pointers(m, &|n| opts.public.as_ref().is_none_or(|p| p.contains(n)));
@@ -253,7 +261,7 @@ pub fn optimize_module(m: &mut Module, opts: &Options) {
         inline::remove_dead(m, opts.public.as_ref());
     }
     if opts.level >= 2 {
-        late::finish(m, opts.check);
+        late::finish(m, opts.small, opts.check);
     }
 }
 
