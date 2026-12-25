@@ -59,6 +59,32 @@ enum Place {
     Ind(u8),
 }
 
+/// What the registers hold at a point of the emitted code.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Held {
+    acc: Option<Val>,
+    x: Option<Val>,
+    y: Option<Val>,
+    flags_a: bool,
+    scratch_ptr: Option<VReg>,
+}
+
+impl Held {
+    /// What is true on both of two ways to a place.
+    fn meet(&mut self, o: &Held) {
+        fn keep<T: PartialEq>(a: &mut Option<T>, b: &Option<T>) {
+            if a != b {
+                *a = None;
+            }
+        }
+        keep(&mut self.acc, &o.acc);
+        keep(&mut self.x, &o.x);
+        keep(&mut self.y, &o.y);
+        keep(&mut self.scratch_ptr, &o.scratch_ptr);
+        self.flags_a &= o.flags_a;
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Helper {
     Mul16,
@@ -115,6 +141,8 @@ pub struct Gen<'a> {
     dyn_base: u32,
     /// The pointer register the scratch pointer ($1c-$1f) holds a copy of.
     scratch_ptr: Option<VReg>,
+    /// What the registers hold at the branches to each label so far.
+    arrivals: std::collections::HashMap<String, Held>,
 }
 
 fn w(n: i64) -> Expr {
@@ -150,7 +178,12 @@ impl<'a> Gen<'a> {
             dyn_slot_x: mi.funcs.get(&f.name).is_some_and(|i| i.dyn_slot_x),
             dyn_base: mi.funcs.get(&f.name).map_or(0, |i| i.dyn_base),
             scratch_ptr: None,
+            arrivals: Default::default(),
         }
+    }
+
+    fn held(&self) -> Held {
+        Held { acc: self.acc.clone(), x: self.xv.clone(), y: self.yv.clone(), flags_a: self.flags_a, scratch_ptr: self.scratch_ptr }
     }
 
     /// Enters an explicit 8-bit accumulator section (emits `sep #$20` only
@@ -270,12 +303,20 @@ impl<'a> Gen<'a> {
                 self.scratch_ptr = None;
             }
         }
+        // A branch changes no register: they hold the same where it goes.
+        if let Mode::Label(l) = &mode {
+            let now = self.held();
+            self.arrivals.entry(l.clone()).and_modify(|h| h.meet(&now)).or_insert(now);
+        }
         self.lines.push(Line::inst(mnem, mode));
     }
 
     fn i8(&mut self, mnem: &'static str, mode: Mode) {
         if self.m8 && !self.in8 && !matches!(mnem, "sep" | "rep") {
             self.ensure16();
+        }
+        if !matches!(mnem, "sep" | "rep" | "cmp") {
+            self.acc = None;
         }
         self.lines.push(Line::Inst { mnem, mode, wide_imm: false });
     }
@@ -640,14 +681,37 @@ impl<'a> Gen<'a> {
         }
         self.forget();
         let order = self.order.clone();
+        let mut place = vec![usize::MAX; f.blocks.len()];
+        for (pos, &b) in order.iter().enumerate() {
+            place[b] = pos;
+        }
+        let preds = f.preds();
         for (pos, &b) in order.iter().enumerate() {
             self.cur_block = pos;
+            // The registers on every way here, if all of them are emitted.
+            // (Jump tables do not name their labels in a branch.)
+            let known = b != 0
+                && preds[b].iter().map(|p| p.0 as usize).filter(|&p| reach[p]).all(|p| place[p] < pos && !matches!(f.blocks[p].term, Term::Switch { .. }));
+            let mut held = None;
+            if known {
+                held = self.arrivals.remove(&self.block_label(BlockId(b as u32)));
+                let falls = !matches!(self.lines.last(), Some(Line::Data(..))) && !self.lines.last().is_some_and(crate::is_transfer);
+                if falls {
+                    let now = self.held();
+                    match &mut held {
+                        Some(h) => h.meet(&now),
+                        None => held = Some(now),
+                    }
+                }
+            }
             if b != 0 || abi_entry {
                 self.label(self.block_label(BlockId(b as u32)));
             } else {
                 self.label(self.block_label(BlockId(0)));
             }
-            self.forget();
+            let held = held.unwrap_or_default();
+            (self.acc, self.xv, self.yv) = (held.acc, held.x, held.y);
+            (self.flags_a, self.scratch_ptr) = (held.flags_a, held.scratch_ptr);
             let block = &f.blocks[b];
             self.cur_bi = b;
             for (k, inst) in block.insts.iter().enumerate() {
