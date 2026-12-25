@@ -140,3 +140,40 @@ pub fn long_loads(f: &mut Func) {
         }
     }
 }
+
+/// `m & table[i]`, both from memory: first the one whose index is scaled in
+/// A, so that the other can be read in place by the operation.
+pub fn order_loads(f: &mut Func) {
+    let defs = def_counts(f);
+    let mut uses = vec![0u32; f.vregs.len()];
+    f.blocks.iter().flat_map(|b| b.insts.iter().flat_map(|i| i.uses()).chain(b.term.uses())).for_each(|r| uses[r.0 as usize] += 1);
+    let once = |r: &VReg| defs[r.0 as usize] == 1 && uses[r.0 as usize] == 1;
+    // A byte in a word whose upper half does not matter: the word there. (The
+    // 65816 reads a word for a byte anyway.)
+    for b in &mut f.blocks {
+        for k in (1..b.insts.len()).rev() {
+            let Inst::Conv { kind: ConvKind::Any, dst, src: Operand::Reg(x), .. } = b.insts[k] else { continue };
+            let from = b.insts[..k].iter().rposition(|i| i.def() == Some(x));
+            let Some(Inst::Load { dst: to, addr, volatile: false }) = from.map(|j| &mut b.insts[j]) else { continue };
+            if once(&x) && defs[dst.0 as usize] == 1 && !matches!(addr.base, Base::Abs(_)) {
+                *to = dst;
+                b.insts.remove(k);
+            }
+        }
+    }
+    let scaled = |a: &Addr| a.index.is_some_and(|(_, s)| s != 1);
+    for b in &mut f.blocks {
+        for k in 2..b.insts.len() {
+            let [Inst::Load { dst: x, addr: p, volatile: false }, Inst::Load { dst: y, addr: q, volatile: false }, Inst::Bin { op, a, b: other, .. }] =
+                &mut b.insts[k - 2..=k]
+            else {
+                continue;
+            };
+            let both = (&*a, &*other) == (&Operand::Reg(*x), &Operand::Reg(*y));
+            if both && op.commutative() && once(x) && once(y) && scaled(q) && !scaled(p) && f.vregs[x.0 as usize].size() <= 2 {
+                std::mem::swap(a, other);
+                b.insts.swap(k - 2, k - 1);
+            }
+        }
+    }
+}

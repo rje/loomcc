@@ -37,6 +37,7 @@ pub fn finish(m: &mut Module, check: bool) {
         crate::copy::propagate(f);
         crate::dce::dce(f);
         crate::sink::long_loads(f);
+        crate::sink::order_loads(f);
         if check {
             if let Err(e) = verify::verify_func(f) {
                 panic!("internal IR error in the last pass: {e}\n{}", print_func(f));
