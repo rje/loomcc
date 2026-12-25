@@ -29,7 +29,7 @@ options:
   -nostdinc             leave out loomcc's own standard headers
   -O0, -O1, -O2         optimisation level (default -O2; -O3 is the same)
   -Os                   smaller code, a little slower
-  -fno-builtin          call PVSnesLib's oamSet, oamSetXY, ... instead of using
+  -fno-builtin          call PVSnesLib's oamSet, sprintf, ... instead of using
                         loomcc's own, which do the same in less time
   -std=STANDARD         accepted for c89 to c17; loomcc always compiles C17
   -g                    label the code with the C lines it comes from, for a
@@ -343,6 +343,11 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
             (None, None) => a.inputs[0].with_extension("d"),
         });
     }
+    if a.pp.target_macros {
+        // (As gcc has them.)
+        let names = [("__OPTIMIZE__", a.opt > 0), ("__OPTIMIZE_SIZE__", a.small)];
+        names.iter().filter(|n| n.1).for_each(|n| a.pp.defines.insert(0, Define::Set(n.0.into(), None)));
+    }
     if a.standalone {
         if a.pvsneslib.is_some() {
             return Err("--standalone is without PVSnesLib: leave out --pvsneslib".into());
@@ -372,7 +377,7 @@ mod tests {
 
     #[test]
     fn values_may_be_joined_or_separate() {
-        let a = args("-S -Iinc -I inc2 -DA -D B=2 x.c y.c -o out.asm").unwrap();
+        let a = args("-S -O0 -Iinc -I inc2 -DA -D B=2 x.c y.c -o out.asm").unwrap();
         assert_eq!(a.pp.include_dirs, [PathBuf::from("inc"), "inc2".into()]);
         assert_eq!(a.pp.defines.len(), 2);
         assert_eq!(a.inputs.len(), 2);

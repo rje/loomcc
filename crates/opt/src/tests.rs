@@ -186,3 +186,19 @@ fn byte_counters_that_may_wrap_are_masked_once() {
     assert_eq!(masks("i = 0; do { a[i] = b[i]; w[i] = 1; } while (++i);"), 1);
     assert_eq!(masks("for (i = 0; i < 252; i += 5) { a[i] = b[i]; w[i] = 1; }"), 1);
 }
+
+#[test]
+fn what_one_side_of_a_test_wants_is_done_there() {
+    // The start of a printf: a letter needs no defaults.
+    let mut m = compile(
+        "void put(int); int more(int, int); void text(const char *f) { char c; while ((c = *f++) != 0) { int width = 7;
+         if (c != '%') { put(c); continue; } while ((c = *f++) == '0') width += 3; more(width, c); } }",
+    );
+    crate::optimize_module(&mut m, &crate::Options { level: 2, ..Default::default() });
+    crate::late::finish(&mut m, false, true);
+    let f = &m.funcs[0];
+    let first = |b: &loomcc_ir::Block| b.insts.iter().any(|i| matches!(i, loomcc_ir::Inst::Mov { src: loomcc_ir::Operand::Imm(7), .. }));
+    let place: Vec<_> = f.blocks.iter().filter(|b| first(b)).collect();
+    assert_eq!(place.len(), 1);
+    assert_eq!(place[0].term.succs().len(), 1, "{}", loomcc_ir::print_func(f));
+}

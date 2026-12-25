@@ -45,6 +45,11 @@ First release for PVSnesLib projects.
 - `oamSet`, `oamSetXY`, `oamSetEx` and four more sprite functions of PVSnesLib are part of the code
   that uses them: a game that draws many sprites with them ran 1.9 times as fast.
   `-fno-builtin` calls the library's.
+- `sprintf` and `consoleDrawText`, too, are loomcc's own: a number takes 2,200 cycles instead of
+  33,800, and `%lu` shows all 32 bits.
+- `rand` is, too: the same numbers in a third of the time.
+- Shifts by 12 and more bits, and `a >> 1 | b << 15`, go through the carry.
+- `__OPTIMIZE__` and `__OPTIMIZE_SIZE__` are defined as in gcc.
 - 32-bit multiplication and division use the CPU's multiplier and divider and
   are several times as fast; `(long)x * y` of two words, signed or not, has a
   routine of its own that takes about 150 cycles. A game with a lot of

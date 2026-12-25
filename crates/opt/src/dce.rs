@@ -80,6 +80,11 @@ impl Live {
         live
     }
 
+    /// Is it of use at the start of this block?
+    pub fn at(&self, b: BlockId, r: VReg) -> bool {
+        has(&self.starts[b.0 as usize], r)
+    }
+
     /// Is it of use behind this branch?
     pub fn behind(&self, term: &Term, r: VReg) -> bool {
         term.succs().iter().any(|s| has(&self.starts[s.0 as usize], r))

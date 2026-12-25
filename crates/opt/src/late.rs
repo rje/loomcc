@@ -32,6 +32,7 @@ pub fn finish(m: &mut Module, small: bool, check: bool) {
         crate::bits::compare_as_bytes(f);
         crate::bits::compare_the_byte(f);
         while crate::sink::sink(f) {}
+        crate::sink::to_one_side(f);
         index_globals(f);
         crate::bits::shift_once(f, true);
         crate::bits::simplify(f);

@@ -283,7 +283,7 @@ impl Known {
             "nop" | "clv" | "pha" | "phx" | "phy" | "phb" | "pea" => {}
             "bra" | "brl" | "jmp" | "bcc" | "bcs" | "beq" | "bne" | "bmi" | "bpl" | "bvc" | "bvs" => {}
             // Arithmetic has its own words, $18 to $1F.
-            "jsl" if matches!(mode, Mode::Label(l) if l.starts_with("lcc_") && !l.starts_with("lcc_jslr10")) => {
+            "jsl" if matches!(mode, Mode::Label(l) if crate::tidy::arithmetic(l)) => {
                 let mut dp = self.dp;
                 dp[0x18 / 2..0x20 / 2].fill(0xffff);
                 *self = Known { dp, ..NOTHING };

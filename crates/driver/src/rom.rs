@@ -34,6 +34,7 @@ const OWN_C: &[(&str, &str)] = &[
 ];
 
 pub fn add_own_library(pp: &mut loomcc_pp::Options) {
+    pp.virtual_files.insert(Path::new(crate::BUILTIN_DIR).join(crate::FORMAT.0), crate::FORMAT.1);
     pp.virtual_files.extend(OWN_C.iter().map(|(n, text)| (Path::new(crate::BUILTIN_DIR).join(n), *text)));
 }
 
@@ -93,6 +94,16 @@ impl Library {
             Library::Own => OWN_C.iter().map(|(n, _)| Path::new(crate::BUILTIN_DIR).join(n)).collect(),
         }
     }
+}
+
+/// Has the PVSnesLib in use these names, in one of its sources or as built?
+pub fn library_has(args: &Args, source: &str, names: &[&str]) -> bool {
+    let set = || std::env::var("PVSNESLIB_HOME").ok().filter(|h| !h.is_empty()).map(|h| home(&h));
+    let Some(at) = args.pvsneslib.clone().or_else(set) else { return false };
+    let source = format!("pvsneslib/source/{source}.asm");
+    let files = [&source, "pvsneslib/lib/LoROM_FastROM/libc.obj", "pvsneslib/lib/LoROM_SlowROM/libc.obj"];
+    let Some(text) = files.iter().find_map(|f| std::fs::read(at.join(f)).ok()) else { return false };
+    names.iter().all(|n| text.windows(n.len()).any(|w| w == n.as_bytes()))
 }
 
 /// PVSnesLib's guide has Windows users write `/c/snesdev`.

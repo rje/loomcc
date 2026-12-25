@@ -123,25 +123,47 @@ pub fn layout(opts: &Options) -> Layout {
 
 /// What the compiler has done by functions, floating point, is C too, and
 /// becomes part of the programs that need it.
-const RUNTIME: [(&str, &str); 3] =
-    [("float.c", include_str!("../runtime/float.c")), ("math.c", include_str!("../runtime/math.c")), ("sprites.c", include_str!("../runtime/sprites.c"))];
+const RUNTIME: [(&str, &str); 5] = [
+    ("float.c", include_str!("../runtime/float.c")),
+    ("math.c", include_str!("../runtime/math.c")),
+    ("random.c", include_str!("../runtime/random.c")),
+    ("sprites.c", include_str!("../runtime/sprites.c")),
+    ("text.c", include_str!("../runtime/text.c")),
+];
+/// Part of text.c and stdio.c.
+pub(crate) const FORMAT: (&str, &str) = ("format.h", include_str!("../runtime/format.h"));
 /// The functions of math.c. (The program may have one of its own.)
 const MATH: &str = "acos asin atan atan2 ceil cos exp fabs floor fmax fmin fmod frexp hypot ldexp log log10 log2 modf pow round sin sqrt tan trunc";
 
-/// Those of PVSnesLib in sprites.c, with the bytes of each parameter.
-const SPRITES: [(&str, &[u64]); 7] = [
-    ("oamSet", &[2, 2, 2, 1, 1, 1, 2, 1]),
-    ("oamSetXY", &[2, 2, 2]),
-    ("oamSetEx", &[2, 1, 1]),
-    ("oamSetAttr", &[2, 2, 2, 2, 1]),
-    ("oamSetVisible", &[2, 1]),
-    ("oamSetGfxOffset", &[2, 2]),
-    ("oamFlip", &[2, 1, 1]),
+/// A function of PVSnesLib that loomcc has too: the file, its name, the bytes
+/// of the result and of each parameter, and whether there are more.
+type Replaced = (&'static str, &'static str, u64, &'static [u64], bool);
+const REPLACED: [Replaced; 10] = [
+    ("sprites.c", "oamSet", 0, &[2, 2, 2, 1, 1, 1, 2, 1], false),
+    ("sprites.c", "oamSetXY", 0, &[2, 2, 2], false),
+    ("sprites.c", "oamSetEx", 0, &[2, 1, 1], false),
+    ("sprites.c", "oamSetAttr", 0, &[2, 2, 2, 2, 1], false),
+    ("sprites.c", "oamSetVisible", 0, &[2, 1], false),
+    ("sprites.c", "oamSetGfxOffset", 0, &[2, 2], false),
+    ("sprites.c", "oamFlip", 0, &[2, 1, 1], false),
+    ("random.c", "rand", 2, &[], false),
+    ("text.c", "sprintf", 2, &[4, 4], true),
+    ("text.c", "consoleDrawText", 0, &[2, 2, 4], true),
 ];
+/// Variables of PVSnesLib that these files use and its headers do not declare.
+pub const TEXT_VARIABLES: [&str; 2] = ["txt_pal_adr", "txt_vram_offset"];
+pub const RANDOM_VARIABLES: [&str; 1] = ["snes_rand_seed"];
+
+/// Which functions of PVSnesLib loomcc's own are used for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Replace {
+    pub sprites: bool,
+    pub text: bool,
+    pub random: bool,
+}
 
 /// The runtime for a program that calls functions which it does not define.
-/// `library`: also what replaces functions of PVSnesLib.
-fn runtime(called: &[String], units: &[loomcc_sema::hir::Unit], library: bool) -> Vec<loomcc_sema::hir::Unit> {
+fn runtime(called: &[String], units: &[loomcc_sema::hir::Unit], replace: Replace) -> Vec<loomcc_sema::hir::Unit> {
     // Not some other function of that name, in assembly.
     let real = |name: &str| {
         let math = MATH.split(' ').any(|n| n == name);
@@ -152,27 +174,39 @@ fn runtime(called: &[String], units: &[loomcc_sema::hir::Unit], library: bool) -
     let float = math || called.iter().any(|n| n.starts_with("lcc_f") || n == "lcc_itof" || n == "lcc_utof");
     // As PVSnesLib's headers have them, in every file.
     let globals = || units.iter().flat_map(|u| u.globals.iter().map(move |g| (u, g)));
-    let sprite = |(name, params): &(&str, &[u64])| {
-        let same = |(u, g): (&loomcc_sema::hir::Unit, &loomcc_sema::hir::Global)| {
-            let sig = u.types.sig(g.ty);
-            sig.is_some_and(|s| u.types.is_void(s.ret) && s.proto && !s.variadic && s.params.iter().map(|p| u.types.size(*p)).eq(params.iter().copied()))
-        };
-        called.iter().any(|c| c == name) && globals().filter(|(_, g)| g.name == *name).all(same)
+    let same = |&(_, name, ret, params, variadic): &Replaced| {
+        globals().filter(|(_, g)| g.name == name).all(|(u, g)| {
+            let size = |t| if u.types.is_void(t) { 0 } else { u.types.size(t) };
+            u.types
+                .sig(g.ty)
+                .is_some_and(|s| s.proto && size(s.ret) == ret && s.variadic == variadic && s.params.iter().map(|p| size(*p)).eq(params.iter().copied()))
+        })
     };
-    let sprites = library && globals().any(|(_, g)| g.name == "oamMemory" && !g.defined) && SPRITES.iter().any(sprite);
+    let sprites = replace.sprites && globals().any(|(_, g)| g.name == "oamMemory" && !g.defined);
+    let replaced = |file: &str| REPLACED.iter().any(|r| r.0 == file && called.iter().any(|c| c == r.1) && same(r));
     let mut opts = Options::default();
+    add_builtin_headers(&mut opts);
     let path = |name: &str| Path::new(BUILTIN_DIR).join(name);
     opts.virtual_files.extend(RUNTIME.map(|(n, text)| (path(n), text)));
+    opts.virtual_files.insert(path(FORMAT.0), FORMAT.1);
     let wanted = |name: &str| match name {
         "math.c" => math,
-        "sprites.c" => sprites,
+        "sprites.c" => sprites && replaced(name),
+        "text.c" => replace.text && replaced(name),
+        "random.c" => replace.random && replaced(name),
         _ => float,
     };
     let files = RUNTIME.iter().filter(|(n, _)| wanted(n));
-    let mut found: Vec<_> = files.filter_map(|(n, _)| check(&path(n), &opts).ok()).map(|c| loomcc_sema::hir::Unit { runtime: true, ..c.unit }).collect();
+    let checked = files.filter_map(|(n, _)| check(&path(n), &opts).ok());
+    let mut found: Vec<_> = checked
+        .map(|c| {
+            assert!(!c.has_errors(), "{}", c.render_all());
+            loomcc_sema::hir::Unit { runtime: true, ..c.unit }
+        })
+        .collect();
     // One that the program declares in another way is another one.
     for g in found.iter_mut().flat_map(|u| &mut u.globals) {
-        if SPRITES.iter().any(|s| s.0 == g.name && !sprite(s) && globals().any(|(_, o)| o.name == g.name)) {
+        if REPLACED.iter().any(|r| r.1 == g.name && !same(r)) {
             (g.func, g.defined) = (None, false);
         }
     }
@@ -196,8 +230,8 @@ mouseRequestChangeSensitivity mouseSensitivity mouse_x mouse_y nmi_handler oamMe
 objbuffers objfriction objgetid objgravity objptr objtokill pad_keys pad_keysdown pad_keysold
 scope_centerh scope_centerv scope_down scope_held scope_holddelay scope_last scope_now
 scope_repdelay scope_shoth scope_shothraw scope_shotv scope_shotvraw scope_sinceshot scr_txt_dirty
-scr_txt_font_map snes_50hz snes_fps snes_frame_count snes_mouse snes_mplay5 snes_sscope
-snes_vblank_count vblank_flag videoMode videoModeSub x_pos y_pos
+scr_txt_font_map snes_50hz snes_fps snes_frame_count snes_mouse snes_mplay5 snes_rand_seed snes_sscope
+snes_vblank_count txt_pal_adr txt_vram_offset vblank_flag videoMode videoModeSub x_pos y_pos
 lcc_in_interrupt lcc_line_handler lcc_music lcc_text lcc_text_map lcc_text_rows
 ";
 
@@ -223,7 +257,7 @@ pub struct Request<'a> {
     pub public: Option<&'a std::collections::HashSet<String>>,
     pub quiet: Quiet,
     /// Functions of PVSnesLib that loomcc has too become part of the program.
-    pub replace_library: bool,
+    pub replace: Replace,
     /// Mark code with the lines it comes from.
     pub places: bool,
 }
@@ -268,6 +302,11 @@ pub fn compile_ir(r: &Request) -> Compiled {
                 out.included.extend(pre.included);
                 sources.push(pre.sources);
                 let mut unit = c.unit;
+                // (Not the library's own, where loomcc's is used.)
+                let named = |n: &str| r.public.is_some_and(|p| p.contains(n));
+                for g in unit.globals.iter_mut().filter(|g| library && r.replace.text && r.opt_level > 0 && g.name == "sprintf" && !named(&g.name)) {
+                    (g.func, g.defined) = (None, false);
+                }
                 for g in unit.globals.iter_mut().filter(|g| g.func.is_some() && g.linkage == loomcc_sema::hir::Linkage::External) {
                     if !functions.insert(g.name.clone()) {
                         (g.func, g.defined) = (None, false);
@@ -291,7 +330,7 @@ pub fn compile_ir(r: &Request) -> Compiled {
     }
     let (mut m, mut diags) = loomcc_ir::lower::lower_units_prefixed(&units, r.prefix);
     let called: Vec<String> = m.extern_funcs.iter().map(|e| e.0.clone()).collect();
-    let runtime = runtime(&called, &units, r.replace_library && r.opt_level > 0);
+    let runtime = runtime(&called, &units, if r.opt_level > 0 { r.replace } else { Replace::default() });
     if !runtime.is_empty() {
         let n = units.len();
         units.extend(runtime);

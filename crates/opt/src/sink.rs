@@ -101,6 +101,57 @@ pub fn sink(f: &mut Func) -> bool {
     false
 }
 
+/// `width = 0; base = 10; if (c != '%') { put(c); continue; }`: what only one
+/// side of a branch wants is done on that side, also for variables that are
+/// set elsewhere too.
+pub fn to_one_side(f: &mut Func) {
+    let mut live = crate::dce::Live::of(f);
+    let idom = dominators(f);
+    for b in 0..f.blocks.len() {
+        let &[one, other] = &f.blocks[b].term.succs()[..] else { continue };
+        if one == other {
+            continue;
+        }
+        let asked = f.blocks[b].term.uses();
+        // (The way back to the head of a loop stays without code of its own.)
+        let back = [one, other].map(|s| dominates(&idom, s.0 as usize, b));
+        let mut moved: [Vec<Inst>; 2] = [vec![], vec![]];
+        for k in (0..f.blocks[b].insts.len()).rev() {
+            let (i, rest) = (&f.blocks[b].insts[k], &f.blocks[b].insts[k + 1..]);
+            let Some(d) = i.def().filter(|d| movable(i) && !asked.contains(d)) else { continue };
+            let uses = i.uses();
+            if rest.iter().any(|o| o.uses().contains(&d) || o.def().is_some_and(|o| o == d || uses.contains(&o))) {
+                continue;
+            }
+            // (What has been moved is not in `live`.)
+            let wanted = |s: usize| live.at([one, other][s], d) || moved[s].iter().any(|i| i.uses().contains(&d));
+            let side = match (wanted(0), wanted(1)) {
+                (true, false) => 0,
+                (false, true) => 1,
+                _ => continue,
+            };
+            if !back[side] && uses.iter().all(|r| live.at([one, other][side], *r)) {
+                let i = f.blocks[b].insts.remove(k);
+                moved[side].insert(0, i);
+            }
+        }
+        for (side, insts) in [one, other].into_iter().zip(moved) {
+            if insts.is_empty() {
+                continue;
+            }
+            if side.0 != 0 && f.preds()[side.0 as usize].len() == 1 {
+                f.blocks[side.0 as usize].insts.splice(0..0, insts);
+            } else {
+                let new = BlockId(f.blocks.len() as u32);
+                let place = f.blocks[side.0 as usize].place;
+                f.blocks.push(Block { insts, term: Term::Jmp(side), place });
+                f.blocks[b].term.succs_mut().into_iter().filter(|s| **s == side).for_each(|s| *s = new);
+            }
+            live = crate::dce::Live::of(f);
+        }
+    }
+}
+
 /// `if (enemy[i].life) ... life - 1`: the test has the number in A, and what
 /// comes behind it reads it again. To keep it costs a store each time, also
 /// where the test says no.

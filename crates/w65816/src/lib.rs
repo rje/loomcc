@@ -67,7 +67,7 @@ pub struct ModuleInfo {
     /// Functions whose 816-tcc entry looks which context calls it.
     pub nmi_entries: HashSet<String>,
     /// What functions take in registers and direct page (tidy).
-    pub taken: HashMap<String, u64>,
+    pub taken: HashMap<String, tidy::Set>,
     /// Speed before size: short helpers in line.
     pub in_line: bool,
 }
@@ -387,13 +387,14 @@ const RODATA_SECTION: u32 = 2048;
 fn generate<'a>(f: &'a Func, a: &'a Alloc, mi: &'a ModuleInfo, prefix: String, abi_entry: bool, volatile: &HashSet<String>, fast: bool) -> Gen<'a> {
     let weights = analysis::frequency(f);
     let around = std::rc::Rc::new(isel::Around::of(f, a));
+    let frame = tidy::Frame::of(f, &a.homes, mi.frame_symbol(&f.name));
     let run = |by: isel::Order, entries: isel::Entries| {
         let mut g = Gen::new(f, a, mi, &around, prefix.clone());
         (g.by, g.entries) = (by, entries);
         g.gen_function(abi_entry);
         let mut lines = g.lines.clone();
         peephole(&mut lines, volatile);
-        tidy::tidy(&mut lines, volatile, tidy::Outside { results: tidy::results(f, abi_entry), taken: &mi.taken });
+        tidy::tidy(&mut lines, volatile, tidy::Outside { results: tidy::results(f, abi_entry), taken: &mi.taken, frame: &frame });
         relax_branches(&mut lines, &mut 0);
         let cost = if fast { clocks(&lines, &format!("__{prefix}b"), &weights) } else { code_bytes(&lines) as u64 };
         (g, cost)
@@ -1144,7 +1145,9 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         bss_bytes += gaps[gaps.len() - 1] + g.size.max(1);
     }
     let clear_bss = bss.first().map(|g| (opts.entry.clone(), g.name.clone(), (bss_bytes + 1) & !1));
-    let taken = tidy::taken(&funcs);
+    let mut taken = tidy::taken(&funcs);
+    // (What is defined elsewhere has its arguments on the stack.)
+    taken.extend(m.extern_funcs.iter().map(|e| (e.0.clone(), 0)));
     let mi = ModuleInfo {
         funcs,
         near_globals,
@@ -1186,8 +1189,9 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         }
         helpers.extend(g.helpers.iter().copied());
         let mut lines = g.lines;
+        let frame = tidy::Frame::of(f, &a.homes, mi.frame_symbol(&f.name));
         peephole(&mut lines, &volatile);
-        tidy::tidy(&mut lines, &volatile, tidy::Outside { results: tidy::results(f, info.has_abi_entry), taken: &mi.taken });
+        tidy::tidy(&mut lines, &volatile, tidy::Outside { results: tidy::results(f, info.has_abi_entry), taken: &mi.taken, frame: &frame });
         peephole(&mut lines, &volatile);
         let unsplit = lines.clone();
         tail_calls(&mut lines);

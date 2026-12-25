@@ -199,3 +199,9 @@ fn a_last_call_is_a_jump() {
     // The argument has to be taken off the stack first.
     assert_eq!(count(&body(&a, "k"), "jsl h"), 1, "{}", a);
 }
+
+#[test]
+fn a_pointer_in_x_steps_there() {
+    let a = asm(&["extern char a[9]; void clear(void) { char *p = a; do { *p = 0; p += 2; } while (p != a + 8); }"]);
+    assert_eq!(count(&body(&a, "clear"), "txa"), 0, "{}", a);
+}

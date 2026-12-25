@@ -94,6 +94,13 @@ them and leaves out what the arguments make needless; a sprite costs less than h
 write the same bytes to `oamMemory`. If your PVSnesLib has changed ones, use `-fno-builtin`.
 (`-O0` calls the library, too.)
 
+**Text**: the same holds for `sprintf` and `consoleDrawText`. In a PVSnesLib as it is built and
+released, `sprintf(s, "SCORE %05d", score)` takes 33,800 cycles, two thirds of a frame; loomcc's
+takes 2,200. And `%lu` and `%ld` show only the lower 16 bits of a number there; loomcc's show all 32,
+and know `%hhd` and the rest of C's formats but floating point.
+
+`rand` gives the same numbers as PVSnesLib's in a third of the time.
+
 **Floating point**: `float` and `double` are both IEEE single precision (816-tcc has them in 4 bytes
 too, in another format, so assembly made for its floats does not fit), and loomcc's `<math.h>` has
 `sqrtf`, `sinf`, `powf` and the rest. The CPU can do none of this: an addition or a multiplication

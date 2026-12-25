@@ -166,6 +166,12 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
         p.insert(args.entry.clone());
     }
     let in_assembly = defined_in(&args.asm);
+    let own = args.builtin && !args.standalone;
+    let replace = loomcc::Replace {
+        sprites: own,
+        text: own && rom::library_has(args, "textfont", &loomcc::TEXT_VARIABLES),
+        random: own && rom::library_has(args, "consoles", &loomcc::RANDOM_VARIABLES),
+    };
     let mut no_inline: HashSet<String> = HashSet::new();
     let compile = |no_inline: &HashSet<String>| {
         loomcc::compile_ir(&Request {
@@ -179,7 +185,7 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
             public: public.as_ref(),
             quiet: args.quiet,
             places: args.places,
-            replace_library: args.builtin,
+            replace,
             in_assembly: &in_assembly,
         })
     };

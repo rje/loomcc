@@ -1927,6 +1927,20 @@ impl<'a> Gen<'a> {
                     self.i("lda", Mode::Imm(w(0)));
                     return;
                 }
+                // The lowest bits come round through the carry.
+                if n >= 12 {
+                    self.i("lsr", Mode::Acc);
+                    if n == 15 {
+                        self.i("lda", Mode::Imm(w(0)));
+                    }
+                    for _ in n..16 {
+                        self.i("ror", Mode::Acc);
+                    }
+                    if n < 15 {
+                        self.i("and", Mode::Imm(w(0xffff << n & 0xffff)));
+                    }
+                    return;
+                }
                 let mut n = n;
                 if n >= 8 {
                     self.i("xba", Mode::Implied);
@@ -3293,6 +3307,7 @@ impl<'a> Gen<'a> {
                         self.op_src("adc", &sp);
                     }
                     None if addr.offset == 0 && low_only => return self.assign_low(dst, *p),
+                    None if low_only && self.is_near(*p) => return self.gen_bin(BinOp::Add, dst, &Operand::Reg(*p), &Operand::Imm(addr.offset)),
                     None => {
                         self.lda(&Operand::Reg(*p), 0);
                         if addr.offset != 0 {
