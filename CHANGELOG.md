@@ -29,8 +29,15 @@ First release for PVSnesLib projects.
 - 32-bit multiplication and division use the CPU's multiplier and divider and
   are two to three and two to nine times as fast. A game with a lot of fixed-point numbers
   needs less than half the time for a tick.
+- Much faster code: the six games below need a fifth less time for a tick than
+  before these changes. Values and loads are reused instead of made again, also across
+  branches; what no bit of a result depends on is not computed; `x >> 8` and
+  its neighbours on 32-bit numbers move whole bytes; small local structures
+  live in registers; range checks take one compare; signed `s8` counters are
+  as good as `u8` ones; `n++` is one instruction where the CPU has one.
 - Six games ([testbed/games](testbed/games/README.md)) are played with both
-  compilers' builds and compared tick by tick, with the new `loomcc-emu ticks`.
+  compilers' builds and compared tick by tick, with the new `loomcc-emu ticks`; its `--costs` writes
+  the time spent at each address.
 - A macro defined again with another text is a warning, as with other
   compilers.
 - `loomcc-emu` reports a program that reads the multiplier or divider before

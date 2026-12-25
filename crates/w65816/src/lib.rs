@@ -9,6 +9,7 @@ mod arith;
 pub mod asm;
 pub mod dynframe;
 pub mod isel;
+mod tidy;
 
 use alloc::{allocate, Alloc, DP_POOL};
 use asm::{print_line, relax_branches, Line, Mode};
@@ -956,7 +957,10 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         }
         helpers.extend(g.helpers.iter().copied());
         let mut lines = g.lines;
-        peephole(&mut lines, &volatile_symbols(f, &mi.frame_symbol(&f.name)));
+        let volatile = volatile_symbols(f, &mi.frame_symbol(&f.name));
+        peephole(&mut lines, &volatile);
+        tidy::tidy(&mut lines, &volatile);
+        peephole(&mut lines, &volatile);
         let unsplit = lines.clone();
         tail_calls(&mut lines);
         relax_branches(&mut lines, &mut fresh);
