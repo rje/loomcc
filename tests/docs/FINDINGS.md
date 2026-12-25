@@ -627,6 +627,17 @@ Test: `t1-pp/directive/redefined-is-a-warning.c`; found by the test games
 `T_LADDER` and others. A game with its own `T_EMPTY` compiles with 816-tcc,
 with a warning, as it would with gcc and clang; loomcc stopped. It warns now.
 
+### F58. Waiting for a plain variable that the VBlank handler sets never ended (2101ee8, rom)
+
+Tests: `t5-snes/nmi/plain-variables.c`, `t5-snes/nmi/set-in-assembly.c`. With
+`u8 ready;` set in the handler, `while (!ready);` read the variable once, before
+the loop, and then waited for ever. So did loops on variables of the library
+(`snes_vblank_count`). C allows it, as the variables are not `volatile`, but
+816-tcc reads them each time and PVSnesLib's own headers declare them plain.
+loomcc now finds the variables that code run by an interrupt writes (or hands
+out the address of) and those defined in assembly, and reads them where the
+program does. A loop that only waits always reads what it waits for.
+
 ### In the host reference
 
 `host16/fixup.py` took a copy of the first member of a global for a copy of the

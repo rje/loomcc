@@ -976,6 +976,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
             vec![lines]
         };
         for (ci, chunk) in chunks.iter().enumerate() {
+            let _ = write!(out, "\n; {}: {} bytes", f.name, code_bytes(chunk));
             if ci == 0 {
                 let _ = writeln!(out, "\n.SECTION \"lcc.{}\" SUPERFREE", f.name);
             } else {

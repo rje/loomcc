@@ -1,6 +1,7 @@
 //! Loops: invariant code motion and induction-variable strength reduction.
 
-use crate::copy::{dominates, dominators};
+use crate::copy::{def_counts, dominates, dominators};
+use crate::memory::*;
 use loomcc_ir::*;
 use std::collections::BTreeSet;
 
@@ -70,62 +71,27 @@ fn preheader(f: &mut Func, l: &Loop) -> Option<usize> {
     Some(ph)
 }
 
-fn def_counts(f: &Func) -> Vec<u32> {
-    let mut c = vec![0u32; f.vregs.len()];
-    for b in &f.blocks {
-        for i in &b.insts {
-            if let Some(d) = i.def() {
-                c[d.0 as usize] += 1;
-            }
-        }
+/// Could a store or a call in the loop change what `addr` reads?
+fn may_be_written(f: &Func, l: &Loop, addr: &Addr, n: u32, g: &Globals, roots: &Roots) -> bool {
+    match roots.root(addr) {
+        Root::Global(x) if g.constant.contains(x) => return false,
+        Root::Global(x) if g.shared.contains(x) => return true,
+        _ => {}
     }
-    for r in f.param_regs.iter().flatten() {
-        c[r.0 as usize] += 1;
-    }
-    if let Some(r) = f.sret_reg {
-        c[r.0 as usize] += 1;
-    }
-    c
+    l.body.iter().flat_map(|&b| &f.blocks[b].insts).any(|i| match i {
+        Inst::Call { .. } => !roots.private(roots.root(addr)),
+        i => written(i).is_some_and(|(a, w)| roots.overlap(a, w, addr, n)),
+    })
 }
 
-/// Could a store/call in the loop change what `addr` reads?
-fn may_be_written(f: &Func, l: &Loop, addr: &Addr) -> bool {
-    for &b in &l.body {
-        for i in &f.blocks[b].insts {
-            let w = match i {
-                Inst::Call { .. } => return true,
-                Inst::Store { addr: a, ty, .. } => Some((a, ty.size())),
-                Inst::Memcpy { dst, size, .. } | Inst::Memset { dst, size, .. } => Some((dst, *size)),
-                _ => None,
-            };
-            if let Some((a, _)) = w {
-                let disjoint = match (&a.base, &addr.base) {
-                    (Base::Global(x), Base::Global(y)) => x != y,
-                    (Base::Slot(x), Base::Slot(y)) => x != y,
-                    (Base::Global(_), Base::Slot(_)) | (Base::Slot(_), Base::Global(_)) => true,
-                    _ => false,
-                };
-                if !disjoint {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-pub fn hoist_invariants(f: &mut Func) {
-    hoist_invariants_again(f)
-}
-
-fn hoist_invariants_again(f: &mut Func) {
+pub fn hoist_invariants(f: &mut Func, g: &Globals) {
     // Bounded re-run for nested loops (each call hoists one loop's worth).
     for _ in 0..8 {
         let before = f.blocks.iter().map(|b| b.insts.len()).collect::<Vec<_>>();
         let loops = find_loops(f);
         let mut any = false;
         for l in &loops {
-            if try_hoist_one(f, l) {
+            if try_hoist_one(f, l, g) {
                 any = true;
                 break;
             }
@@ -137,7 +103,9 @@ fn hoist_invariants_again(f: &mut Func) {
     }
 }
 
-fn try_hoist_one(f: &mut Func, l: &Loop) -> bool {
+fn try_hoist_one(f: &mut Func, l: &Loop, g: &Globals) -> bool {
+    let roots = Roots::of(f);
+    let waits = waits(f, l);
     let defs = def_counts(f);
     let mut defined_in = vec![false; f.vregs.len()];
     for &b in &l.body {
@@ -158,7 +126,7 @@ fn try_hoist_one(f: &mut Func, l: &Loop) -> bool {
             };
             let pure = match inst {
                 Inst::Mov { .. } | Inst::Bin { .. } | Inst::Un { .. } | Inst::Cmp { .. } | Inst::Conv { .. } | Inst::Lea { .. } => true,
-                Inst::Load { addr, volatile: false, .. } => !may_be_written(f, l, addr),
+                Inst::Load { dst, addr, volatile: false } => !waits && !may_be_written(f, l, addr, f.ty(*dst).size(), g, &roots),
                 _ => false,
             };
             let risky = matches!(inst, Inst::Bin { op: BinOp::DivS | BinOp::DivU | BinOp::RemS | BinOp::RemU, .. });

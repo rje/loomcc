@@ -69,6 +69,11 @@ If it warns that it cannot tell which function becomes the handler, add the
 pragma to the file that defines it. Any other way to run C from an interrupt
 (your own IRQ code in assembly) needs the pragma too.
 
+Variables that a handler writes, and PVSnesLib's own such as
+`snes_vblank_count`, are read again each time the program reads them, even if
+they are not `volatile`. Declaring your own `volatile` is still better: it says
+so to the reader, and to other compilers.
+
 A handler may also call assembly that calls back into C, as long as the direct
 page is still the one PVSnesLib set for the handler.
 

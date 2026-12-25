@@ -15,7 +15,7 @@ First release for PVSnesLib projects.
 - Source files need not be UTF-8.
 - The preprocessor follows C23 for `__VA_OPT__` and for rescanning.
 - `loomcc-emu`, a SNES emulator for tests, runs and checks compiled programs.
-- Wrong code, link errors and other faults fixed: F40 to F57 in
+- Wrong code, link errors and other faults fixed: F40 to F58 in
   [tests/docs/FINDINGS.md](tests/docs/FINDINGS.md), and the older F3, F4,
   F20 and F36. More than a ROM bank of initialised RAM is still not possible,
   but now a clear error (F39).

@@ -10,7 +10,9 @@ pub mod dce;
 pub mod fold;
 pub mod inline;
 pub mod licm;
+pub mod memory;
 pub mod range;
+pub mod reuse;
 pub mod tailrec;
 pub mod widen;
 
@@ -108,12 +110,12 @@ impl Checks {
 
 /// Per-function pipeline, iterated to a fixed point (bounded).
 pub fn optimize_func(f: &mut Func, level: u8) {
-    optimize_func_ext(f, level, false, false)
+    optimize_func_ext(f, level, false, false, &Default::default())
 }
 
 /// `recursive`: the function is on a call-graph cycle (see
 /// `recursive_functions`). `check`: see `Options`.
-pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool) {
+pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool, globals: &memory::Globals) {
     if level == 0 {
         cfg::remove_unreachable(f);
         return;
@@ -130,54 +132,67 @@ pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool) 
             r
         }};
     }
-    for _ in 0..6 {
-        let before = f.clone();
-        pass!(tailrec::eliminate);
-        pass!(cfg::simplify);
-        pass!(fold::fold);
-        pass!(copy::propagate);
-        pass!(copy::retarget_defs);
-        pass!(copy::propagate_local);
-        pass!(copy::retarget_defs);
-        if level >= 2 && (pass!(bytes::narrow_arithmetic) | pass!(bytes::widen_counters)) {
+    for round in 0..4 {
+        // Values are reused when the loops have their final form: the passes
+        // for them look for a counter's widening next to its use.
+        if round > 0 {
+            if level < 2 || !pass!(reuse::reuse_values(globals)) {
+                break;
+            }
             pass!(copy::propagate);
             pass!(copy::retarget_defs);
             pass!(dce::dce);
         }
-        if level >= 2 && pass!(widen::widen_and_scale(recursive)) {
+        for _ in 0..6 {
+            let before = f.clone();
+            pass!(tailrec::eliminate);
+            pass!(cfg::simplify);
+            pass!(fold::fold);
             pass!(copy::propagate);
             pass!(copy::retarget_defs);
-        }
-        if level >= 2 {
-            pass!(widen::scale_once);
-            pass!(widen::narrow_compares);
-        }
-        pass!(range::refold_signed_indexes);
-        pass!(range::unsign_compares);
-        pass!(dce::dce);
-        if level >= 2 {
-            pass!(licm::hoist_invariants);
-            pass!(licm::strength_reduce);
-        }
-        pass!(cfg::simplify);
-        if *f == before {
-            break;
+            pass!(copy::propagate_local);
+            pass!(copy::retarget_defs);
+            if level >= 2 && (pass!(bytes::narrow_arithmetic) | pass!(bytes::widen_counters)) {
+                pass!(copy::propagate);
+                pass!(copy::retarget_defs);
+                pass!(dce::dce);
+            }
+            if level >= 2 && pass!(widen::widen_and_scale(recursive)) {
+                pass!(copy::propagate);
+                pass!(copy::retarget_defs);
+            }
+            if level >= 2 {
+                pass!(widen::scale_once);
+                pass!(widen::narrow_compares);
+            }
+            pass!(range::refold_signed_indexes);
+            pass!(range::unsign_compares);
+            pass!(dce::dce);
+            if level >= 2 {
+                pass!(licm::hoist_invariants(globals));
+                pass!(licm::strength_reduce);
+            }
+            pass!(cfg::simplify);
+            if *f == before {
+                break;
+            }
         }
     }
 }
 
 pub fn optimize_module(m: &mut Module, opts: &Options) {
+    let globals = memory::Globals::of(m);
     let recursive = recursive_functions(m);
     for f in &mut m.funcs {
         let r = recursive.contains(&f.name);
-        optimize_func_ext(f, opts.level, r, opts.check);
+        optimize_func_ext(f, opts.level, r, opts.check, &globals);
     }
     if opts.level >= 2 && opts.inline {
         inline::inline_module(m, &opts.no_inline_into);
         let recursive = recursive_functions(m);
         for f in &mut m.funcs {
             let r = recursive.contains(&f.name);
-            optimize_func_ext(f, opts.level, r, opts.check);
+            optimize_func_ext(f, opts.level, r, opts.check, &globals);
         }
     }
     if opts.level >= 1 {

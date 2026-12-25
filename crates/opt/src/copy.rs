@@ -3,7 +3,7 @@
 
 use loomcc_ir::*;
 
-fn def_counts(f: &Func) -> Vec<u32> {
+pub fn def_counts(f: &Func) -> Vec<u32> {
     let mut c = vec![0u32; f.vregs.len()];
     for b in &f.blocks {
         for i in &b.insts {
