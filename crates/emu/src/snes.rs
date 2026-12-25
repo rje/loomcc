@@ -56,6 +56,10 @@ pub struct Snes {
     /// Down Left Right A X L R, from bit 15 down).
     pub pads: [u16; 4],
     pub(crate) open: u8,
+    /// CPU cycles, and when the multiplier or divider started and is done.
+    cycles: u64,
+    math_start: u64,
+    math_done: u64,
     inst: u32,
     // Beam position.
     pub h: u32,
@@ -111,6 +115,9 @@ impl Snes {
             pads: [0; 4],
             open: 0,
             inst: 0,
+            cycles: 0,
+            math_start: 0,
+            math_done: 0,
             first_lost: None,
             h: 0,
             v: 0,
@@ -460,10 +467,16 @@ impl Snes {
                 (vb as u8) << 7 | (hb as u8) << 6 | open & 0x3e | (self.joy_busy > 0) as u8
             }
             0x4213 => self.wrio,
-            0x4214 => self.quotient as u8,
-            0x4215 => (self.quotient >> 8) as u8,
-            0x4216 => self.product as u8,
-            0x4217 => (self.product >> 8) as u8,
+            0x4214..=0x4217 => {
+                if self.cycles < self.math_done {
+                    self.fault(format!(
+                        "reads ${off:04x} before the {} is done",
+                        if self.math_done - self.math_start > 8 { "division" } else { "multiplication" }
+                    ));
+                }
+                let w = if off < 0x4216 { self.quotient } else { self.product };
+                (if off & 1 == 0 { w } else { w >> 8 }) as u8
+            }
             0x4218..=0x421f => {
                 let w = self.joy[(off as usize - 0x4218) / 2];
                 (if off & 1 == 0 { w } else { w >> 8 }) as u8
@@ -503,19 +516,20 @@ impl Snes {
             0x4203 => {
                 self.product = self.mul_a as u16 * v as u16;
                 self.quotient = v as u16;
+                (self.math_start, self.math_done) = (self.cycles, self.cycles + 8);
             }
             0x4204 => self.dividend = self.dividend & 0xff00 | v as u16,
             0x4205 => self.dividend = self.dividend & 0x00ff | (v as u16) << 8,
-            0x4206 => match v {
-                0 => {
+            0x4206 => {
+                (self.math_start, self.math_done) = (self.cycles, self.cycles + 16);
+                if v == 0 {
                     self.quotient = 0xffff;
                     self.product = self.dividend;
-                }
-                _ => {
+                } else {
                     self.quotient = self.dividend / v as u16;
                     self.product = self.dividend % v as u16;
                 }
-            },
+            }
             0x4207 => self.htime = self.htime & 0x100 | v as u16,
             0x4208 => self.htime = self.htime & 0xff | (v as u16 & 1) << 8,
             0x4209 => self.vtime = self.vtime & 0x100 | v as u16,
@@ -535,18 +549,21 @@ impl Snes {
 
 impl Bus for Snes {
     fn read(&mut self, a: u32) -> u8 {
+        self.cycles += 1;
         let n = self.speed(a);
         self.tick(n);
         self.open = self.peek_bus(a);
         self.open
     }
     fn write(&mut self, a: u32, v: u8) {
+        self.cycles += 1;
         let n = self.speed(a);
         self.tick(n);
         self.open = v;
         self.poke_bus(a, v);
     }
     fn idle(&mut self) {
+        self.cycles += 1;
         self.tick(6);
     }
 }

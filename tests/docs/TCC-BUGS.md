@@ -147,7 +147,55 @@ registers (`$4302-$4304`) from a pointer gets the wrong bank. The pointer
 itself is right: dereferencing it works. Workaround: take the bank with the
 assembler (`#:label`) or read the pointer's bytes through a union.
 
+## 7. The value of `++` and `--` on a bit-field is lost
+
+Test: `tests/t4-exec/struct/bitfield-increment-value.c`
+
+```c
+struct { unsigned short a : 9, level : 4; } field;
+if (++field.level == 3) ...    /* the field is right, the comparison is not */
+```
+
+816-tcc reads the field back and shifts it into place, and then does it again,
+so the expression's value is what is left after the second shift. Workaround:
+`field.level++; if (field.level == 3)`.
+
+## 8. Signed shifts right by one or two take the sign from elsewhere
+
+Tests: `tests/t4-exec/arith32/signed-shift-right-small.c`,
+`tests/t4-exec/call/shift-of-signed-result.c`
+
+```c
+s32 a = -1000;
+a >> 2                         /* not -250: the top bits are wrong */
+int half = f(x) >> 1;          /* also with 16 bits, for a call's result */
+```
+
+816-tcc writes `cmp #$8000 / ror.b tcc__r0`. The comparison is to put the sign
+into the carry, but it looks at A, and the number (or its high word) is in
+`tcc__r0`. All signed 32-bit shifts by 1 and by 2 are affected; from 3 up they
+are right. This is common in fixed-point code. Workarounds:
+`x < 0 ? ~(~(u32)x >> 2) : (u32)x >> 2`, or `f(x) / 2`.
+
+## 9. The optimiser drops a load whose flags are needed
+
+Test: `tests/t4-exec/arith16/signed-char-divided-by-power-of-2.c`
+
+```c
+unsigned char h, a;
+int step = (signed char)(h - a) / 4;     /* -1 / 4 gives -1, not 0 */
+```
+
+816-tcc extends the sign with a loop (`ror a / dey / bne -`), stores the result
+and loads it again for `bpl`, which decides about rounding. `816-opt` removes
+the load, as A has the value; but the flags are those of `dey`. So a negative
+value is rounded down, not to zero. Putting the difference into a variable first
+does not help. Workaround: `x < 0 ? -(-x >> 2) : x >> 2`.
+
 ## Also seen (not miscompiles)
+
+- `s->array[flag ? 0 : 2]`, an index that is a choice of two constants into an
+  array in a structure (or an array of arrays), stops 816-tcc with `ICE 2`.
 
 - `#if` arithmetic is not done in intmax_t (`#if 65535 + 1 == 65536` is
   false), and a self-referencing macro can be expanded again. See

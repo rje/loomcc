@@ -110,6 +110,9 @@ generator. Codes:
 | `tcc-deref-call-spill` | `(*f)(a, b)` through a function pointer local: after pushing the arguments 816-tcc stores `f` into its stack slot with an S-relative offset that ignores the pushes, overwriting an argument, then calls through a garbage bank | **real code**: calls written `(*fp)(...)` can crash 816-tcc builds (plain `fp(...)` is fine) |
 | `tcc-for-empty-cond` | `for (init;; step)` with no condition but a step expression: 816-tcc emits `__local_0: __local_1: jmp __local_0` before the body, so the loop spins forever without running the body (`for (;;)` without a step and `while (1)` are fine) | **real code**: hangs 816-tcc builds |
 | `tcc-no-llshift` | variable 32-bit shifts call `tcc__ashldi3`, which PVSnesLib's libtcc does not provide (link error) | 32-bit shifts by a variable |
+| `tcc-bitfield-increment` | the value of `++` or `--` on a bit-field is shifted into place twice | **real code**: see TCC-BUGS 7 |
+| `tcc-shift-of-result` | signed 32-bit `>> 1` and `>> 2`, and `f() >> 1`: the sign comes from A, which does not hold the number | **real code**: see TCC-BUGS 8 |
+| `tcc-opt-lost-flags` | `816-opt` removes a load whose flags a branch needs: `(signed char)x / 4` rounds down | **real code**: see TCC-BUGS 9 |
 | `tcc-crash` | 816-tcc crashes on `sizeof (x += 1)` | |
 | `tcc-no-for-decl` | no declarations in `for (...)` (C99) | tests keep loop counters at block scope for 816-tcc's sake |
 | `tcc-no-array-static`, `tcc-no-static-assert`, `tcc-no-c11-align`, `tcc-no-noreturn`, `tcc-no-generic`, `tcc-empty-init` | missing C99/C11 features, or GNU `= {}` accepted | |
@@ -675,10 +678,11 @@ deliberately calls abort()
 - `t1-pp/pragma/operator.c`
 - `t1-pp/std/c17-6.10.9-pragma-ex.c`
 
-### `tcc-no-redef-diag` (tcc, 4 tests)
+### `tcc-no-redef-diag` (tcc, 5 tests)
 
-816-tcc accepts incompatible macro redefinitions silently
+816-tcc says nothing
 
+- `t1-pp/directive/redefined-is-a-warning.c`
 - `t1-pp/object/redefine-different.c`
 - `t1-pp/object/redefine-object-as-function.c`
 - `t1-pp/object/redefine-whitespace-presence.c`
@@ -795,6 +799,12 @@ deliberately calls abort()
 
 - `t5-snes/data/wram-bank-crossing.c`
 
+### `tcc-bitfield-increment` (tcc-rom, 1 test)
+
+816-tcc extracts the field from the result twice
+
+- `t4-exec/struct/bitfield-increment-value.c`
+
 ### `tcc-deref-call-spill` (tcc-rom, 1 test)
 
 816-tcc spills f into its stack slot after pushing the arguments (S-relative offset not adjusted), so the call jumps to garbage
@@ -827,12 +837,25 @@ deliberately calls abort()
 
 - `t4-exec/arith32/shifts.c`
 
+### `tcc-opt-lost-flags` (tcc-rom, 1 test)
+
+816-opt drops the load whose flags a branch needs
+
+- `t4-exec/arith16/signed-char-divided-by-power-of-2.c`
+
 ### `tcc-ptr-to-int32` (tcc-rom, 2 tests)
 
 816-tcc converts a pointer to a 32-bit integer by sign-extending its low word, losing the bank
 
 - `t5-snes/data/pointer-to-u32.c`
 - `t5-snes/hw/dma-rom-to-wram.c`
+
+### `tcc-shift-of-result` (tcc-rom, 2 tests)
+
+816-tcc takes the sign from A, which does not hold the high word
+
+- `t4-exec/arith32/signed-shift-right-small.c`
+- `t4-exec/call/shift-of-signed-result.c`
 
 ### `tcc-t7` (tcc-rom, 6 tests)
 

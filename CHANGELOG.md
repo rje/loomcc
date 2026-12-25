@@ -15,7 +15,7 @@ First release for PVSnesLib projects.
 - Source files need not be UTF-8.
 - The preprocessor follows C23 for `__VA_OPT__` and for rescanning.
 - `loomcc-emu`, a SNES emulator for tests, runs and checks compiled programs.
-- Wrong code, link errors and other faults fixed: F40 to F56 in
+- Wrong code, link errors and other faults fixed: F40 to F57 in
   [tests/docs/FINDINGS.md](tests/docs/FINDINGS.md), and the older F3, F4,
   F20 and F36. More than a ROM bank of initialised RAM is still not possible,
   but now a clear error (F39).
@@ -26,4 +26,9 @@ First release for PVSnesLib projects.
   duplicate parameters and members, incomplete types, and others (F33).
 - Loops with `u8` counters are as good as with `u16` ones: the counter is masked
   only where it can wrap. A call right before a return is a jump.
+- 32-bit multiplication and division use the CPU's multiplier and divider and
+  are three to eight times as fast. A game with a lot of fixed-point numbers
+  needs less than half the time for a tick.
+- `loomcc-emu` reports a program that reads the multiplier or divider before
+  the result is there.
 - Long functions compile much faster (2,500 statements: 37 s to 1.7 s).

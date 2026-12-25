@@ -620,6 +620,20 @@ masks (`crates/opt/src/bytes.rs`), which would have made Loom's
 every instruction that writes X, Y or A ends the note about it, in the one
 function that emits them all.
 
+### F57. A macro defined again was an error (f224a2f, all)
+
+Test: `t1-pp/directive/redefined-is-a-warning.c`; found by the test games
+(`testbed/games`). PVSnesLib's `map.h` and `object.h` define `T_EMPTY`,
+`T_LADDER` and others. A game with its own `T_EMPTY` compiles with 816-tcc,
+with a warning, as it would with gcc and clang; loomcc stopped. It warns now.
+
+### In the host reference
+
+`host16/fixup.py` took a copy of the first member of a global for a copy of the
+whole object, so the reference overwrote what follows the member. Test:
+`t4-exec/struct/copy-first-member.c`; loomcc was right. Found by the racing
+game.
+
 ### Extensions taken from 816-tcc
 
 PVSnesLib's examples, and so the games that started from them, use three

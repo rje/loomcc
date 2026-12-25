@@ -5,6 +5,7 @@
 
 pub mod alloc;
 pub mod analysis;
+mod arith;
 pub mod asm;
 pub mod dynframe;
 pub mod isel;
@@ -1350,11 +1351,8 @@ fn helper_text(h: Helper, name: &str, mi: &ModuleInfo) -> String {
         Helper::Mul16Soft => format!(
             "{name}:\n  sta.b $18\n  stx.b $1a\n  lda.w #$0000\n  ldx.b $1a\n  beq {name}_done\n{name}_loop:\n  lsr.b $1a\n  bcc {name}_skip\n  clc\n  adc.b $18\n{name}_skip:\n  asl.b $18\n  ldx.b $1a\n  bne {name}_loop\n{name}_done:\n  rtl\n"
         ),
-        // A / X -> A quotient, X remainder (unsigned). Divisors under 256
-        // use the CPU divider (results sixteen cycles after writing $4206).
-        Helper::DivU16 => format!(
-            "{name}:\n  cpx.w #$0100\n  bcs {name}_soft\n  sta.l $004204\n  txa\n  sep #$20\n  sta.l $004206\n  rep #$20\n  nop\n  nop\n  nop\n  nop\n  nop\n  nop\n  lda.l $004216\n  tax\n  lda.l $004214\n  rtl\n{name}_soft:\n  sta.b $18\n  stx.b $1a\n  lda.w #$0000\n  ldx.w #$0010\n{name}_loop:\n  asl.b $18\n  rol a\n  cmp.b $1a\n  bcc {name}_skip\n  sbc.b $1a\n  inc.b $18\n{name}_skip:\n  dex\n  bne {name}_loop\n  tax\n  lda.b $18\n  rtl\n"
-        ),
+        // A / X -> A quotient, X remainder (unsigned).
+        Helper::DivU16 => arith::divu16(name),
         Helper::DivU16Soft => format!(
             "{name}:\n  sta.b $18\n  stx.b $1a\n  lda.w #$0000\n  ldx.w #$0010\n{name}_loop:\n  asl.b $18\n  rol a\n  cmp.b $1a\n  bcc {name}_skip\n  sbc.b $1a\n  inc.b $18\n{name}_skip:\n  dex\n  bne {name}_loop\n  tax\n  lda.b $18\n  rtl\n"
         ),
@@ -1373,13 +1371,12 @@ fn helper_text(h: Helper, name: &str, mi: &ModuleInfo) -> String {
             let ram = format!("lcc_h32{}_{}", if irq { "i" } else { "" }, mi.tag);
             let core = mi.helper_name(Helper::A32(1, irq));
             match code {
+                0 if !irq => arith::mul32(name).replace('~', &ram),
                 0 => format!(
                     "{name}:\n  stz.w {ram}\n  stz.w {ram}+2\n{name}_loop:\n  lda.b $1c\n  ora.b $1e\n  beq {name}_done\n  lsr.b $1e\n  ror.b $1c\n  bcc {name}_skip\n  clc\n  lda.w {ram}\n  adc.b $18\n  sta.w {ram}\n  lda.w {ram}+2\n  adc.b $1a\n  sta.w {ram}+2\n{name}_skip:\n  asl.b $18\n  rol.b $1a\n  bra {name}_loop\n{name}_done:\n  lda.w {ram}\n  ldx.w {ram}+2\n  rtl\n"
                 ),
                 // Unsigned divide: quotient in $18/$1a, remainder in ram.
-                1 => format!(
-                    "{name}:\n  stz.w {ram}\n  stz.w {ram}+2\n  ldy.w #$0020\n{name}_loop:\n  asl.b $18\n  rol.b $1a\n  rol.w {ram}\n  rol.w {ram}+2\n  lda.w {ram}\n  sec\n  sbc.b $1c\n  tax\n  lda.w {ram}+2\n  sbc.b $1e\n  bcc {name}_skip\n  sta.w {ram}+2\n  stx.w {ram}\n  inc.b $18\n{name}_skip:\n  dey\n  bne {name}_loop\n  lda.b $18\n  ldx.b $1a\n  rtl\n"
-                ),
+                1 => arith::divu32(name, !irq).replace('~', &ram),
                 3 => format!("{name}:\n  jsl {core}\n  lda.w {ram}\n  ldx.w {ram}+2\n  rtl\n"),
                 // Signed: magnitudes, then signs (quotient: a^b; remainder: a).
                 _ => {
