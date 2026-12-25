@@ -1,5 +1,5 @@
-/* <stdio.h>: text to a string, or, a character at a time, to putchar, which a
-   program defines to put it on its screen. No floating point. */
+/* <stdio.h>: text to a string, or, a character at a time, to putchar: that of
+   console.c, or one that the program defines. No floating point. */
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -219,6 +219,3 @@ int puts(const char *s) {
   putchar('\n');
   return 0;
 }
-
-/* Nowhere, until the program has one of its own. */
-int putchar(int c) { return c; }

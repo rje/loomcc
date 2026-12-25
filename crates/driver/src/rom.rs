@@ -29,6 +29,7 @@ const OWN_C: &[(&str, &str)] = &[
     ("string.c", include_str!("../runtime/string.c")),
     ("stdlib.c", include_str!("../runtime/stdlib.c")),
     ("stdio.c", include_str!("../runtime/stdio.c")),
+    ("console.c", include_str!("../runtime/console.c")),
 ];
 
 pub fn add_own_library(pp: &mut loomcc_pp::Options) {

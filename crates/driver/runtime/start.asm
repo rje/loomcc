@@ -34,6 +34,9 @@ lcc_direct_interrupt dsb 48
 .RAMSECTION "lcc.interrupt" BANK $7E SLOT 2 KEEP
 lcc_handler dsb 4
 lcc_in_interrupt dsb 2
+; The text screen (console.c): where, and whether it changed.
+lcc_text dsb 2
+lcc_text_changed dsb 2
 .ENDS
 
 ; Variables with an initial value: here, copied from "glob.data".
@@ -217,6 +220,11 @@ lcc_vblank:
   inc.w lcc_in_interrupt
   lda.w #lcc_direct_interrupt
   tcd
+  lda.w lcc_text_changed
+  beq +
+  stz.w lcc_text_changed
+  jsl lcc_show_text
++:
   lda.w lcc_handler
   ora.w lcc_handler+2
   beq +
@@ -242,6 +250,26 @@ lcc_call_handler:
   lda.w lcc_handler
   dec a
   pha
+  rtl
+
+; 28 rows of 32 characters to $0400 of video memory, with channel 7.
+lcc_show_text:
+  lda.w #$400
+  sta.l $002116
+  lda.w #$1801
+  sta.l $004370
+  lda.w lcc_text
+  sta.l $004372
+  lda.w #$700
+  sta.l $004375
+  sep #$20
+  lda.b #$80
+  sta.l $002115
+  lda.b #$7e
+  sta.l $004374
+  lda.b #$80
+  sta.l $00420b
+  rep #$20
   rtl
 
 lcc_read_pads:

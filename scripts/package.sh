@@ -28,7 +28,8 @@ for bin in loomcc loomcc-emu; do
   esac
 done
 cp pvsneslib/loomcc_rules "dist/$dir/pvsneslib/"
-cp docs/PVSNESLIB.md "dist/$dir/docs/"
+cp docs/PVSNESLIB.md docs/STANDALONE.md "dist/$dir/docs/"
+cp -r examples "dist/$dir/"
 cp README.md CHANGELOG.md LICENSE "dist/$dir/"
 scripts/licenses.sh > "dist/$dir/LICENSES-dependencies.txt"
 cd dist

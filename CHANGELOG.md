@@ -11,6 +11,9 @@ First release for PVSnesLib projects.
   of loomcc's own (`crates/asm`) that read PVSnesLib's sources; neither WLA-DX nor
   a built PVSnesLib is needed. `LOOMCC_LINK=1` does it in a project's Makefile. All
   72 examples and the six games work this way.
+- `--standalone` makes a ROM without PVSnesLib: loomcc's own start-up code, `<string.h>`,
+  `<stdlib.h>` and `<stdio.h>`, and `<snesio.h>` with the registers, joypads, DMA and a
+  text screen; see [docs/STANDALONE.md](docs/STANDALONE.md).
 - `asm("...")` between the C, with the program's own names, and `#embed` for files as
   data.
 - One self-contained program: the standard headers are built in. New options:

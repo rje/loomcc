@@ -33,7 +33,8 @@ The rules also show loomcc the project's `.asm` files. A C function that none
 of them names can only be called from C, so loomcc may inline it everywhere and
 drop it, as if it were `static`. If something else calls a C function by name,
 such as an `.obj` file you link, the linker reports it as missing: add
-`--export=name` to `LOOMCCFLAGS`.
+`--export=name` to `LOOMCCFLAGS`. Variables that nothing uses are left out in the same
+way, so a debugger does not find them.
 
 To go back to 816-tcc, put the old `include` line back.
 

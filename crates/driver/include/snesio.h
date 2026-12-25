@@ -29,9 +29,16 @@ extern uint16_t snes_pressed[2];
 /* Waits for the next vertical blanking: video memory can be written then. */
 void snes_wait(void);
 /* Calls a function at the start of each vertical blanking (0: none). A blanking
-   that comes while the function still runs only counts as a frame. */
+   that comes while the function still runs, or in the middle of a copy below,
+   only counts as a frame. */
 void nmiSet(void (*handler)(void));
 #define snes_on_vblank(handler) nmiSet(handler)
+
+/* A text screen: white on black, 32 characters by 28, on layer 1 in mode 0.
+   Then printf, puts and putchar write there (at the next vertical blanking);
+   a program with a putchar of its own has them write where it wants. */
+void snes_console(void);
+void snes_at(uint8_t column, uint8_t row);
 
 /* Copies by DMA, in vertical blanking or while the screen is off (INIDISP =
    0x80). `from` may not cross the end of a bank; 0 bytes are 65536. */

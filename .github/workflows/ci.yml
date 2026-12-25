@@ -32,6 +32,9 @@ jobs:
       - run: mkdir -p "$PVSNESLIB_HOME"
       - run: cargo build --workspace --all-targets
       - run: cargo test --workspace
+      # Every test that runs, as a ROM made by loomcc alone (--standalone).
+      - run: cargo build --release -p loomcc -p loomcc-tests
+      - run: target/release/loomcc-tests --modes own -j 4
 
   lint:
     name: format, clippy, oldest Rust

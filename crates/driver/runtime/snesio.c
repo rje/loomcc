@@ -7,6 +7,10 @@ uint16_t snes_pressed[2];
 /* Those of the next snes_wait(). */
 volatile uint16_t snes_pressed_next[2];
 
+/* While it is not 0, an interrupt leaves video memory alone (start.asm): it
+   would change the address in the middle of a copy. */
+extern volatile uint16_t lcc_in_interrupt;
+
 static void dma(uint8_t how, uint8_t port, const void *from, uint16_t bytes) {
   DMAP(0) = how;
   BBAD(0) = port;
@@ -17,24 +21,32 @@ static void dma(uint8_t how, uint8_t port, const void *from, uint16_t bytes) {
 }
 
 void snes_to_vram(uint16_t word_address, const void *from, uint16_t bytes) {
+  lcc_in_interrupt++;
   VMAIN = 0x80;
   VMADD = word_address;
   dma(1, 0x18, from, bytes);
+  lcc_in_interrupt--;
 }
 
 void snes_to_cgram(uint8_t color, const void *from, uint16_t bytes) {
+  lcc_in_interrupt++;
   CGADD = color;
   dma(0, 0x22, from, bytes);
+  lcc_in_interrupt--;
 }
 
 void snes_to_oam(const void *from) {
+  lcc_in_interrupt++;
   OAMADD = 0;
   dma(0, 0x04, from, 544);
+  lcc_in_interrupt--;
 }
 
 void snes_fill_vram(uint16_t word_address, uint16_t value, uint16_t words) {
+  lcc_in_interrupt++;
   VMAIN = 0x80;
   VMADD = word_address;
   while (words--)
     VMDATA = value;
+  lcc_in_interrupt--;
 }

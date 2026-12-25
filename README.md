@@ -36,6 +36,24 @@ export PVSNESLIB_HOME=$PWD/pvsneslib
 loomcc game.c art.asm --title="MY GAME" -o game.sfc
 ```
 
+Or without PVSnesLib: `--standalone` uses loomcc's own small library, with the C
+functions that need no operating system, the hardware's registers and a text screen.
+
+```c
+#include <snesio.h>
+#include <stdio.h>
+int main(void) {
+  snes_console();
+  printf("Hello from C on the SNES!\n");
+}
+```
+
+```sh
+loomcc --standalone hello.c -o hello.sfc
+```
+
+[docs/STANDALONE.md](docs/STANDALONE.md) says what is in it.
+
 ## Status
 
 loomcc is young (written from September 2026 on). PVSnesLib projects are its
