@@ -172,12 +172,14 @@ fn short_loops(f: &Func) -> (Vec<Option<usize>>, HashMap<(usize, String), usize>
 pub fn inline_call(f: &mut Func, bi: usize, k: usize, g: &Func) {
     let call = f.blocks[bi].insts[k].clone();
     let Inst::Call { dst, args, sret, place: call_place, .. } = call else { return };
+    // (Functions of loomcc's own have no lines: that of the call.)
+    let from = |p: Place| p.or(call_place);
     // Registers, slots and blocks of the copy.
     let rbase = f.vregs.len() as u32;
     for (i, t) in g.vregs.iter().enumerate() {
         f.vregs.push(*t);
         f.signed.push(g.signed.get(i).copied().unwrap_or(false));
-        f.places.push(g.places.get(i).copied().unwrap_or_default());
+        f.places.push(from(g.places.get(i).copied().unwrap_or_default()));
     }
     let sbase = f.slots.len() as u32;
     for s in &g.slots {
@@ -231,7 +233,7 @@ pub fn inline_call(f: &mut Func, bi: usize, k: usize, g: &Func) {
             },
             offset: a.offset,
             index: a.index.map(|(x, s)| (r(x), s)),
-            place: a.place,
+            place: from(a.place),
         }
     };
     let map_op = |o: &Operand| -> Operand {
@@ -256,7 +258,7 @@ pub fn inline_call(f: &mut Func, bi: usize, k: usize, g: &Func) {
                 Inst::Store { addr, src, ty, volatile } => Inst::Store { addr: map_addr(addr), src: map_op(src), ty: *ty, volatile: *volatile },
                 Inst::Lea { dst, addr } => Inst::Lea { dst: r(*dst), addr: map_addr(addr) },
                 Inst::Call { dst, callee, args, arg_tys, arg_kinds, sret, place } => Inst::Call {
-                    place: *place,
+                    place: from(*place),
                     arg_kinds: arg_kinds.clone(),
                     dst: dst.map(r),
                     callee: match callee {
@@ -287,7 +289,7 @@ pub fn inline_call(f: &mut Func, bi: usize, k: usize, g: &Func) {
             }
             Term::Unreachable => Term::Unreachable,
         };
-        f.blocks.push(Block { insts, term, place: b.place });
+        f.blocks.push(Block { insts, term, place: from(b.place) });
     }
 }
 

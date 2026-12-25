@@ -1,7 +1,7 @@
 {
  "actor_body_step": {
-  "bytes": 1533,
-  "instructions": 2075
+  "bytes": 1529,
+  "instructions": 2071
  },
  "animation_pass": {
   "bytes": 158,
@@ -80,8 +80,8 @@
   "instructions": 1312
  },
  "micro_switch": {
-  "bytes": 437,
-  "instructions": 1547
+  "bytes": 433,
+  "instructions": 1478
  },
  "movement_box_blocked": {
   "bytes": 281,
@@ -108,8 +108,8 @@
   "instructions": 727
  },
  "player_tick": {
-  "bytes": 4343,
-  "instructions": 3262
+  "bytes": 4333,
+  "instructions": 3251
  },
  "scene_trigger_scan": {
   "bytes": 159,

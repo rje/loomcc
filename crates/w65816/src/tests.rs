@@ -159,14 +159,24 @@ fn arguments_pvsneslib_reads_too_high_are_there() {
              void setModeHdmaGradient(u8); void oamMetaDraw8(u16, int, int, u8 *, u16); void consoleSetTextPal(u8, u8 *, u8); void consoleSetvwTextMapAttr(u8);
              void other(u8); u8 *p; void f(void) {{ {call}; }}"
         )]);
-        body(&a, "f").iter().take_while(|l| !l.starts_with("jsl")).filter(|l| l.starts_with('p')).count()
+        // (In bytes.)
+        let (mut bytes, mut wide) = (0, true);
+        for l in body(&a, "f").iter().take_while(|l| !l.starts_with("jsl")) {
+            match l.split(['.', ' ']).next().unwrap() {
+                "sep" => wide = false,
+                "rep" => wide = true,
+                "pha" => bytes += 1 + wide as u32,
+                "pea" | "pei" => bytes += 2,
+                _ => {}
+            }
+        }
+        bytes
     };
     assert_eq!(pushes("other(3)"), 1);
     assert_eq!(pushes("setModeHdmaGradient(3)"), 2);
     assert_eq!(pushes("consoleSetvwTextMapAttr(3)"), 2);
-    // A pointer is two pushes.
-    assert_eq!(pushes("consoleSetTextPal(1, p, 3)"), 5);
-    assert_eq!(pushes("oamMetaDraw8(1, 2, 3, p, 4)"), 7);
+    assert_eq!(pushes("consoleSetTextPal(1, p, 3)"), 7);
+    assert_eq!(pushes("oamMetaDraw8(1, 2, 3, p, 4)"), 14);
 }
 
 #[test]

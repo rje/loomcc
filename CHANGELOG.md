@@ -42,6 +42,9 @@ First release for PVSnesLib projects.
 - `-Os` makes smaller code than `-O2`.
 - Loops with `u8` counters are as good as with `u16` ones: the counter is masked
   only where it can wrap. A call right before a return is a jump.
+- `oamSet`, `oamSetXY`, `oamSetEx` and four more sprite functions of PVSnesLib are part of the code
+  that uses them: a game that draws many sprites with them ran 1.9 times as fast.
+  `-fno-builtin` calls the library's.
 - 32-bit multiplication and division use the CPU's multiplier and divider and
   are several times as fast; `(long)x * y` of two words, signed or not, has a
   routine of its own that takes about 150 cycles. A game with a lot of

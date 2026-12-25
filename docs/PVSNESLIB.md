@@ -88,6 +88,12 @@ the type decides (`u8 k; k < 256`), a shift by more bits than there are, `if (x 
 an index outside its array, a value read before there is one, a function that may end
 without its result.
 
+**Sprites**: `oamSet`, `oamSetXY`, `oamSetEx`, `oamSetVisible`, `oamSetAttr`, `oamSetGfxOffset` and
+`oamFlip` do not call PVSnesLib. loomcc has these seven itself, puts them into the code around
+them and leaves out what the arguments make needless; a sprite costs less than half as much. They
+write the same bytes to `oamMemory`. If your PVSnesLib has changed ones, use `-fno-builtin`.
+(`-O0` calls the library, too.)
+
 **Floating point**: `float` and `double` are both IEEE single precision (816-tcc has them in 4 bytes
 too, in another format, so assembly made for its floats does not fit), and loomcc's `<math.h>` has
 `sqrtf`, `sinf`, `powf` and the rest. The CPU can do none of this: an addition or a multiplication

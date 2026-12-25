@@ -29,6 +29,8 @@ options:
   -nostdinc             leave out loomcc's own standard headers
   -O0, -O1, -O2         optimisation level (default -O2; -O3 is the same)
   -Os                   smaller code, a little slower
+  -fno-builtin          call PVSnesLib's oamSet, oamSetXY, ... instead of using
+                        loomcc's own, which do the same in less time
   -std=STANDARD         accepted for c89 to c17; loomcc always compiles C17
   -g                    label the code with the C lines it comes from, for a
                         debugger or loomcc-emu's --profile; the code stays the same
@@ -95,6 +97,8 @@ pub struct Args {
     pub quiet: crate::Quiet,
     /// -g: label code with the lines it comes from.
     pub places: bool,
+    /// Not with `-fno-builtin`.
+    pub builtin: bool,
     /// Where to write what takes how many bytes.
     pub report: Option<PathBuf>,
     /// Where to write the assembly of a ROM.
@@ -158,6 +162,7 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
         small: false,
         quiet: Default::default(),
         places: false,
+        builtin: true,
         report: None,
         listing: None,
         warnings_are_errors: false,
@@ -289,6 +294,8 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     "--generated-header" => a.ignore_header = true,
                     "-w" => a.quiet.all = true,
                     "-g" => a.places = true,
+                    "-fno-builtin" => a.builtin = false,
+                    "-fbuiltin" => a.builtin = true,
                     "-Werror" => a.warnings_are_errors = true,
                     "-MMD" | "-MD" => deps = true,
                     "-F" | "-ansi" | "-pedantic" => {}

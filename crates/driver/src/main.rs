@@ -179,6 +179,7 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
             public: public.as_ref(),
             quiet: args.quiet,
             places: args.places,
+            replace_library: args.builtin,
             in_assembly: &in_assembly,
         })
     };
