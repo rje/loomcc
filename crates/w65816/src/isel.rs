@@ -155,6 +155,7 @@ pub enum Helper {
 pub type Entries = std::collections::BTreeMap<usize, [Option<VReg>; 3]>;
 
 pub struct Gen<'a> {
+    pub by: Order,
     /// Asked for: each edge to such a block loads what is missing.
     pub entries: Entries,
     /// What the heads of loops load first into a register nothing else was
@@ -257,6 +258,7 @@ impl<'a> Gen<'a> {
         let once = defs.iter().map(|&n| n == 1).collect();
         Gen {
             entries: Entries::new(),
+            by: Order::default(),
             first: Entries::new(),
             broken: false,
             heads: vec![],
@@ -809,7 +811,7 @@ impl<'a> Gen<'a> {
         let f = self.f;
         // Block order: as numbered, skipping unreachable blocks.
         let reach = reachable(f);
-        self.order = layout(f, &reach);
+        self.order = layout(f, &reach, self.by);
         let mi = self.mi;
         let info = mi.funcs.get(&f.name).expect("function info");
         if let Some(size) = self.dynf {
@@ -4988,41 +4990,67 @@ pub fn reachable(f: &Func) -> Vec<bool> {
     seen
 }
 
+/// How blocks are ordered.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Order {
+    /// As numbered.
+    #[default]
+    Numbers,
+    /// A loop is done before what is outside it goes on, ...
+    Loops,
+    /// ... and a block is followed by one of its own loop if there is one, ...
+    Inside,
+    /// ... or a loop is not left at all as long as there are more.
+    Whole,
+}
+
+impl Order {
+    pub const ALL: [Order; 4] = [Order::Numbers, Order::Loops, Order::Inside, Order::Whole];
+}
+
 /// Block order: greedy traces so a block's preferred successor follows it
 /// (the taken side of a two-way branch is the one not placed yet, so loop
 /// latches fall out of the loop and `if` bodies fall through).
-pub fn layout(f: &Func, reach: &[bool]) -> Vec<usize> {
+pub fn layout(f: &Func, reach: &[bool], by: Order) -> Vec<usize> {
     let n = f.blocks.len();
     let mut placed = vec![false; n];
     let mut order = Vec::new();
     let preds = f.preds();
-    for start in 0..n {
-        if placed[start] || !reach[start] {
-            continue;
-        }
-        let mut b = start;
+    let loops = if by == Order::Numbers { vec![] } else { crate::analysis::loops(f) };
+    let mut around: Vec<Vec<usize>> = vec![vec![]; n];
+    loops.iter().enumerate().for_each(|(l, body)| body.iter().for_each(|&b| around[b].push(l)));
+    let mut start = Some(0);
+    while let Some(first) = start {
+        let mut b = first;
         loop {
             placed[b] = true;
             order.push(b);
+            let left = |c: &BlockId| by == Order::Inside && around[b].first().is_some_and(|&l| !loops[l].contains(&(c.0 as usize)));
             let next = match &f.blocks[b].term {
                 Term::Jmp(t) => Some(*t),
                 Term::Br { t, f: fb, .. } | Term::BrCmp { t, f: fb, .. } => {
                     // Prefer the successor with no other unplaced
                     // predecessor, then the true side.
                     let cands = [*t, *fb];
-                    cands.iter().copied().filter(|c| !placed[c.0 as usize]).min_by_key(|c| preds[c.0 as usize].iter().filter(|p| !placed[p.0 as usize]).count())
+                    let open = |c: &BlockId| preds[c.0 as usize].iter().filter(|p| !placed[p.0 as usize]).count();
+                    cands.iter().copied().filter(|c| !placed[c.0 as usize]).min_by_key(|c| (left(c), open(c)))
                 }
                 _ => None,
             };
             // A join block waits until its earlier predecessors (the other
             // arm of an if) are placed, so both arms reach it with short
             // branches.
-            let next = next.filter(|c| preds[c.0 as usize].iter().all(|p| placed[p.0 as usize] || p.0 >= c.0 || p.0 as usize == b));
+            let next = next.map(|c| c.0 as usize).filter(|&c| preds[c].iter().all(|p| placed[p.0 as usize] || p.0 as usize >= c || p.0 as usize == b));
+            let done = |l: &usize| loops[*l].iter().all(|&x| placed[x] || !reach[x]);
+            let next = next.filter(|c| by != Order::Whole || around[b].iter().all(|l| loops[*l].contains(c) || done(l)));
             match next {
-                Some(nb) if !placed[nb.0 as usize] && reach[nb.0 as usize] => b = nb.0 as usize,
+                Some(c) if !placed[c] && reach[c] => b = c,
                 _ => break,
             }
         }
+        let open = |b: &usize| !placed[*b] && reach[*b];
+        let near = around[b].iter().find_map(|&l| loops[l].iter().copied().filter(open).min());
+        start = near.or_else(|| (0..n).find(open));
     }
     order
 }

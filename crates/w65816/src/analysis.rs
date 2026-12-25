@@ -169,80 +169,105 @@ pub fn pointer_bases(f: &Func) -> Vec<bool> {
     v
 }
 
-/// Loop depth of each block (for weighting), from back edges in block order.
+/// A function's blocks in the order they run in, and its loops.
+struct Nest {
+    /// Blocks before those they go to, but for loops.
+    order: Vec<usize>,
+    /// The place of each block there.
+    pos: Vec<usize>,
+    succs: Vec<Vec<usize>>,
+    /// The place of each loop's head, and whether each place is in the loop:
+    /// inner loops first.
+    loops: Vec<(usize, Vec<bool>)>,
+}
+
+/// The blocks of each loop, inner loops first.
+pub fn loops(f: &Func) -> Vec<Vec<usize>> {
+    let n = Nest::of(f);
+    n.loops.iter().map(|(_, body)| (0..body.len()).filter(|&k| body[k]).map(|k| n.order[k]).collect()).collect()
+}
+
+impl Nest {
+    fn of(f: &Func) -> Nest {
+        let nb = f.blocks.len();
+        let succs: Vec<Vec<usize>> = f.blocks.iter().map(|b| b.term.succs().iter().map(|s| s.0 as usize).collect()).collect();
+        // Blocks before those they go to, but for loops.
+        let mut order = Vec::new();
+        let mut seen = vec![false; nb];
+        let mut work = vec![(0usize, 0usize)];
+        seen[0] = true;
+        while let Some((b, k)) = work.last_mut() {
+            if let Some(&s) = succs[*b].get(*k) {
+                *k += 1;
+                if !std::mem::replace(&mut seen[s], true) {
+                    work.push((s, 0));
+                }
+            } else {
+                order.push(*b);
+                work.pop();
+            }
+        }
+        order.reverse();
+        let mut pos = vec![usize::MAX; nb];
+        order.iter().enumerate().for_each(|(k, &b)| pos[b] = k);
+        let mut preds: Vec<Vec<usize>> = vec![vec![]; nb];
+        order.iter().for_each(|&b| succs[b].iter().for_each(|&s| preds[s].push(b)));
+        // Dominators, by place in the order.
+        let mut dom = vec![usize::MAX; order.len()];
+        dom[0] = 0;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for k in 1..order.len() {
+                let mut d = usize::MAX;
+                for p in preds[order[k]].iter().map(|&p| pos[p]).filter(|&p| dom[p] != usize::MAX) {
+                    let mut p = p;
+                    while d != usize::MAX && p != d {
+                        if p > d {
+                            p = dom[p];
+                        } else {
+                            d = dom[d];
+                        }
+                    }
+                    d = p;
+                }
+                changed |= dom[k] != d;
+                dom[k] = d;
+            }
+        }
+        let dominates = |a: usize, mut b: usize| {
+            while b > a {
+                b = dom[b];
+            }
+            a == b
+        };
+        // The loops, by the place of their heads: the blocks from which a way back
+        // is reached.
+        let mut loops: Vec<(usize, Vec<bool>)> = Vec::new();
+        for h in (0..order.len()).rev() {
+            let mut body = vec![false; order.len()];
+            let mut work: Vec<usize> = preds[order[h]].iter().map(|&p| pos[p]).filter(|&p| dominates(h, p)).collect();
+            if work.is_empty() {
+                continue;
+            }
+            body[h] = true;
+            while let Some(b) = work.pop() {
+                if !std::mem::replace(&mut body[b], true) {
+                    work.extend(preds[order[b]].iter().map(|&p| pos[p]));
+                }
+            }
+            loops.push((h, body));
+        }
+        loops.sort_by_key(|(_, body)| body.iter().filter(|b| **b).count());
+        Nest { order, pos, succs, loops }
+    }
+}
+
 /// About how often each block runs, in sixteenths of a call: a branch goes
 /// either way alike, but stays in its loop seven times out of eight.
 pub fn frequency(f: &Func) -> Vec<u32> {
     let nb = f.blocks.len();
-    let succs: Vec<Vec<usize>> = f.blocks.iter().map(|b| b.term.succs().iter().map(|s| s.0 as usize).collect()).collect();
-    // Blocks before those they go to, but for loops.
-    let mut order = Vec::new();
-    let mut seen = vec![false; nb];
-    let mut work = vec![(0usize, 0usize)];
-    seen[0] = true;
-    while let Some((b, k)) = work.last_mut() {
-        if let Some(&s) = succs[*b].get(*k) {
-            *k += 1;
-            if !std::mem::replace(&mut seen[s], true) {
-                work.push((s, 0));
-            }
-        } else {
-            order.push(*b);
-            work.pop();
-        }
-    }
-    order.reverse();
-    let mut pos = vec![usize::MAX; nb];
-    order.iter().enumerate().for_each(|(k, &b)| pos[b] = k);
-    let mut preds: Vec<Vec<usize>> = vec![vec![]; nb];
-    order.iter().for_each(|&b| succs[b].iter().for_each(|&s| preds[s].push(b)));
-    // Dominators, by place in the order.
-    let mut dom = vec![usize::MAX; order.len()];
-    dom[0] = 0;
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for k in 1..order.len() {
-            let mut d = usize::MAX;
-            for p in preds[order[k]].iter().map(|&p| pos[p]).filter(|&p| dom[p] != usize::MAX) {
-                let mut p = p;
-                while d != usize::MAX && p != d {
-                    if p > d {
-                        p = dom[p];
-                    } else {
-                        d = dom[d];
-                    }
-                }
-                d = p;
-            }
-            changed |= dom[k] != d;
-            dom[k] = d;
-        }
-    }
-    let dominates = |a: usize, mut b: usize| {
-        while b > a {
-            b = dom[b];
-        }
-        a == b
-    };
-    // The loops, by the place of their heads: the blocks from which a way back
-    // is reached.
-    let mut loops: Vec<(usize, Vec<bool>)> = Vec::new();
-    for h in (0..order.len()).rev() {
-        let mut body = vec![false; order.len()];
-        let mut work: Vec<usize> = preds[order[h]].iter().map(|&p| pos[p]).filter(|&p| dominates(h, p)).collect();
-        if work.is_empty() {
-            continue;
-        }
-        body[h] = true;
-        while let Some(b) = work.pop() {
-            if !std::mem::replace(&mut body[b], true) {
-                work.extend(preds[order[b]].iter().map(|&p| pos[p]));
-            }
-        }
-        loops.push((h, body));
-    }
-    loops.sort_by_key(|(_, body)| body.iter().filter(|b| **b).count());
+    let Nest { order, pos, succs, loops } = Nest::of(f);
     let share: Vec<Vec<f64>> = (0..order.len())
         .map(|k| {
             let to = &succs[order[k]];

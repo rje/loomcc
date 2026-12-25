@@ -38,6 +38,7 @@ pub fn finish(m: &mut Module, small: bool, check: bool) {
         signed_by_flipping(f);
         use_low_bytes(f);
         use_widened(f);
+        crate::bits::flip(f);
         crate::bits::shift_by_swapping(f);
         crate::bits::widen_loosely(f);
         crate::copy::propagate(f);

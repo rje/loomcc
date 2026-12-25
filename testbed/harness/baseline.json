@@ -8,19 +8,19 @@
   "instructions": 1826
  },
  "board_drop": {
-  "bytes": 1254,
-  "instructions": 2462
+  "bytes": 1237,
+  "instructions": 2445
  },
  "board_fill": {
   "bytes": 758,
   "instructions": 2458
  },
  "board_fit": {
-  "bytes": 274,
-  "instructions": 2340
+  "bytes": 272,
+  "instructions": 2322
  },
  "board_paint": {
-  "bytes": 968,
+  "bytes": 967,
   "instructions": 1836
  },
  "body_probe_x": {
@@ -36,8 +36,8 @@
   "instructions": 3310
  },
  "camera_follow": {
-  "bytes": 2008,
-  "instructions": 2755
+  "bytes": 1986,
+  "instructions": 2756
  },
  "contact_scan": {
   "bytes": 266,
@@ -56,16 +56,16 @@
   "instructions": 901
  },
  "micro_index": {
-  "bytes": 255,
-  "instructions": 1684
+  "bytes": 251,
+  "instructions": 1668
  },
  "micro_loops": {
   "bytes": 235,
   "instructions": 1711
  },
  "micro_math": {
-  "bytes": 575,
-  "instructions": 2079
+  "bytes": 573,
+  "instructions": 2078
  },
  "micro_muldiv": {
   "bytes": 624,
@@ -84,8 +84,8 @@
   "instructions": 1478
  },
  "movement_box_blocked": {
-  "bytes": 281,
-  "instructions": 3127
+  "bytes": 279,
+  "instructions": 3103
  },
  "oam_batch": {
   "bytes": 713,
@@ -108,8 +108,8 @@
   "instructions": 727
  },
  "player_tick": {
-  "bytes": 4333,
-  "instructions": 3251
+  "bytes": 4291,
+  "instructions": 3247
  },
  "scene_trigger_scan": {
   "bytes": 159,
@@ -120,8 +120,8 @@
   "instructions": 2293
  },
  "surface_flush": {
-  "bytes": 595,
-  "instructions": 1909
+  "bytes": 589,
+  "instructions": 1889
  },
  "witness_hash": {
   "bytes": 106,

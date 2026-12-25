@@ -387,17 +387,24 @@ const RODATA_SECTION: u32 = 2048;
 fn generate<'a>(f: &'a Func, a: &'a Alloc, mi: &'a ModuleInfo, prefix: String, abi_entry: bool, volatile: &HashSet<String>, fast: bool) -> Gen<'a> {
     let weights = analysis::frequency(f);
     let around = std::rc::Rc::new(isel::Around::of(f, a));
-    let run = |entries: isel::Entries| {
+    let run = |by: isel::Order, entries: isel::Entries| {
         let mut g = Gen::new(f, a, mi, &around, prefix.clone());
-        g.entries = entries;
+        (g.by, g.entries) = (by, entries);
         g.gen_function(abi_entry);
         let mut lines = g.lines.clone();
         peephole(&mut lines, volatile);
         tidy::tidy(&mut lines, volatile, tidy::Outside { results: tidy::results(f, abi_entry), taken: &mi.taken });
+        relax_branches(&mut lines, &mut 0);
         let cost = if fast { clocks(&lines, &format!("__{prefix}b"), &weights) } else { code_bytes(&lines) as u64 };
         (g, cost)
     };
-    let (mut best, mut cost) = run(Default::default());
+    let (mut best, mut cost) = run(Default::default(), Default::default());
+    for by in isel::Order::ALL.into_iter().skip(1) {
+        let (g, c) = run(by, Default::default());
+        if c < cost {
+            (best, cost) = (g, c);
+        }
+    }
     let mut heads: Vec<usize> = best.first.keys().copied().collect();
     heads.sort_by_key(|&b| std::cmp::Reverse(weights[b]));
     // Each trial writes the whole function again, so a long one gets only its
@@ -417,7 +424,7 @@ fn generate<'a>(f: &'a Func, a: &'a Alloc, mi: &'a ModuleInfo, prefix: String, a
         for way in ways {
             let mut entries = before.clone();
             entries.insert(b, way);
-            let (g, c) = run(entries);
+            let (g, c) = run(best.by, entries);
             lines_left = lines_left.saturating_sub(g.lines.len());
             if !g.broken && g.errors.is_empty() && c < cost {
                 (best, cost) = (g, c);

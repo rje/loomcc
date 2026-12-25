@@ -116,6 +116,8 @@ impl Ones {
                     (BinOp::And, _) => p & q,
                     (BinOp::Or | BinOp::Xor, _) => p | q,
                     (BinOp::Add, _) => above(p | q) & if p + q <= m { fill(p + q) } else { m },
+                    // (Nothing larger than the constant that it is taken from.)
+                    (BinOp::Sub, _) if a.imm().is_some_and(|c| q <= t.zext(c) as u64) => above(p | q) & fill(p),
                     (BinOp::Sub, _) => above(p | q) & m,
                     (BinOp::Mul, _) => match p.checked_mul(q) {
                         Some(0) => 0,
@@ -862,6 +864,21 @@ pub fn shift_by_swapping(f: &mut Func) {
             k += n - 1;
             // What was known of the bits nobody looks at may no longer hold.
             (want, ones) = (demanded(f), Ones::of(f));
+        }
+    }
+}
+
+/// `7 - x` with an `x` from 0 to 7 is `x ^ 7`.
+pub fn flip(f: &mut Func) {
+    let ones = Ones::of(f);
+    for b in 0..f.blocks.len() {
+        for k in 0..f.blocks[b].insts.len() {
+            let Inst::Bin { op: BinOp::Sub, dst, a: Operand::Imm(c), b: x @ Operand::Reg(_) } = &f.blocks[b].insts[k] else { continue };
+            let t = f.ty(*dst);
+            let c = t.zext(*c) as u64;
+            if t.size() <= 2 && c & (c + 1) == 0 && ones.operand_at(x, t, (b, k)) & !c == 0 {
+                f.blocks[b].insts[k] = Inst::Bin { op: BinOp::Xor, dst: *dst, a: x.clone(), b: Operand::Imm(c as i64) };
+            }
         }
     }
 }
