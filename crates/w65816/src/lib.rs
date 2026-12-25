@@ -66,6 +66,8 @@ pub struct ModuleInfo {
     pub nmi_entries: HashSet<String>,
     /// What functions take in registers and direct page (tidy).
     pub taken: HashMap<String, u64>,
+    /// Speed before size: short helpers in line.
+    pub in_line: bool,
 }
 
 impl ModuleInfo {
@@ -204,6 +206,7 @@ impl ModuleInfo {
     pub fn helper_name(&self, h: Helper) -> String {
         let base = match h {
             Helper::Mul16 => "mul16",
+            Helper::MulWordByte => "mulwb",
             Helper::MulU32 => "mulu",
             Helper::MulS32 => "muls",
             Helper::DivU16 => "divu16",
@@ -1090,6 +1093,7 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         clear_bss,
         nmi_entries,
         taken,
+        in_line: opts.copies,
     };
 
     let mut out = String::new();
@@ -1551,6 +1555,11 @@ fn helper_text(h: Helper, name: &str, mi: &ModuleInfo) -> String {
         // bytes. $4216 is valid eight cycles after the write to $4203.
         Helper::Mul16 => format!(
             "{name}:\n  sta.b $18\n  stx.b $1a\n  sep #$20\n  sta.l $004202\n  txa\n  sta.l $004203\n  lda.b $19\n  ora.b $1b\n  bne {name}_wide\n  rep #$20\n  lda.l $004216\n  rtl\n{name}_wide:\n  rep #$20\n  lda.l $004216\n  sta.b $1c\n  sep #$20\n  lda.b $1b\n  beq {name}_a\n  sta.l $004203\n  nop\n  nop\n  nop\n  nop\n  lda.l $004216\n  clc\n  adc.b $1d\n  sta.b $1d\n{name}_a:\n  lda.b $19\n  beq {name}_b\n  sta.l $004202\n  lda.b $1a\n  sta.l $004203\n  nop\n  nop\n  nop\n  nop\n  lda.l $004216\n  clc\n  adc.b $1d\n  sta.b $1d\n{name}_b:\n  rep #$20\n  lda.b $1c\n  rtl\n"
+        ),
+        // A * X with X below 256: the low byte first, and the high one if
+        // there is something in it.
+        Helper::MulWordByte => format!(
+            "{name}:\n  sep #$20\n  sta.l $004202\n  txa\n  sta.l $004203\n  xba\n  bne {name}_wide\n  rep #$20\n  lda.l $004216\n  rtl\n{name}_wide:\n  sta.l $004202\n  rep #$20\n  lda.l $004216\n  sta.b $1c\n  sep #$20\n  txa\n  sta.l $004203\n  lda.b $1d\n  clc\n  adc.l $004216\n  sta.b $1d\n  rep #$20\n  lda.b $1c\n  rtl\n"
         ),
         Helper::MulU32 | Helper::MulS32 => arith::mul_wide(name, h == Helper::MulS32),
         Helper::Mul16Soft => format!(

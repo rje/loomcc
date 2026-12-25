@@ -128,6 +128,8 @@ impl Held {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Helper {
     Mul16,
+    /// A * X where X is a byte.
+    MulWordByte,
     DivU16,
     DivS16,
     JslR10,
@@ -224,6 +226,8 @@ pub struct Around {
     busy: Vec<[bool; 2]>,
     /// See `analysis::magnitude`.
     most: Vec<u32>,
+    /// See `analysis::width`.
+    width: Vec<u32>,
 }
 
 impl Around {
@@ -236,7 +240,7 @@ impl Around {
             [Home::X, Home::Y].map(|h| there.iter().any(|r| al.homes[r.0 as usize] == h))
         };
         let busy = f.blocks.iter().enumerate().map(busy).collect();
-        Around { live, busy, most: crate::analysis::magnitude(f) }
+        Around { live, busy, most: crate::analysis::magnitude(f), width: crate::analysis::width(f) }
     }
 }
 
@@ -1690,8 +1694,25 @@ impl<'a> Gen<'a> {
                 } else if let Some(k) = a.imm() {
                     self.mul_const(&b, k & 0xffff);
                 } else {
-                    self.load_a_x(&a, &b);
-                    self.call_helper(Helper::Mul16);
+                    // The multiplier takes bytes.
+                    let (x, y) = (self.is_byte(&a), self.is_byte(&b));
+                    match (t == IrTy::I8 || x && y, x || y) {
+                        (true, _) if self.mi.in_line && !self.in_interrupt() => {
+                            let (a, b) = if self.fwd(&b) { (&b, &a) } else { (&a, &b) };
+                            self.lda(a, 0);
+                            let s = self.src(b, 0);
+                            self.mul_bytes(&s);
+                        }
+                        (_, true) => {
+                            let (word, byte) = if y { (&a, &b) } else { (&b, &a) };
+                            self.load_a_x(word, byte);
+                            self.call_helper(Helper::MulWordByte);
+                        }
+                        _ => {
+                            self.load_a_x(&a, &b);
+                            self.call_helper(Helper::Mul16);
+                        }
+                    }
                 }
             }
             BinOp::DivU | BinOp::RemU | BinOp::DivS | BinOp::RemS => {
@@ -1787,6 +1808,34 @@ impl<'a> Gen<'a> {
         even && made.next().is_none() && !is_param
     }
 
+    fn in_interrupt(&self) -> bool {
+        self.mi.interrupt_funcs.contains(&self.f.name)
+    }
+
+    /// A 16-bit value below 256.
+    fn is_byte(&self, o: &Operand) -> bool {
+        self.is_clean8(o) || crate::analysis::width_of_operand(o, &self.around.width) <= 8
+    }
+
+    /// A = the low byte of A times that of `s`, in line. (The product is there
+    /// eight cycles after its second factor.)
+    fn mul_bytes(&mut self, s: &Src) {
+        self.begin8();
+        self.i("sta", Mode::Long(Expr::Num(0x4202)));
+        match s {
+            Src::Imm(Expr::Num(n)) => self.i("lda", Mode::Imm(Expr::Num(n & 0xff))),
+            Src::X => self.i("txa", Mode::Implied),
+            Src::Y => self.i("tya", Mode::Implied),
+            s => self.op_src("lda", s),
+        }
+        self.i("sta", Mode::Long(Expr::Num(0x4203)));
+        self.end8();
+        self.ensure16();
+        self.i("nop", Mode::Implied);
+        self.i("lda", Mode::Long(Expr::Num(0x4216)));
+        self.acc = None;
+    }
+
     fn load_a_x(&mut self, a: &Operand, b: &Operand) {
         if self.fwd(b) {
             self.i("tax", Mode::Implied);
@@ -1878,7 +1927,26 @@ impl<'a> Gen<'a> {
         }
         let neg = k > 0x8000 && (0x10000 - k).count_ones() + 1 < k.count_ones();
         let m = if neg { 0x10000 - k } else { k };
+        // Bits to add and bits to subtract: 15 is 16 - 1.
+        let (plus, minus) = match m {
+            _ if m.count_ones() < 3 => (m, 0),
+            _ => {
+                let (p, n) = (((3 * m) & !m) >> 1, (m & !(3 * m)) >> 1);
+                let steps = |p: i64, n: i64| 2 * (63 - (p as u64).leading_zeros()) + 6 * (p | n).count_ones();
+                if steps(p, n) < steps(m, 0) {
+                    (p, n)
+                } else {
+                    (m, 0)
+                }
+            }
+        };
+        let top = 63 - (plus as u64).leading_zeros();
+        let byte = self.is_byte(a) || matches!(a, Operand::Reg(r) if self.f.ty(*r) == IrTy::I8);
+        let steps = 2 * top + 6 * ((plus | minus).count_ones() - 1) + if neg { 5 } else { 0 };
         self.lda(a, 0);
+        if k < 0x100 && byte && steps > 26 && self.mi.in_line && !self.in_interrupt() {
+            return self.mul_bytes(&Src::Imm(w(k)));
+        }
         if m.count_ones() == 1 {
             self.shift_const(BinOp::Shl, m.trailing_zeros());
         } else {
@@ -1890,12 +1958,14 @@ impl<'a> Gen<'a> {
                 }
                 s => s,
             };
-            let top = 63 - (m as u64).leading_zeros();
             for bit in (0..top).rev() {
                 self.i("asl", Mode::Acc);
-                if m >> bit & 1 != 0 {
+                if plus >> bit & 1 != 0 {
                     self.i("clc", Mode::Implied);
                     self.op_src("adc", &s);
+                } else if minus >> bit & 1 != 0 {
+                    self.i("sec", Mode::Implied);
+                    self.op_src("sbc", &s);
                 }
             }
         }
@@ -3188,7 +3258,7 @@ impl<'a> Gen<'a> {
     fn call_helper(&mut self, h: Helper) {
         let h = if self.mi.interrupt_funcs.contains(&self.f.name) {
             match h {
-                Helper::Mul16 => Helper::Mul16Soft,
+                Helper::Mul16 | Helper::MulWordByte => Helper::Mul16Soft,
                 Helper::DivU16 => Helper::DivU16Soft,
                 Helper::DivS16 => Helper::DivS16Soft,
                 o => o,

@@ -318,6 +318,57 @@ pub fn magnitude_of_operand(o: &Operand, most: &[u32]) -> u32 {
     }
 }
 
+/// The value of each 16-bit register is below 2 to this power; 16 if nothing
+/// is known.
+pub fn width(f: &Func) -> Vec<u32> {
+    let mut bits = vec![0u32; f.vregs.len()];
+    f.param_regs.iter().flatten().chain(&f.sret_reg).for_each(|r| bits[r.0 as usize] = 16);
+    loop {
+        let mut changed = false;
+        for i in f.blocks.iter().flat_map(|b| &b.insts) {
+            let Some(d) = i.def() else { continue };
+            let n = if f.ty(d) == IrTy::I16 { width_of(i, &bits).min(16) } else { 16 };
+            if n > bits[d.0 as usize] {
+                bits[d.0 as usize] = n;
+                changed = true;
+            }
+        }
+        if !changed {
+            return bits;
+        }
+    }
+}
+
+pub fn width_of_operand(o: &Operand, bits: &[u32]) -> u32 {
+    match o {
+        Operand::Imm(k) => 16 - (*k as u16).leading_zeros(),
+        Operand::Reg(r) => bits[r.0 as usize],
+        _ => 16,
+    }
+}
+
+fn width_of(i: &Inst, bits: &[u32]) -> u32 {
+    let of = |o: &Operand| width_of_operand(o, bits);
+    match i {
+        Inst::Mov { src, .. } => of(src),
+        Inst::Conv { kind: ConvKind::Zext, from: IrTy::I8, .. } => 8,
+        Inst::Cmp { .. } => 1,
+        Inst::Bin { op, a, b, .. } => match (op, b) {
+            (BinOp::And, _) => of(a).min(of(b)),
+            (BinOp::Or | BinOp::Xor, _) => of(a).max(of(b)),
+            (BinOp::Add, _) => of(a).max(of(b)) + 1,
+            (BinOp::Mul, _) => of(a) + of(b),
+            (BinOp::Shl, Operand::Imm(k @ 0..=15)) => of(a) + *k as u32,
+            (BinOp::ShrU, Operand::Imm(k @ 0..=15)) => of(a).saturating_sub(*k as u32),
+            // (Not by zero: that gives what the hardware gives.)
+            (BinOp::DivU, Operand::Imm(k)) if k & 0xffff != 0 => of(a),
+            (BinOp::RemU, Operand::Imm(k)) if k & 0xffff != 0 => of(a).min(of(b)),
+            _ => 16,
+        },
+        _ => 16,
+    }
+}
+
 fn magnitude_of(i: &Inst, most: &[u32]) -> u32 {
     let of = |o: &Operand| magnitude_of_operand(o, most);
     match i {
