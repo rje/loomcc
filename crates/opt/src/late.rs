@@ -19,10 +19,12 @@ pub fn finish(m: &mut Module, check: bool) {
         single_bits(f);
         shifts_of_constants(f, &m.private, &mut tables);
         crate::licm::reduce(f, 3);
+        crate::widen::scale_once(f);
         offsets_in_place(f);
         whole_products(f);
         crate::bits::shift_once(f, false);
         crate::bits::compare_as_bytes(f);
+        crate::bits::compare_the_byte(f);
         while crate::sink::sink(f) {}
         index_globals(f);
         crate::bits::shift_once(f, true);

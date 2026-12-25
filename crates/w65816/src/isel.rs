@@ -1540,10 +1540,8 @@ impl<'a> Gen<'a> {
         // `x & table[i]` with x in memory: the load first, as its index needs A.
         if let (true, Src::Mem(r, _), Src::Dp(_) | Src::Abs(_)) = (op.commutative(), self.src(&b, 0), self.src(&a, 0)) {
             let addr = self.al.folded[r.0 as usize].clone().unwrap();
-            if self.acc.is_none() || self.acc != Self::val_of(&a, 0) {
-                if self.place_needs_a(&addr) {
-                    std::mem::swap(&mut a, &mut b);
-                }
+            if (self.acc.is_none() || self.acc != Self::val_of(&a, 0)) && self.place_needs_a(&addr) {
+                std::mem::swap(&mut a, &mut b);
             }
         }
         match op {
@@ -2376,8 +2374,7 @@ impl<'a> Gen<'a> {
             if !in_reach(addr.offset) {
                 // (`abs,x` would carry into the next bank.)
                 self.lda(&whole, 0);
-                self.i("clc", Mode::Implied);
-                self.i("adc", Mode::Imm(w(addr.offset)));
+                self.add_const(addr.offset);
                 self.i("tax", Mode::Implied);
                 self.acc = None;
                 self.xv = None;
@@ -2405,8 +2402,7 @@ impl<'a> Gen<'a> {
                 self.acc = None;
                 self.lda(&whole, 0);
                 if !in_reach(addr.offset) {
-                    self.i("clc", Mode::Implied);
-                    self.i("adc", Mode::Imm(w(addr.offset)));
+                    self.add_const(addr.offset);
                 }
                 self.i("sta", Mode::Dp(SCRATCH_PTR));
                 self.acc = None;
@@ -2487,6 +2483,17 @@ impl<'a> Gen<'a> {
             None => false,
         };
         base_needs || idx_needs
+    }
+
+    /// A += n, whatever the carry.
+    fn add_const(&mut self, n: i64) {
+        match n as i16 {
+            n @ -2..=2 => (0..n.abs()).for_each(|_| self.i(if n > 0 { "inc" } else { "dec" }, Mode::Acc)),
+            _ => {
+                self.i("clc", Mode::Implied);
+                self.i("adc", Mode::Imm(w(n)));
+            }
+        }
     }
 
     /// Computes index*scale (+ add) into A.
@@ -2618,8 +2625,7 @@ impl<'a> Gen<'a> {
                 self.acc = None;
                 let s0 = self.src(&Operand::Reg(*p), 0);
                 self.op_src("lda", &s0);
-                self.i("clc", Mode::Implied);
-                self.i("adc", Mode::Imm(w(addr.offset)));
+                self.add_const(addr.offset);
                 self.i("sta", Mode::Dp(SCRATCH_PTR));
                 let s1 = self.src(&Operand::Reg(*p), 1);
                 self.op_src("lda", &s1);
@@ -2846,8 +2852,7 @@ impl<'a> Gen<'a> {
                     None => {
                         self.lda(&Operand::Reg(*p), 0);
                         if addr.offset != 0 {
-                            self.i("clc", Mode::Implied);
-                            self.i("adc", Mode::Imm(w(addr.offset)));
+                            self.add_const(addr.offset);
                         }
                     }
                 }
@@ -2926,8 +2931,7 @@ impl<'a> Gen<'a> {
                         let sp = self.src(&Operand::Reg(*p), 0);
                         self.op_src("lda", &sp);
                         if addr.offset != 0 {
-                            self.i("clc", Mode::Implied);
-                            self.i("adc", Mode::Imm(w(addr.offset)));
+                            self.add_const(addr.offset);
                         }
                     }
                 }
@@ -4021,6 +4025,12 @@ impl<'a> Gen<'a> {
         if let (true, Some(k)) = (eight, bi) {
             self.lda(&a, 0);
             let (mut k, mut cc) = (k, cc);
+            // The sign alone is a bit.
+            if matches!((cc, k), (Cond::LtS | Cond::GeS, 0) | (Cond::GtS | Cond::LeS, 0xff)) {
+                self.i("bit", Mode::Imm(w(0x80)));
+                self.i(if matches!(cc, Cond::LtS | Cond::LeS) { "bne" } else { "beq" }, Mode::Label(lt));
+                return;
+            }
             if cc.is_signed() {
                 self.i("eor", Mode::Imm(w(0x80)));
                 k ^= 0x80;
@@ -4113,7 +4123,7 @@ impl<'a> Gen<'a> {
             let (mut a, mut b, mut cc) = (a, b, cc);
             match (cc, bi) {
                 (Cond::GtS | Cond::LeS, Some(k)) => {
-                    b = Operand::Imm(k + 1 & 0xffff);
+                    b = Operand::Imm((k + 1) & 0xffff);
                     cc = if cc == Cond::GtS { Cond::GeS } else { Cond::LtS };
                 }
                 (Cond::GtS | Cond::LeS, None) if !self.fwd(&a) => {
@@ -4345,9 +4355,9 @@ impl<'a> Gen<'a> {
             let top = if cc.is_signed() { 0x7fff_ffff } else { 0xffff_ffff };
             let k = k & 0xffff_ffff;
             let (cc, k) = match cc {
-                Cond::GtS if k != top => (Cond::GeS, k + 1 & 0xffff_ffff),
+                Cond::GtS if k != top => (Cond::GeS, (k + 1) & 0xffff_ffff),
                 Cond::GtU if k != top => (Cond::GeU, k + 1),
-                Cond::LeS if k != top => (Cond::LtS, k + 1 & 0xffff_ffff),
+                Cond::LeS if k != top => (Cond::LtS, (k + 1) & 0xffff_ffff),
                 Cond::LeU if k != top => (Cond::LtU, k + 1),
                 c => (c, k),
             };

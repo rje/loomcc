@@ -795,3 +795,35 @@ fn merge_range_checks(f: &mut Func, ones: &Ones) -> bool {
     }
     did
 }
+
+/// `if (enemy.life > 0)` with a signed byte that is widened for nothing else:
+/// the byte is compared as it is.
+pub fn compare_the_byte(f: &mut Func) {
+    let (defs, uses) = (def_counts(f), uses(f));
+    let mut bytes = std::collections::HashMap::new();
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let Inst::Conv { kind: ConvKind::Sext, dst, src: src @ Operand::Reg(r), from: IrTy::I8 } = i {
+            if f.ty(*dst) == IrTy::I16 && defs[dst.0 as usize] == 1 && uses[dst.0 as usize] == 1 && defs[r.0 as usize] == 1 {
+                bytes.insert(*dst, src.clone());
+            }
+        }
+    }
+    let narrow = |cc: &Cond, ty: &mut IrTy, a: &mut Operand, b: &mut Operand| {
+        let (Operand::Reg(r), Operand::Imm(k), IrTy::I16) = (&*a, &mut *b, &*ty) else { return };
+        let Some(byte) = bytes.get(r) else { return };
+        if cc.is_signed() && (-128..128).contains(&IrTy::I16.sext(*k)) {
+            *k &= 0xff;
+            (*a, *ty) = (byte.clone(), IrTy::I8);
+        }
+    };
+    for b in &mut f.blocks {
+        for i in &mut b.insts {
+            if let Inst::Cmp { cc, ty, a, b, .. } = i {
+                narrow(cc, ty, a, b);
+            }
+        }
+        if let Term::BrCmp { cc, ty, a, b, .. } = &mut b.term {
+            narrow(cc, ty, a, b);
+        }
+    }
+}

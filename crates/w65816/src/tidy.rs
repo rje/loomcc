@@ -100,6 +100,8 @@ fn effect(mnem: &str, mode: &Mode, narrow: bool, outside: Outside) -> (Set, Set)
         "cmp" => (A | load, NZ | C),
         "cpx" => (X | load, NZ | C),
         "cpy" => (Y | load, NZ | C),
+        // (With a constant only Z changes.)
+        "bit" if matches!(mode, Mode::Imm(_)) => (A, 0),
         "bit" => (A | load, NZ | V),
         "inc" | "dec" if *mode == Mode::Acc => (A, to_a | NZ),
         "asl" | "lsr" if *mode == Mode::Acc => (A, to_a | NZ | C),
