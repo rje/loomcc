@@ -109,42 +109,50 @@ fn insert_after(f: &mut Func, (bi, k): (usize, Option<usize>), insts: Vec<Inst>)
 /// then free, and one shared copy would only cost a move and a word.
 pub fn widen_and_scale(f: &mut Func, recursive: bool) -> bool {
     let mut changed = false;
-    // 1. One zext per 8-bit register.
+    // 1. One zext, and one sext, per 8-bit register.
     let defs = single_defs(f);
-    let mut zexts: HashMap<VReg, u32> = HashMap::new();
-    for b in &f.blocks {
-        for i in &b.insts {
-            if let Inst::Conv { kind: ConvKind::Zext, src: Operand::Reg(r), from: IrTy::I8, dst } = i {
-                if f.ty(*dst) == IrTy::I16 && defs.contains_key(r) {
-                    *zexts.entry(*r).or_default() += 1;
-                }
-            }
+    let mut exts: HashMap<(VReg, bool), u32> = HashMap::new();
+    let ext = |f: &Func, i: &Inst| match i {
+        Inst::Conv { kind: k @ (ConvKind::Zext | ConvKind::Sext), src: Operand::Reg(r), from: IrTy::I8, dst } if f.ty(*dst) == IrTy::I16 => {
+            Some((*r, *k == ConvKind::Sext))
+        }
+        _ => None,
+    };
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let Some(k) = ext(f, i).filter(|(r, _)| defs.contains_key(r)) {
+            *exts.entry(k).or_default() += 1;
         }
     }
-    let mut wide: HashMap<VReg, VReg> = HashMap::new();
+    let mut wide: HashMap<(VReg, bool), VReg> = HashMap::new();
     // A parameter costs a copy into a new home where a local's widening
     // can share its home: widen it once only when used widened often
     // enough to pay for that, and never when the prologue cleans it.
     let params: std::collections::HashSet<VReg> = f.param_regs.iter().flatten().copied().collect();
-    let enough = |r: &VReg, n: u32| match params.contains(r) {
-        true => !recursive && n >= 4,
-        false => n >= 2,
+    let enough = |(r, signed): &(VReg, bool), n: u32| match params.contains(r) {
+        true if !signed => !recursive && n >= 4,
+        _ => n >= 2,
     };
-    let mut order: Vec<VReg> = zexts.iter().filter(|(r, &n)| enough(r, n)).map(|(r, _)| *r).collect();
+    let mut order: Vec<(VReg, bool)> = exts.iter().filter(|(r, &n)| enough(r, n)).map(|(r, _)| *r).collect();
+    // A sign takes four instructions: only where one of the uses comes on
+    // every way to the others, so that no path pays for a use it has not.
+    if order.iter().any(|(_, signed)| *signed) {
+        let idom = crate::copy::dominators(f);
+        order.retain(|&key| {
+            let at: Vec<usize> = (0..f.blocks.len()).filter(|&b| f.blocks[b].insts.iter().any(|i| ext(f, i) == Some(key))).collect();
+            !key.1 || at.iter().any(|&u| at.iter().all(|&v| crate::copy::dominates(&idom, u, v)))
+        });
+    }
     order.sort();
     for r in order {
         let w = f.new_vreg(IrTy::I16);
         wide.insert(r, w);
     }
     if !wide.is_empty() {
-        for b in &mut f.blocks {
-            for i in &mut b.insts {
-                if let Inst::Conv { kind: ConvKind::Zext, src: Operand::Reg(r), from: IrTy::I8, dst } = i {
-                    if let Some(&w) = wide.get(r) {
-                        if f.vregs[dst.0 as usize] == IrTy::I16 {
-                            *i = Inst::Mov { dst: *dst, src: Operand::Reg(w) };
-                        }
-                    }
+        for b in 0..f.blocks.len() {
+            for k in 0..f.blocks[b].insts.len() {
+                let i = &f.blocks[b].insts[k];
+                if let (Some(&w), Some(dst)) = (ext(f, i).and_then(|r| wide.get(&r)), i.def()) {
+                    f.blocks[b].insts[k] = Inst::Mov { dst, src: Operand::Reg(w) };
                 }
             }
         }
@@ -158,14 +166,15 @@ pub fn widen_and_scale(f: &mut Func, recursive: bool) -> bool {
             }
         }
         let idom = crate::copy::dominators(f);
-        let mut places: Vec<((usize, Option<usize>), VReg, VReg)> =
-            wide.iter().map(|(r, w)| (placement(&idom, defs[r], use_at.get(w).map_or(&[][..], |v| &v[..])), *r, *w)).collect();
+        let mut places: Vec<((usize, Option<usize>), (VReg, bool), VReg)> =
+            wide.iter().map(|(r, w)| (placement(&idom, defs[&r.0], use_at.get(w).map_or(&[][..], |v| &v[..])), *r, *w)).collect();
         // Last position first, so earlier positions stay valid; ties (two
         // copies at the start of one block) in register order, so the
         // output does not depend on hash order.
         places.sort_by(|a, b| b.0.cmp(&a.0).then(b.2.cmp(&a.2)));
-        for (at, r, w) in places {
-            insert_after(f, at, vec![Inst::Conv { kind: ConvKind::Zext, dst: w, src: Operand::Reg(r), from: IrTy::I8 }]);
+        for (at, (r, signed), w) in places {
+            let kind = if signed { ConvKind::Sext } else { ConvKind::Zext };
+            insert_after(f, at, vec![Inst::Conv { kind, dst: w, src: Operand::Reg(r), from: IrTy::I8 }]);
         }
         changed = true;
     }

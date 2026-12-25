@@ -5,7 +5,8 @@
 //! 16-bit register whose high byte is always zero; that needs a mask only
 //! after a step that may wrap, and a small range analysis shows that most
 //! cannot. The loop is then the one a `u16` counter gives, and the 16-bit loop
-//! passes apply.
+//! passes apply. An `s8` counter, whose widening takes four instructions, is
+//! kept with its sign extended if no step can wrap.
 //!
 //! `narrow_arithmetic` goes the other way: `s = (u8)(s + x)` on bytes needs no
 //! widening at all, since the high byte of the sum is dropped.
@@ -15,7 +16,6 @@ use std::collections::HashMap;
 
 /// The values a byte register may have (inclusive); None: not reached.
 type Range = Option<(i64, i64)>;
-const ANY: Range = Some((0, 255));
 
 fn join(a: Range, b: Range) -> Range {
     match (a, b) {
@@ -40,47 +40,84 @@ fn step(i: &Inst, r: VReg) -> Option<i64> {
     }
 }
 
-fn constant(i: &Inst) -> Option<i64> {
+/// How a byte is widened: with zeros, or with its sign.
+fn kind(signed: bool) -> ConvKind {
+    if signed {
+        ConvKind::Sext
+    } else {
+        ConvKind::Zext
+    }
+}
+
+fn constant(i: &Inst, signed: bool) -> Option<i64> {
     match i {
-        Inst::Mov { src: Operand::Imm(c), .. } => Some(c & 0xff),
+        Inst::Mov { src: Operand::Imm(c), .. } => Some(if signed { *c as i8 as i64 } else { c & 0xff }),
         _ => None,
     }
 }
 
-fn is_zext_of(i: &Inst, r: VReg) -> Option<VReg> {
+fn is_widened(i: &Inst, r: VReg, signed: bool) -> Option<VReg> {
     match i {
-        Inst::Conv { kind: ConvKind::Zext, src: Operand::Reg(s), from: IrTy::I8, dst } if *s == r => Some(*dst),
+        Inst::Conv { kind: k, src: Operand::Reg(s), from: IrTy::I8, dst } if *s == r && *k == kind(signed) => Some(*dst),
         _ => None,
     }
+}
+
+/// 16-bit registers that only ever hold sign-extended bytes.
+fn signed_bytes(f: &Func) -> Vec<bool> {
+    let mut v = vec![true; f.vregs.len()];
+    for r in f.param_regs.iter().flatten() {
+        v[r.0 as usize] = false;
+    }
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let Some(d) = i.def() {
+            v[d.0 as usize] &= matches!(i, Inst::Conv { kind: ConvKind::Sext, from: IrTy::I8, .. });
+        }
+    }
+    v
 }
 
 struct Counter<'a> {
     f: &'a Func,
     r: VReg,
+    signed: bool,
     /// 16-bit registers that only ever hold widened bytes.
     bytes: &'a [bool],
+    signed_bytes: &'a [bool],
 }
 
 impl Counter<'_> {
+    fn least(&self) -> i64 {
+        if self.signed {
+            -128
+        } else {
+            0
+        }
+    }
+
+    fn any(&self) -> Range {
+        Some((self.least(), self.least() + 255))
+    }
+
     /// The range after block `bi`, and whether each step in it stays a byte.
     fn block(&self, bi: usize, mut v: Range, stays: &mut Vec<bool>) -> Range {
         for i in &self.f.blocks[bi].insts {
             if i.def() != Some(self.r) {
                 continue;
             }
-            v = match (step(i, self.r), constant(i), v) {
+            v = match (step(i, self.r), constant(i, self.signed), v) {
                 (_, _, None) => None,
                 (Some(c), _, Some((lo, hi))) => {
-                    let ok = lo + c >= 0 && hi + c <= 255;
+                    let ok = lo + c >= self.least() && hi + c <= self.least() + 255;
                     stays.push(ok);
                     if ok {
                         Some((lo + c, hi + c))
                     } else {
-                        ANY
+                        self.any()
                     }
                 }
                 (_, Some(c), _) => Some((c, c)),
-                _ => ANY,
+                _ => self.any(),
             };
         }
         v
@@ -96,35 +133,45 @@ impl Counter<'_> {
         }
         // The register itself, or its widening computed since its last change.
         let is_counter = match ty {
-            IrTy::I8 => *x == self.r && (!cc.is_signed() || matches!(cc, Cond::Eq | Cond::Ne)),
+            IrTy::I8 => *x == self.r && (cc.is_signed() == self.signed || matches!(cc, Cond::Eq | Cond::Ne)),
             IrTy::I16 => {
                 let last = |p: &dyn Fn(&Inst) -> bool| b.insts.iter().rposition(p);
                 let wide = last(&|i| i.def() == Some(*x));
-                wide.is_some_and(|k| is_zext_of(&b.insts[k], self.r).is_some() && last(&|i| i.def() == Some(self.r)).is_none_or(|d| d < k))
+                wide.is_some_and(|k| is_widened(&b.insts[k], self.r, self.signed).is_some() && last(&|i| i.def() == Some(self.r)).is_none_or(|d| d < k))
             }
             _ => false,
         };
         if !is_counter {
             return v;
         }
+        let (least, most) = (self.least(), self.least() + 255);
         let (lo, hi) = match with {
+            Operand::Imm(c) if *ty == IrTy::I8 && self.signed => (*c as i8 as i64, *c as i8 as i64),
             Operand::Imm(c) if *ty == IrTy::I8 => (c & 0xff, c & 0xff),
+            Operand::Imm(c) if self.signed => (IrTy::I16.sext(*c), IrTy::I16.sext(*c)),
             Operand::Imm(c) => (*c, *c),
-            Operand::Reg(_) if *ty == IrTy::I8 => (0, 255),
+            Operand::Reg(_) if *ty == IrTy::I8 => (least, most),
             Operand::Reg(o) if self.bytes[o.0 as usize] => (0, 255),
+            Operand::Reg(o) if self.signed_bytes[o.0 as usize] && self.signed => (least, most),
             _ => return v,
         };
         // 16-bit constants out of a byte's range: leave those to folding.
-        if lo < 0 || hi > 256 {
+        if lo < least || hi > 256 {
             return v;
         }
         let taken = t.0 as usize == to;
         let cc = if taken { *cc } else { cc.negate() };
+        // Of a word with its sign extended, an unsigned comparison says
+        // something only if the word is below a number that is not negative.
+        if self.signed && matches!(cc, Cond::LtU | Cond::LeU) && lo >= 0 {
+            return meet(v, 0, if cc == Cond::LtU { hi - 1 } else { hi });
+        }
         match cc {
-            Cond::LtU | Cond::LtS => meet(v, 0, hi - 1),
-            Cond::LeU | Cond::LeS => meet(v, 0, hi),
-            Cond::GtU | Cond::GtS => meet(v, lo + 1, 255),
-            Cond::GeU | Cond::GeS => meet(v, lo, 255),
+            Cond::LtU | Cond::LeU | Cond::GtU | Cond::GeU if self.signed => v,
+            Cond::LtU | Cond::LtS => meet(v, least, hi - 1),
+            Cond::LeU | Cond::LeS => meet(v, least, hi),
+            Cond::GtU | Cond::GtS => meet(v, lo + 1, most),
+            Cond::GeU | Cond::GeS => meet(v, lo, most),
             Cond::Eq => meet(v, lo, hi),
             Cond::Ne if lo == hi => match v {
                 Some((l, h)) if l == lo => meet(v, l + 1, h),
@@ -141,7 +188,7 @@ impl Counter<'_> {
         // A parameter can be any byte; nothing else is read before it is set.
         let mut ins: Vec<Range> = vec![None; n];
         let incoming = |ins: &[Range], b: usize| {
-            let mut v = if b == 0 { ANY } else { None };
+            let mut v = if b == 0 { self.any() } else { None };
             for p in &preds[b] {
                 let p = p.0 as usize;
                 v = join(v, self.refine(p, b, self.block(p, ins[p], &mut Vec::new())));
@@ -151,15 +198,17 @@ impl Counter<'_> {
         // Up to a solution. A range that keeps growing goes on to the next
         // constant that the function compares something with: `i != 100`
         // stops a counter only if its range ends there.
-        let mut marks = vec![0, 255];
+        let (least, most) = (self.least(), self.least() + 255);
+        let mut marks = vec![least, 0, most];
         for b in &self.f.blocks {
             if let Term::BrCmp { b: Operand::Imm(c), .. } = &b.term {
-                marks.extend([c - 1, *c, c + 1].into_iter().filter(|c| (0..=255).contains(c)));
+                let c = if self.signed { IrTy::I16.sext(*c) } else { *c };
+                marks.extend([c - 1, c, c + 1].into_iter().filter(|c| (least..=most).contains(c)));
             }
         }
         let widened = |(lo, hi): (i64, i64)| {
-            let lo = marks.iter().copied().filter(|m| *m <= lo).max().unwrap_or(0);
-            (lo, marks.iter().copied().filter(|m| *m >= hi).min().unwrap_or(255))
+            let lo = marks.iter().copied().filter(|m| *m <= lo).max().unwrap_or(least);
+            (lo, marks.iter().copied().filter(|m| *m >= hi).min().unwrap_or(most))
         };
         for round in 0.. {
             let mut changed = false;
@@ -233,15 +282,20 @@ pub fn widen_counters(f: &mut Func) -> bool {
     crate::range::unsign_compares(f);
     let loops = crate::licm::find_loops(f);
     let in_loop = |b: usize| loops.iter().any(|l| l.body.contains(&b));
-    let bytes = crate::range::bytes(f);
+    let (bytes, signed_bytes) = (crate::range::bytes(f), signed_bytes(f));
     let preds = f.preds();
     let mut changed = false;
     for r in candidates {
         // Only worth it for a counter: stepped and widened in a loop.
+        let widenings = |signed: bool| {
+            let inner = f.blocks.iter().enumerate().filter(|(bi, _)| in_loop(*bi)).flat_map(|(_, b)| &b.insts);
+            inner.filter(|i| is_widened(i, r, signed).is_some()).count()
+        };
+        let signed = widenings(true) > widenings(false);
         let (mut widened, mut stepped, mut other) = (0, 0, 0);
         for b in f.blocks.iter().enumerate().filter(|(bi, _)| in_loop(*bi)).map(|(_, b)| b) {
             for i in &b.insts {
-                if is_zext_of(i, r).is_some() {
+                if is_widened(i, r, signed).is_some() {
                     widened += 1;
                 } else if step(i, r).is_some() {
                     stepped += 1;
@@ -261,19 +315,19 @@ pub fn widen_counters(f: &mut Func) -> bool {
         if unusable {
             continue;
         }
-        let stays = Counter { f, r, bytes: &bytes }.steps_stay(&preds);
+        let stays = Counter { f, r, signed, bytes: &bytes, signed_bytes: &signed_bytes }.steps_stay(&preds);
         let masks = stays.iter().filter(|s| !**s).count();
-        if masks + other >= widened + (masks == 0) as usize {
+        if masks + other >= widened + (masks == 0) as usize || signed && masks > 0 {
             continue;
         }
-        rewrite(f, r, &stays);
+        rewrite(f, r, signed, &stays);
         changed = true;
     }
     changed
 }
 
 /// Replaces the byte register `r` by a 16-bit one that holds its widening.
-fn rewrite(f: &mut Func, r: VReg, stays: &[bool]) {
+fn rewrite(f: &mut Func, r: VReg, signed: bool, stays: &[bool]) {
     let w = f.new_vreg(IrTy::I16);
     // A byte plus a byte does not overflow it (see range.rs).
     f.signed[w.0 as usize] = true;
@@ -282,7 +336,7 @@ fn rewrite(f: &mut Func, r: VReg, stays: &[bool]) {
     for bi in 0..f.blocks.len() {
         let old = std::mem::take(&mut f.blocks[bi].insts);
         let mut insts = Vec::with_capacity(old.len());
-        let widen = |from: VReg| Inst::Conv { kind: ConvKind::Zext, dst: w, src: Operand::Reg(from), from: IrTy::I8 };
+        let widen = |from: VReg| Inst::Conv { kind: kind(signed), dst: w, src: Operand::Reg(from), from: IrTy::I8 };
         if bi == 0 && is_param {
             insts.push(widen(r));
         }
@@ -292,10 +346,10 @@ fn rewrite(f: &mut Func, r: VReg, stays: &[bool]) {
             t
         };
         for mut i in old {
-            if let Some(d) = is_zext_of(&i, r) {
+            if let Some(d) = is_widened(&i, r, signed) {
                 insts.push(match f.ty(d) {
                     IrTy::I16 => Inst::Mov { dst: d, src: Operand::Reg(w) },
-                    _ => Inst::Conv { kind: ConvKind::Zext, dst: d, src: Operand::Reg(w), from: IrTy::I16 },
+                    _ => Inst::Conv { kind: kind(signed), dst: d, src: Operand::Reg(w), from: IrTy::I16 },
                 });
             } else if let Some(c) = step(&i, r) {
                 let op = if c < 0 { BinOp::Sub } else { BinOp::Add };
@@ -303,8 +357,8 @@ fn rewrite(f: &mut Func, r: VReg, stays: &[bool]) {
                 if !stays.next().unwrap() {
                     insts.push(Inst::Bin { op: BinOp::And, dst: w, a: Operand::Reg(w), b: Operand::Imm(0xff) });
                 }
-            } else if let (Some(c), true) = (constant(&i), i.def() == Some(r)) {
-                insts.push(Inst::Mov { dst: w, src: Operand::Imm(c) });
+            } else if let (Some(c), true) = (constant(&i, signed), i.def() == Some(r)) {
+                insts.push(Inst::Mov { dst: w, src: Operand::Imm(IrTy::I16.zext(c)) });
             } else {
                 if i.uses().contains(&r) {
                     let t = narrow(&mut insts, f);
