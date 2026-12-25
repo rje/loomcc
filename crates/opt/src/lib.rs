@@ -3,6 +3,7 @@
 //! Every pass keeps the IR interpreter's semantics; `tests` runs the IR test
 //! programs with and without each pass.
 
+pub mod bytes;
 pub mod cfg;
 pub mod copy;
 pub mod dce;
@@ -96,6 +97,11 @@ pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool) {
         copy::retarget_defs(f);
         copy::propagate_local(f);
         copy::retarget_defs(f);
+        if level >= 2 && (bytes::narrow_arithmetic(f) | bytes::widen_counters(f)) {
+            copy::propagate(f);
+            copy::retarget_defs(f);
+            dce::dce(f);
+        }
         if level >= 2 && widen::widen_and_scale(f, recursive) {
             copy::propagate(f);
             copy::retarget_defs(f);

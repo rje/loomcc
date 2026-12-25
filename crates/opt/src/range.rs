@@ -12,7 +12,7 @@ use loomcc_ir::*;
 
 /// 16-bit registers whose value is always a byte (0..0x100): widened
 /// bytes, masks with a byte, and copies of them.
-fn bytes(f: &Func) -> Vec<bool> {
+pub fn bytes(f: &Func) -> Vec<bool> {
     let n = f.vregs.len();
     let mut sm: Vec<bool> = (0..n).map(|i| f.vregs[i] == IrTy::I16).collect();
     for r in f.param_regs.iter().flatten() {

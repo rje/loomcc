@@ -156,3 +156,33 @@ fn a_long_chain_of_small_functions_does_not_multiply() {
     crate::optimize_module(&mut m, &Default::default());
     assert!(size(&m) < before * 6, "{} -> {}", before, size(&m));
 }
+
+/// The masks and widenings left in the loops of `f` once optimised.
+fn masks(body: &str) -> usize {
+    let mut m = compile(&format!("unsigned char a[256], b[256]; unsigned short w[256]; void f(unsigned char n) {{ unsigned char i; {body} }}"));
+    crate::optimize_module(&mut m, &Default::default());
+    loomcc_ir::verify::verify_module(&m).unwrap();
+    let f = &m.funcs[0];
+    let loops = crate::licm::find_loops(f);
+    let mask = |i: &&loomcc_ir::Inst| {
+        use loomcc_ir::*;
+        matches!(i, Inst::Conv { kind: ConvKind::Zext, .. } | Inst::Bin { op: BinOp::And, b: Operand::Imm(0xff), .. })
+    };
+    (0..f.blocks.len()).filter(|b| loops.iter().any(|l| l.body.contains(b))).map(|b| f.blocks[b].insts.iter().filter(mask).count()).sum()
+}
+
+#[test]
+fn byte_counters_that_cannot_wrap_need_no_masks() {
+    assert_eq!(masks("for (i = 0; i < 64; i++) a[i] = b[i];"), 0);
+    assert_eq!(masks("for (i = 0; i < 255; i++) { a[i] = b[i]; b[i] = i; }"), 0);
+    assert_eq!(masks("for (i = 200; i != 0; i--) a[i] = b[i];"), 0);
+    assert_eq!(masks("for (i = 250; i >= 5; i -= 5) a[i] = b[i];"), 0);
+    assert_eq!(masks("for (i = 0; i != 100; i++) { if (a[i] == n) break; a[i] = 0; }"), 0);
+}
+
+#[test]
+fn byte_counters_that_may_wrap_are_masked_once() {
+    assert_eq!(masks("for (i = 0; i <= n; i++) { a[i] = b[i]; w[i] = 1; }"), 1);
+    assert_eq!(masks("i = 0; do { a[i] = b[i]; w[i] = 1; } while (++i);"), 1);
+    assert_eq!(masks("for (i = 0; i < 252; i += 5) { a[i] = b[i]; w[i] = 1; }"), 1);
+}

@@ -57,6 +57,10 @@ on it at once, over boundary values: the shape of F38, F40 and F41.
 
 ## Effects
 
+`--loops` writes loops over bytes instead (`loops.py`): counters that start,
+step, compare, wrap and leave in every way, and index arrays. It checks the
+pass that keeps byte counters in 16-bit registers (`crates/opt/src/bytes.rs`).
+
 `--effects` puts side effects inside the targets of assignments (`f(*p++ = s)`,
 bit-fields, unions, calls with variable arguments), where evaluating one twice
 shows (F51).

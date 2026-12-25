@@ -178,6 +178,14 @@ impl<'a> Gen<'a> {
     }
 
     fn i(&mut self, mnem: &'static str, mode: Mode) {
+        // Whatever X or Y held is gone; who loads them says what they hold now.
+        match mnem {
+            "ldx" | "inx" | "dex" | "tax" | "tyx" | "plx" => self.xv = None,
+            "ldy" | "iny" | "dey" | "tay" | "txy" | "ply" => self.yv = None,
+            "lda" | "adc" | "sbc" | "and" | "ora" | "eor" | "pla" | "txa" | "tya" | "tdc" | "tsc" | "xba" => self.acc = None,
+            "asl" | "lsr" | "rol" | "ror" | "inc" | "dec" if matches!(mode, Mode::Acc) => self.acc = None,
+            _ => {}
+        }
         let index_only = matches!(
             mnem,
             "ldx"

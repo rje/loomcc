@@ -592,6 +592,18 @@ They get what the caller has on the stack there, with 816-tcc often a local
 variable that makes it look right. loomcc puts the argument there again, or a
 zero byte (`pad_arguments`), so that they do what their documentation says.
 
+### F56. A note about X outlived X (6a3ca40, rom)
+
+Test: `t4-exec/loops/index-in-x.c`; found by the byte-loop generator
+(`t7-random/run.py --loops`). The code generator notes which value X and Y
+hold. Putting a register in its home in X, or a doubled index in X, left the
+older note standing, and a later use of the older value read X. No program in
+the tests, the examples or Loom was wrong by it until byte counters lost their
+masks (`crates/opt/src/bytes.rs`), which would have made Loom's
+`loom_animation` step the wrong slot; both came in together. Now
+every instruction that writes X, Y or A ends the note about it, in the one
+function that emits them all.
+
 ### Extensions taken from 816-tcc
 
 PVSnesLib's examples, and so the games that started from them, use three

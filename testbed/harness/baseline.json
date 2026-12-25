@@ -4,24 +4,24 @@
   "instructions": 2728
  },
  "animation_pass": {
-  "bytes": 194,
-  "instructions": 2264
+  "bytes": 182,
+  "instructions": 2024
  },
  "board_drop": {
-  "bytes": 1537,
-  "instructions": 4446
+  "bytes": 1460,
+  "instructions": 4084
  },
  "board_fill": {
-  "bytes": 972,
-  "instructions": 3144
+  "bytes": 927,
+  "instructions": 2962
  },
  "board_fit": {
-  "bytes": 318,
-  "instructions": 4714
+  "bytes": 294,
+  "instructions": 4184
  },
  "board_paint": {
-  "bytes": 1184,
-  "instructions": 3170
+  "bytes": 1130,
+  "instructions": 2921
  },
  "body_probe_x": {
   "bytes": 425,
@@ -36,12 +36,12 @@
   "instructions": 3779
  },
  "camera_follow": {
-  "bytes": 2149,
-  "instructions": 3330
+  "bytes": 2137,
+  "instructions": 3323
  },
  "contact_scan": {
-  "bytes": 305,
-  "instructions": 2255
+  "bytes": 289,
+  "instructions": 2053
  },
  "display_block": {
   "bytes": 354,
@@ -49,7 +49,7 @@
  },
  "layer_scroll": {
   "bytes": 765,
-  "instructions": 2461
+  "instructions": 2411
  },
  "micro_calls": {
   "bytes": 498,
@@ -88,40 +88,40 @@
   "instructions": 3175
  },
  "oam_batch": {
-  "bytes": 1009,
-  "instructions": 3045
+  "bytes": 947,
+  "instructions": 2896
  },
  "oam_finish": {
-  "bytes": 223,
-  "instructions": 1590
+  "bytes": 227,
+  "instructions": 1489
  },
  "oam_stage": {
-  "bytes": 502,
-  "instructions": 2596
+  "bytes": 441,
+  "instructions": 2342
  },
  "player2_position": {
   "bytes": 83,
   "instructions": 213
  },
  "player_sprite": {
-  "bytes": 269,
-  "instructions": 1003
+  "bytes": 261,
+  "instructions": 973
  },
  "player_tick": {
-  "bytes": 5177,
-  "instructions": 3705
+  "bytes": 5174,
+  "instructions": 3704
  },
  "scene_trigger_scan": {
   "bytes": 173,
   "instructions": 2508
  },
  "solid_actor_query": {
-  "bytes": 680,
-  "instructions": 2746
+  "bytes": 658,
+  "instructions": 2550
  },
  "surface_flush": {
-  "bytes": 859,
-  "instructions": 2853
+  "bytes": 800,
+  "instructions": 2677
  },
  "witness_hash": {
   "bytes": 143,

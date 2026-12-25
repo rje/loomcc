@@ -286,7 +286,7 @@ pub fn retarget_defs(f: &mut Func) {
     }
 }
 
-fn set_def(i: &mut Inst, d: VReg) {
+pub fn set_def(i: &mut Inst, d: VReg) {
     match i {
         Inst::Mov { dst, .. }
         | Inst::Bin { dst, .. }

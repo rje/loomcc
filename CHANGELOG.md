@@ -15,9 +15,11 @@ First release for PVSnesLib projects.
 - Source files need not be UTF-8.
 - The preprocessor follows C23 for `__VA_OPT__` and for rescanning.
 - `loomcc-emu`, a SNES emulator for tests, runs and checks compiled programs.
-- Wrong code, link errors and other faults fixed: F40 to F55 in
+- Wrong code, link errors and other faults fixed: F40 to F56 in
   [tests/docs/FINDINGS.md](tests/docs/FINDINGS.md), and the older F3, F4,
   F20, F36 and F39.
 - `--asm`, `--whole-program` and `--export`: loomcc knows what the program's
   assembly calls and treats all other functions as `static`. `loomcc_rules`
   uses them; PVSnesLib's examples have 23% fewer instructions for it.
+- Loops with `u8` counters are as good as with `u16` ones: the counter is masked
+  only where it can wrap. A call right before a return is a jump.

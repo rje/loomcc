@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [--stores, --effects, --narrow, --stmts 20, --loom, --recursion, --widen, --shapes, --csmith]
+        kind: [--stores, --effects, --narrow, --stmts 20, --loom, --recursion, --widen, --loops, --shapes, --csmith]
         opt: [-O0, -O2]
     env:
       PVSNESLIB_HOME: ${{ github.workspace }}/.pvsneslib
