@@ -701,6 +701,12 @@ impl<'a> Gen<'a> {
             self.acc = Some(Val::Reg(r, k));
             return;
         }
+        if let Some(addr) = self.al.into[r.0 as usize].clone() {
+            let p = self.place(&addr, true);
+            self.mem_op("sta", &p, k);
+            self.acc = None;
+            return;
+        }
         match self.home(r) {
             Home::Dp(d) => self.i("sta", Mode::Dp(d + 2 * k as u8)),
             Home::Frame(off) => {
@@ -2780,6 +2786,9 @@ impl<'a> Gen<'a> {
     }
 
     fn gen_store(&mut self, addr: &Addr, src: &Operand, ty: IrTy, volatile: bool) {
+        if matches!(src, Operand::Reg(r) if self.al.into[r.0 as usize].is_some()) {
+            return;
+        }
         let src_in_a = self.fwd(src);
         let place = self.place(addr, src_in_a);
         let n = self.width(ty);

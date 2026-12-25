@@ -140,6 +140,9 @@ pub struct Alloc {
     /// Loads used once, by the next instruction, as its second operand: the
     /// address, read in place by that instruction (`sbc [dp],y`).
     pub folded: Vec<Option<Addr>>,
+    /// 32-bit results that the next instruction stores: each word goes to its
+    /// place there when it is made.
+    pub into: Vec<Option<Addr>>,
     /// 8-bit values whose 16-bit home always has a zero high byte.
     pub clean8: Vec<bool>,
     pub uses: Vec<u32>,
@@ -229,6 +232,25 @@ fn copied(f: &Func, i: &Inst) -> Option<(VReg, VReg)> {
     }
 }
 
+/// An address that takes no more than loading an index register.
+fn simple(f: &Func, addr: &Addr) -> bool {
+    match (&addr.base, addr.index) {
+        (Base::Global(_) | Base::Slot(_), None) => true,
+        (Base::Global(_), Some((_, 1))) => in_reach_of_variable(addr.offset),
+        (Base::Reg(p), None) => f.ty(*p) == IrTy::I16 && in_reach(addr.offset),
+        _ => false,
+    }
+}
+
+/// In different variables.
+fn apart(a: &Addr, b: &Addr) -> bool {
+    match (&a.base, &b.base) {
+        (Base::Global(a), Base::Global(b)) => a != b,
+        (Base::Global(_), Base::Slot(_)) | (Base::Slot(_), Base::Global(_)) => true,
+        _ => false,
+    }
+}
+
 /// The address of a 32-bit load whose only user, the next instruction, can
 /// read each word where it is. Preparing the address must leave A and the
 /// carry alone, in between the words.
@@ -237,12 +259,6 @@ fn long_in_place<'a>(f: &Func, load: &'a Inst, next: &[Inst], term: &Term) -> Op
     if f.ty(*dst) != IrTy::I32 {
         return None;
     }
-    let simple = match (&addr.base, addr.index) {
-        (Base::Global(_) | Base::Slot(_), None) => true,
-        (Base::Global(_), Some((_, 1))) => in_reach_of_variable(addr.offset),
-        (Base::Reg(p), None) => f.ty(*p) == IrTy::I16 && in_reach(addr.offset),
-        _ => false,
-    };
     let is = |o: &Operand| *o == Operand::Reg(*dst);
     let one = |a: &Operand, b: &Operand| is(a) != is(b);
     // Another such load for the same instruction may be in between, if one
@@ -264,17 +280,12 @@ fn long_in_place<'a>(f: &Func, load: &'a Inst, next: &[Inst], term: &Term) -> Op
         // (To another variable, which the words cannot lie across; and with
         // one index at most.)
         Some(Inst::Store { addr: to, src, volatile: false, .. }) if is(src) => {
-            let apart = match (&addr.base, &to.base) {
-                (Base::Global(a), Base::Global(b)) => a != b,
-                (Base::Global(_), Base::Slot(_)) | (Base::Slot(_), Base::Global(_)) => true,
-                _ => false,
-            };
-            apart && (addr.index.is_none() || to.index.is_none())
+            apart(addr, to) && (addr.index.is_none() || to.index.is_none())
         }
         None => matches!(term, Term::BrCmp { ty: IrTy::I32, a, b, .. } if one(a, b)),
         _ => false,
     };
-    (simple && takes).then_some(addr)
+    (simple(f, addr) && takes).then_some(addr)
 }
 
 fn in_index_home(homes: &[Home], v: u32) -> bool {
@@ -302,6 +313,7 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
     // 1. Forwarding and load folding.
     let mut forwarded = vec![false; n];
     let mut folded: Vec<Option<Addr>> = vec![None; n];
+    let mut into: Vec<Option<Addr>> = vec![None; n];
     for (bi, b) in f.blocks.iter().enumerate() {
         for (k, inst) in b.insts.iter().enumerate() {
             let Some(d) = inst.def() else { continue };
@@ -311,6 +323,20 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
             if let Some(addr) = long_in_place(f, inst, &b.insts[k + 1..], &b.term) {
                 if addr.regs().iter().all(|r| !forwarded[r.0 as usize]) {
                     folded[d.0 as usize] = Some(addr.clone());
+                }
+                continue;
+            }
+            if let (Inst::Bin { op: BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor, .. }, IrTy::I32) = (inst, f.ty(d)) {
+                let Some(Inst::Store { addr, src, volatile: false, .. }) = b.insts.get(k + 1) else { continue };
+                // What is read in place: from that same place or none of it.
+                let read = b.insts[..k].iter().rev().map_while(|i| i.def().and_then(|r| folded[r.0 as usize].as_ref()));
+                let fits = |from: &Addr| {
+                    let (r, t) = (from.regs(), addr.regs());
+                    let same = (&from.base, from.index, from.offset) == (&addr.base, addr.index, addr.offset);
+                    same || apart(from, addr) && (r.is_empty() || t.is_empty() || r == t)
+                };
+                if *src == Operand::Reg(d) && simple(f, addr) && addr.regs().iter().all(|r| !forwarded[r.0 as usize]) && read.into_iter().all(fits) {
+                    into[d.0 as usize] = Some(addr.clone());
                 }
                 continue;
             }
@@ -353,7 +379,7 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
     }
 
     // 2. Interference among the values that need homes.
-    let needs: Vec<bool> = (0..n).map(|i| !forwarded[i] && folded[i].is_none() && (uses[i] > 0 || is_param[i])).collect();
+    let needs: Vec<bool> = (0..n).map(|i| !forwarded[i] && folded[i].is_none() && into[i].is_none() && (uses[i] > 0 || is_param[i])).collect();
     let mut adj: Vec<Vec<u32>> = vec![Vec::new(); n];
     let add_edge = |a: u32, b: u32, adj: &mut Vec<Vec<u32>>| {
         if a != b && !adj[a as usize].contains(&b) {
@@ -771,7 +797,7 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
     }
     let frame_size = off.div_ceil(2) * 2;
     let clean8 = clean8(f);
-    Alloc { homes, forwarded, folded, clean8, uses, param_offsets, sret_offset, slot_offsets, frame_size, dp_used, param_copies }
+    Alloc { homes, forwarded, folded, into, clean8, uses, param_offsets, sret_offset, slot_offsets, frame_size, dp_used, param_copies }
 }
 
 /// `LOOMCC_CHECK_IR` also asks for a check of the homes.
