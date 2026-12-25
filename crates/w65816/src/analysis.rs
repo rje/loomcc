@@ -286,6 +286,45 @@ pub fn frequency(f: &Func) -> Vec<u32> {
     all
 }
 
+/// For each long, which of its words is 0 whatever happens.
+pub fn zero_words(f: &Func) -> Vec<[bool; 2]> {
+    let full = |r: VReg| f.ty(r).mask() as u32;
+    let mut ones = vec![0u32; f.vregs.len()];
+    f.param_regs.iter().flatten().chain(&f.sret_reg).for_each(|r| ones[r.0 as usize] = full(*r));
+    loop {
+        let mut changed = false;
+        for i in f.blocks.iter().flat_map(|b| &b.insts) {
+            let Some(d) = i.def() else { continue };
+            let of = |o: &Operand| match o {
+                Operand::Imm(k) => *k as u32 & full(d),
+                Operand::Reg(r) => ones[r.0 as usize],
+                _ => !0,
+            };
+            let n = match i {
+                Inst::Mov { src, .. } => of(src),
+                Inst::Conv { kind: ConvKind::Zext | ConvKind::Trunc, src, from, .. } => of(src) & from.mask() as u32,
+                Inst::Conv { kind: ConvKind::Part(k), src, .. } if *k < 32 => of(src) >> k,
+                Inst::Cmp { .. } => 1,
+                Inst::Bin { op, a, b, .. } => match (op, b) {
+                    (BinOp::And, _) => of(a) & of(b),
+                    (BinOp::Or | BinOp::Xor, _) => of(a) | of(b),
+                    (BinOp::Shl, Operand::Imm(k @ 0..=31)) => of(a) << k,
+                    (BinOp::ShrU, Operand::Imm(k @ 0..=31)) => of(a) >> k,
+                    _ => !0,
+                },
+                _ => !0,
+            };
+            let n = ones[d.0 as usize] | n & full(d);
+            changed |= n != ones[d.0 as usize];
+            ones[d.0 as usize] = n;
+        }
+        if !changed {
+            break;
+        }
+    }
+    ones.iter().zip(&f.vregs).map(|(n, t)| [0, 16].map(|k| *t == IrTy::I32 && n >> k & 0xffff == 0)).collect()
+}
+
 /// How far from zero the value of each 16-bit register can be, read as a
 /// signed number: no further than 2 to this power; 16 if nothing is known.
 pub fn magnitude(f: &Func) -> Vec<u32> {

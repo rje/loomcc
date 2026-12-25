@@ -234,6 +234,30 @@ fn copied(f: &Func, i: &Inst) -> Option<(VReg, VReg)> {
     }
 }
 
+/// A word, the long that it is cut from or that is made of it, and which of
+/// the long's words it is: in the same place it is free.
+fn halved(f: &Func, i: &Inst) -> Option<(VReg, VReg, u32)> {
+    let Inst::Conv { kind, dst, src: Operand::Reg(s), from } = i else { return None };
+    match (kind, from, f.ty(*dst)) {
+        (ConvKind::Trunc, IrTy::I32, IrTy::I16) => Some((*dst, *s, 0)),
+        (ConvKind::Part(16), IrTy::I32, IrTy::I16) => Some((*dst, *s, 1)),
+        (ConvKind::Zext, IrTy::I16, IrTy::I32) => Some((*s, *dst, 0)),
+        _ => None,
+    }
+    .filter(|(w, l, _)| f.ty(*w) == IrTy::I16 && f.ty(*l) == IrTy::I32)
+}
+
+/// All of them, with how often each is made; but none that is one word here
+/// and the other there.
+fn halves(f: &Func, weights: &[u32]) -> Vec<(u64, u32, u32, u32)> {
+    let mut all: Vec<(u64, u32, u32, u32)> = Vec::new();
+    for (b, weight) in f.blocks.iter().zip(weights) {
+        all.extend(b.insts.iter().filter_map(|i| halved(f, i)).map(|(w, l, k)| (*weight as u64, w.0, l.0, k)));
+    }
+    let both = |h: &(u64, u32, u32, u32)| all.iter().any(|o| (o.1, o.2) == (h.1, h.2) && o.3 != h.3);
+    all.iter().filter(|h| !both(h)).copied().collect()
+}
+
 /// An address that takes no more than loading an index register.
 fn simple(f: &Func, addr: &Addr) -> bool {
     match (&addr.base, addr.index) {
@@ -406,6 +430,11 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
     let mut cross_call = vec![false; n];
     let mut forbid: Vec<Vec<u8>> = vec![Vec::new(); n];
     let weights = frequency(f);
+    let halves = halves(f, &weights);
+    let half_of = |i: &Inst, d: VReg| {
+        let (w, l, _) = halved(f, i).filter(|h| halves.iter().any(|o| (o.1, o.2) == (h.0 .0, h.1 .0)))?;
+        Some(if w == d { l.0 } else { w.0 })
+    };
     let mut score = vec![0u64; n];
     for (bi, b) in f.blocks.iter().enumerate() {
         let after = live_after(f, &lv, bi);
@@ -418,7 +447,7 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
                 if needs[d.0 as usize] {
                     // A copy and what it copies hold the same: only another
                     // write to one of them keeps them apart.
-                    let same = copied(f, inst).map(|(_, s)| s.0);
+                    let same = copied(f, inst).map(|(_, s)| s.0).or_else(|| half_of(inst, d));
                     for o in after[k].iter() {
                         if needs[o as usize] && Some(o) != same {
                             add_edge(d.0, o, &mut adj);
@@ -647,6 +676,15 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
         }
         members[a as usize].extend(moved);
     }
+    // Words and longs of which they are one: (the other, how often, where it
+    // is from here).
+    let related = |v: u32| {
+        halves.iter().filter_map(move |&(n, w, l, k)| match () {
+            _ if w == v => Some((l, n, -2 * k as i32)),
+            _ if l == v => Some((w, n, 2 * k as i32)),
+            _ => None,
+        })
+    };
     let partners = |v: u32| {
         copies.iter().filter_map(move |&(w, d, s)| {
             if d == v {
@@ -663,7 +701,9 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
     let mut order: Vec<Vec<u32>> = members.into_iter().filter(|m| m.iter().any(|&v| needs[v as usize])).collect();
     order.sort_by_key(|m| {
         let b = m.iter().map(|&v| bases[v as usize] as u64).max().unwrap_or(0);
-        std::cmp::Reverse((b << 40) + all(m, &score))
+        // (A long finds its place before its words do, which then share it.)
+        let words: u64 = m.iter().flat_map(|&v| halves.iter().filter(move |h| h.2 == v)).map(|h| score[h.1 as usize]).max().unwrap_or(0);
+        std::cmp::Reverse((b << 40) + all(m, &score).max(words + 1))
     });
     let mut queue: std::collections::VecDeque<Vec<u32>> = order.into();
     let mut dp_used: Vec<u8> = Vec::new();
@@ -694,8 +734,17 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
             // in common, the first word written is the second to be read.
             let half: Vec<u8> =
                 vs.iter().flat_map(|&m| partners(m)).filter_map(|(p, _)| if let Home::Dp(d) = homes[p as usize] { Some(d) } else { None }).collect();
+            let related: Vec<(u8, u64, i32)> = vs
+                .iter()
+                .flat_map(|&m| related(m))
+                .filter_map(|(p, n, by)| if let Home::Dp(d) = homes[p as usize] { Some((d, n, by)) } else { None })
+                .collect();
             let free = |d: u8| {
                 if w == 2 && half.iter().any(|&h| h.abs_diff(d) == 2) {
+                    return false;
+                }
+                // (A word is where it is in the long, or not in it.)
+                if related.iter().any(|&(o, _, by)| o as i32 != d as i32 + by && if w == 1 { d == o || d == o + 2 } else { o == d || o == d + 2 }) {
                     return false;
                 }
                 let ok1 = dp_allowed.contains(&d) && !busy.contains(&d);
@@ -716,6 +765,7 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
                     }
                 }
             }
+            gain.extend(related.iter().map(|&(o, n, by)| ((o as i32 - by) as u8, n)));
             let sum = |l: &[(u8, u64)], d: u8| l.iter().filter(|x| x.0 == d).map(|x| x.1).sum::<u64>();
             let loss = |d: u8| {
                 let of = |o: &u32| if homes[*o as usize] == Home::None { sum(&likes[*o as usize], d) } else { 0 };
@@ -764,9 +814,19 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
             }
         }
         let sides: Vec<u32> = partners(v).filter_map(|(p, _)| if let Home::Frame(o) = homes[p as usize] { Some(o) } else { None }).collect();
+        let related: Vec<(u32, i32)> = related(v).filter_map(|(p, _, by)| if let Home::Frame(o) = homes[p as usize] { Some((o, by)) } else { None }).collect();
+        let clear = |s: u32, e: u32| !busy.iter().any(|&(b, n)| s < n && b < e);
+        if let Some(&(o, by)) = related.iter().find(|&&(o, by)| w == 1 && clear((o as i32 - by) as u32, (o as i32 - by) as u32 + 2)) {
+            homes[v as usize] = Home::Frame((o as i32 - by) as u32);
+            continue;
+        }
         let mut cand = spill_base;
         loop {
             let end = cand + w * 2;
+            if let Some(&(o, _)) = related.iter().find(|&&(o, by)| o as i32 != cand as i32 + by && cand < o + 6 - 2 * w && o < end) {
+                cand = o + 6 - 2 * w;
+                continue;
+            }
             if w == 2 && sides.iter().any(|&o| o.abs_diff(cand) == 2) {
                 cand += 2;
                 continue;
@@ -842,7 +902,11 @@ fn check_homes(f: &Func, lv: &Liveness, needs: &[bool], homes: &[Home]) {
         let after = live_after(f, lv, bi);
         for (k, i) in b.insts.iter().enumerate() {
             let Some(VReg(d)) = i.def() else { continue };
-            let same = |o: u32| copied(f, i).is_some_and(|(_, s)| s.0 == o) && place(d) == place(o);
+            let of_long = |o: u32| {
+                let at = |v: u32| place(v).map_or(0, |p| p.1);
+                halved(f, i).is_some_and(|(w, l, k)| (d == w.0 && o == l.0 || d == l.0 && o == w.0) && at(w.0) == at(l.0) + 2 * k)
+            };
+            let same = |o: u32| copied(f, i).is_some_and(|(_, s)| s.0 == o) && place(d) == place(o) || of_long(o);
             let lost = after[k].iter().find(|&o| o != d && meet(d, o) && !same(o));
             let half = i.uses().into_iter().map(|u| u.0).find(|&u| meet(d, u) && place(d) != place(u) && words(f.ty(VReg(u))) == words(f.ty(VReg(d))));
             if let Some(o) = lost.or(half) {

@@ -9,6 +9,40 @@ fn redefines(i: &Inst, a: &Addr) -> bool {
     i.def().is_some_and(|d| a.regs().contains(&d))
 }
 
+/// `seed ^= seed << 7; seed ^= seed >> 9;` stores `seed` once, if nothing but
+/// reads of other things is in between. (More, and an interrupt handler could
+/// miss what it had to see.)
+pub fn overwritten(f: &mut Func) {
+    let roots = Roots::of(f);
+    for b in &mut f.blocks {
+        for k in (0..b.insts.len()).rev() {
+            let Inst::Store { ty, addr, volatile: false, .. } = &b.insts[k] else { continue };
+            if !matches!(addr.base, Base::Global(_) | Base::Slot(_)) {
+                continue;
+            }
+            let mut again = false;
+            for i in &b.insts[k + 1..] {
+                match i {
+                    Inst::Store { ty: t, addr: a, volatile: false, .. } => {
+                        again = a == addr && t.size() >= ty.size();
+                        break;
+                    }
+                    Inst::Load { dst, addr: a, volatile: false } if !roots.overlap(a, f.vregs[dst.0 as usize].size(), addr, ty.size()) => {}
+                    Inst::Mov { .. } | Inst::Bin { .. } | Inst::Un { .. } | Inst::Conv { .. } | Inst::Cmp { .. } | Inst::Lea { .. } => {}
+                    Inst::MulWide { .. } | Inst::AddWord { .. } => {}
+                    _ => break,
+                }
+                if redefines(i, addr) {
+                    break;
+                }
+            }
+            if again {
+                b.insts.remove(k);
+            }
+        }
+    }
+}
+
 /// Two constant bytes side by side are one word: no 8-bit mode for them.
 pub fn bytes_to_words(f: &mut Func) {
     let roots = Roots::of(f);

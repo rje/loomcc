@@ -232,6 +232,8 @@ pub struct Around {
     most: Vec<u32>,
     /// See `analysis::width`.
     width: Vec<u32>,
+    /// See `analysis::zero_words`.
+    zero: Vec<[bool; 2]>,
 }
 
 impl Around {
@@ -244,7 +246,7 @@ impl Around {
             [Home::X, Home::Y].map(|h| there.iter().any(|r| al.homes[r.0 as usize] == h))
         };
         let busy = f.blocks.iter().enumerate().map(busy).collect();
-        Around { live, busy, most: crate::analysis::magnitude(f), width: crate::analysis::width(f) }
+        Around { live, busy, most: crate::analysis::magnitude(f), width: crate::analysis::width(f), zero: crate::analysis::zero_words(f) }
     }
 }
 
@@ -537,6 +539,15 @@ impl<'a> Gen<'a> {
     }
 
     // ------------------------------------------------------------------ operands
+
+    /// Word `k` of a long that is a known number.
+    fn known(&self, o: &Operand, k: u32) -> Option<i64> {
+        match o {
+            Operand::Imm(v) => Some(v >> (16 * k) & 0xffff),
+            Operand::Reg(r) => self.around.zero[r.0 as usize][k as usize].then_some(0),
+            _ => None,
+        }
+    }
 
     /// Word `k` of an operand as a source.
     fn src(&self, o: &Operand, k: u32) -> Src {
@@ -1925,6 +1936,21 @@ impl<'a> Gen<'a> {
                     self.i("lda", Mode::Imm(w(0)));
                     return;
                 }
+                // The highest bits come round through the carry.
+                if n == 15 {
+                    self.i("asl", Mode::Acc);
+                    self.i("lda", Mode::Imm(w(0)));
+                    self.i("rol", Mode::Acc);
+                    return;
+                }
+                if n >= 13 {
+                    self.i("asl", Mode::Acc);
+                    for _ in n..16 {
+                        self.i("rol", Mode::Acc);
+                    }
+                    self.i("and", Mode::Imm(w((1 << (16 - n)) - 1)));
+                    return;
+                }
                 let mut n = n;
                 if n >= 8 {
                     self.i("xba", Mode::Implied);
@@ -2183,6 +2209,20 @@ impl<'a> Gen<'a> {
             }
         }
         match op {
+            // Nothing is added to the low word: no carry comes from it.
+            BinOp::Add | BinOp::Sub if self.known(b, 0) == Some(0) => {
+                if !matches!(a, Operand::Reg(r) if *r == dst && self.home(dst) != Home::None) {
+                    self.lda(a, 0);
+                    self.sta_reg(dst, 0);
+                }
+                self.lda(a, 1);
+                self.i(if op == BinOp::Add { "clc" } else { "sec" }, Mode::Implied);
+                let s = self.src(b, 1);
+                self.op_src(if op == BinOp::Add { "adc" } else { "sbc" }, &s);
+                self.acc = None;
+                self.sta_reg(dst, 1);
+            }
+            BinOp::Add if self.known(a, 0) == Some(0) && !self.fwd(b) => self.gen_bin32(op, dst, b, a),
             BinOp::Add | BinOp::Sub => {
                 self.i(if op == BinOp::Add { "clc" } else { "sec" }, Mode::Implied);
                 for k in 0..2 {
@@ -2202,6 +2242,23 @@ impl<'a> Gen<'a> {
                     _ => "eor",
                 };
                 for k in 0..2 {
+                    // A word that the other side is a known number for.
+                    let (x, y) = (self.known(a, k), self.known(b, k));
+                    let one = match (op, x, y) {
+                        (BinOp::And, Some(0), _) | (BinOp::And, _, Some(0)) => Some(&Operand::Imm(0)),
+                        (BinOp::And, Some(0xffff), _) | (BinOp::Or | BinOp::Xor, Some(0), _) => Some(b),
+                        (BinOp::And, _, Some(0xffff)) | (BinOp::Or | BinOp::Xor, _, Some(0)) => Some(a),
+                        _ => None,
+                    };
+                    if let Some(o) = one {
+                        if self.known(o, k) == Some(0) && !self.al.forwarded[dst.0 as usize] && self.al.into[dst.0 as usize].is_none() {
+                            self.stz_reg(dst, k);
+                        } else if !matches!(o, Operand::Reg(r) if *r == dst && self.home(dst) != Home::None) {
+                            self.lda(o, k);
+                            self.sta_reg(dst, k);
+                        }
+                        continue;
+                    }
                     self.lda(a, k);
                     let s = self.src(b, k);
                     self.op_src(m, &s);
@@ -2596,6 +2653,29 @@ impl<'a> Gen<'a> {
         self.acc = None;
     }
 
+    /// Does `dst` live where word `k` of `src` does?
+    fn same_word(&self, dst: VReg, src: &Operand, k: u32) -> bool {
+        let alone = |r: VReg| !self.al.forwarded[r.0 as usize] && self.al.folded[r.0 as usize].is_none() && self.al.into[r.0 as usize].is_none();
+        let Some(s) = src.reg().filter(|s| alone(*s) && alone(dst)) else { return false };
+        match (self.home(dst), self.home(s)) {
+            (Home::Dp(d), Home::Dp(s)) => d == s + 2 * k as u8,
+            (Home::Frame(d), Home::Frame(s)) => d == s + 2 * k,
+            _ => false,
+        }
+    }
+
+    /// `dst` is word `k` of `src` where that is: registers that hold the one
+    /// hold the other.
+    fn cut(&mut self, dst: VReg, src: &Operand, k: u32) {
+        self.invalidate_reg(dst);
+        let (was, is) = (src.reg().map(|s| Val::Reg(s, k)), Some(Val::Reg(dst, 0)));
+        for v in [&mut self.acc, &mut self.xv, &mut self.yv] {
+            if v.is_some() && *v == was {
+                *v = is.clone();
+            }
+        }
+    }
+
     fn gen_conv(&mut self, kind: ConvKind, dst: VReg, src: &Operand, from: IrTy) {
         if self.dead(dst) {
             return;
@@ -2603,6 +2683,10 @@ impl<'a> Gen<'a> {
         let to = self.f.ty(dst);
         match kind {
             ConvKind::Trunc => {
+                if from == IrTy::I32 && to == IrTy::I16 && self.same_word(dst, src, 0) {
+                    self.cut(dst, src, 0);
+                    return;
+                }
                 self.lda(src, 0);
                 self.sta_reg(dst, 0);
                 if to == IrTy::Ptr {
@@ -2611,6 +2695,14 @@ impl<'a> Gen<'a> {
                     self.acc = None;
                     self.sta_reg(dst, 1);
                 }
+            }
+            ConvKind::Part(16) => {
+                if self.same_word(dst, src, 1) {
+                    self.cut(dst, src, 1);
+                    return;
+                }
+                self.lda(src, 1);
+                self.sta_reg(dst, 0);
             }
             ConvKind::Part(n) => {
                 self.part32(src, n as u32);
@@ -2631,6 +2723,12 @@ impl<'a> Gen<'a> {
                 }
                 self.lda(src, 0);
                 self.sta_reg(dst, 0);
+            }
+            ConvKind::Zext if from == IrTy::I16 && to == IrTy::I32 && self.same_word(dst, src, 0) => {
+                self.cut(dst, src, 0);
+                let low = self.acc.take();
+                self.stz_reg(dst, 1);
+                self.acc = low;
             }
             ConvKind::Zext => {
                 self.lda(src, 0);

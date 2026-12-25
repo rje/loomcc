@@ -650,8 +650,20 @@ pub fn tidy(lines: &mut Vec<Line>, volatile: &HashSet<String>, outside: Outside)
                 continue;
             }
             // lda d / sta d
-            if let (("lda", Mode::Dp(d)), Some(Line::Inst { mnem: "sta", mode: Mode::Dp(to), .. })) = ((*mnem, mode), lines.get(k + 1)) {
-                if d == to && narrow[k] == narrow[k + 1] {
+            if let (("lda", true), Some(Line::Inst { mnem: "sta", mode: to, .. })) = ((*mnem, plain(mode)), lines.get(k + 1)) {
+                if mode == to && narrow[k] == narrow[k + 1] {
+                    gone[k + 1] = true;
+                    continue;
+                }
+            }
+            // lda m / tax
+            if let (("lda", Mode::Dp(_) | Mode::Abs(_) | Mode::Imm(_), false), Some(Line::Inst { mnem: to @ ("tax" | "tay"), .. })) =
+                ((*mnem, mode, narrow[k]), lines.get(k + 1))
+            {
+                if live[k + 1] & A == 0 {
+                    let to = if *to == "tax" { "ldx" } else { "ldy" };
+                    let Line::Inst { mnem, .. } = &mut lines[k] else { unreachable!() };
+                    *mnem = to;
                     gone[k + 1] = true;
                     continue;
                 }

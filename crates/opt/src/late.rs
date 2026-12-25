@@ -38,9 +38,11 @@ pub fn finish(m: &mut Module, check: bool) {
         crate::bits::widen_loosely(f);
         crate::copy::propagate(f);
         middle_products(f);
+        high_words(f);
         remainders(f);
         add_words(f);
         crate::dce::dce(f);
+        crate::stores::overwritten(f);
         crate::stores::bytes_to_words(f);
         crate::stores::step_in_memory(f, &near);
         negate_by_subtracting(f);
@@ -199,6 +201,7 @@ fn whole_products(f: &mut Func) {
         Byte(Operand),
         Signed(Operand),
         Unsigned(Operand),
+        Long(Operand),
     }
     let from = Origin::of(f);
     let ones = Ones::of(f);
@@ -219,18 +222,24 @@ fn whole_products(f: &mut Func) {
                         _ => None,
                     };
                 }
-                match from.find(f, o, (b, k))? {
+                // (Its high word is known to be 0: the low one is cut from it.)
+                let cut = || match ones.operand(o, IrTy::I32) {
+                    0..=0xffff => Some(Word::Long(o.clone())),
+                    _ => None,
+                };
+                let Some(made) = from.find(f, o, (b, k)) else { return cut() };
+                match made {
                     Inst::Conv { kind: ConvKind::Zext, src, from: IrTy::I8, .. } => Some(Word::Byte(src.clone())),
                     Inst::Conv { kind: ConvKind::Sext | ConvKind::Zext, src, from: IrTy::I16, .. } if ones.operand(src, IrTy::I16) < 0x8000 => {
                         Some(Word::Small(src.clone()))
                     }
                     Inst::Conv { kind: ConvKind::Sext, src, from: IrTy::I16, .. } => Some(Word::Signed(src.clone())),
                     Inst::Conv { kind: ConvKind::Zext, src, from: IrTy::I16, .. } => Some(Word::Unsigned(src.clone())),
-                    _ => None,
+                    _ => cut(),
                 }
             };
             let (Some(x), Some(y)) = (word(x), word(y)) else { continue };
-            let is = |s: bool| [&x, &y].iter().any(|w| if s { matches!(w, Word::Signed(_)) } else { matches!(w, Word::Unsigned(_)) });
+            let is = |s: bool| [&x, &y].iter().any(|w| if s { matches!(w, Word::Signed(_)) } else { matches!(w, Word::Unsigned(_) | Word::Long(_)) });
             if !(is(true) && is(false)) {
                 found.push((b, k, is(true), *dst, x.clone(), y.clone()));
             }
@@ -242,6 +251,11 @@ fn whole_products(f: &mut Func) {
             Word::Byte(o) => {
                 let t = f.new_vreg(IrTy::I16);
                 before.push(Inst::Conv { kind: ConvKind::Zext, dst: t, src: o, from: IrTy::I8 });
+                Operand::Reg(t)
+            }
+            Word::Long(o) => {
+                let t = f.new_vreg(IrTy::I16);
+                before.push(Inst::Conv { kind: ConvKind::Trunc, dst: t, src: o, from: IrTy::I32 });
                 Operand::Reg(t)
             }
             Word::Small(o) | Word::Signed(o) | Word::Unsigned(o) => o,
@@ -263,6 +277,23 @@ fn negate_by_subtracting(f: &mut Func) {
                 UnOp::Not => (BinOp::Xor, a.clone(), Operand::Imm(0xffff_ffff)),
             };
             *i = Inst::Bin { op, dst: *dst, a, b };
+        }
+    }
+}
+
+/// `x >> 16` is the high word of `x`, made long.
+fn high_words(f: &mut Func) {
+    for b in 0..f.blocks.len() {
+        for k in (0..f.blocks[b].insts.len()).rev() {
+            let Inst::Bin { op: op @ (BinOp::ShrU | BinOp::ShrS), dst, a: a @ Operand::Reg(_), b: Operand::Imm(16) } = &f.blocks[b].insts[k] else { continue };
+            if f.ty(*dst) != IrTy::I32 {
+                continue;
+            }
+            let (kind, dst, a) = (if *op == BinOp::ShrU { ConvKind::Zext } else { ConvKind::Sext }, *dst, a.clone());
+            let t = f.new_vreg(IrTy::I16);
+            let two =
+                [Inst::Conv { kind: ConvKind::Part(16), dst: t, src: a, from: IrTy::I32 }, Inst::Conv { kind, dst, src: Operand::Reg(t), from: IrTy::I16 }];
+            f.blocks[b].insts.splice(k..=k, two);
         }
     }
 }
