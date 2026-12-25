@@ -40,6 +40,8 @@ loomcc-emu: runs a SNES ROM without a window
       --dump TICK[,...]    also print the bytes of each region after these ticks
       --shots DIR@N        write the picture of every Nth tick as DIR/NNNNN.ppm
       --frames N           give up after N frames (default: 8 for each tick)
+      --costs FILE         write how often the instruction at each address ran
+                           and the master clocks it took, all ticks together
       --fill BYTE          as for run (default 0)
 
   loomcc-emu trace --rom ROM --script FILE --out DIR --watches NAME:ADDR:SIZE[,...]
@@ -227,7 +229,7 @@ struct Tick {
 }
 
 fn ticks(args: &[String]) -> Result<ExitCode, String> {
-    let a = Args::parse(args, &["clock", "ticks", "state", "pad", "dump", "shots", "frames", "fill", "pictures"], &["allow-faults"])?;
+    let a = Args::parse(args, &["clock", "ticks", "state", "pad", "dump", "shots", "frames", "fill", "pictures", "costs"], &["allow-faults"])?;
     let [rom] = &a.rest[..] else { return Err("ticks takes one ROM".into()) };
     let mut s = load(Path::new(rom), hex(a.get("fill").unwrap_or("0"))? as u8)?;
     let clock = hex(a.get("clock").ok_or("ticks needs --clock")?)?;
@@ -248,12 +250,18 @@ fn ticks(args: &[String]) -> Result<ExitCode, String> {
     let (mut before_nmi, mut drawing) = (None, None);
     let mut now = s.peek16(clock);
     let mut busy = 0;
+    let mut costs: Option<HashMap<u32, (u64, u64)>> = a.get("costs").map(|_| HashMap::new());
     s.pads[0] = pads.get(&0).copied().unwrap_or(0);
     while s.frame < frames && !s.cpu.stopped && (rows.len() < count || before_nmi.is_some() || drawing.is_some()) {
         let (frame, nmis, start, waiting) = (s.frame, s.stats.nmis, s.clock, s.cpu.waiting);
+        let (pc, ran) = (s.cpu.pc24() & 0x7f_ffff, s.stats.instructions);
         s.step();
         if !waiting {
             busy += s.clock - start;
+            if let Some(c) = costs.as_mut().filter(|_| s.stats.instructions != ran) {
+                let e = c.entry(pc).or_default();
+                *e = (e.0 + 1, e.1 + s.clock - start);
+            }
         }
         if s.frame != frame {
             if let Some(t) = drawing.take() {
@@ -293,6 +301,12 @@ fn ticks(args: &[String]) -> Result<ExitCode, String> {
     }
     for f in &s.faults {
         eprintln!("fault: ${:02x}:{:04x} {}", f.pc >> 16, f.pc & 0xffff, f.what);
+    }
+    if let (Some(path), Some(costs)) = (a.get("costs"), costs) {
+        let mut rows: Vec<_> = costs.into_iter().collect();
+        rows.sort_unstable();
+        let text: String = rows.iter().map(|(pc, (n, clocks))| format!("{pc:06x} {n} {clocks}\n")).collect();
+        std::fs::write(path, text).map_err(|e| format!("{path}: {e}"))?;
     }
     if s.ppu.lost_writes > 0 {
         let (frame, line, pc) = s.first_lost.unwrap_or_default();

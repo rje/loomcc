@@ -43,6 +43,13 @@ enum Src {
     Mem(VReg),
 }
 
+/// Where a block of memory is (see `block_at`).
+enum Block {
+    Near(Expr),
+    Far(Expr),
+    Through(u8, i64),
+}
+
 /// Where a memory access goes after address preparation.
 #[derive(Clone, Debug)]
 enum Place {
@@ -2271,15 +2278,114 @@ impl<'a> Gen<'a> {
         self.flags_a = false;
     }
 
+    /// Where a block is, if its words can be reached without a new pointer:
+    /// at a fixed address, or through a pointer in direct page (which one, and
+    /// the offset from it).
+    fn block_at(&self, a: &Addr) -> Option<Block> {
+        if a.index.is_some() {
+            return None;
+        }
+        match &a.base {
+            Base::Slot(s) if self.dynf.is_none() => {
+                Some(Block::Near(Expr::Sym(self.frame.clone(), self.al.slot_offsets[s.0 as usize] as i64 + a.offset)))
+            }
+            Base::Global(g) if self.global_is_near(g) => Some(Block::Near(Expr::Sym(g.clone(), a.offset))),
+            Base::Global(g) => Some(Block::Far(Expr::Sym(g.clone(), a.offset))),
+            Base::Reg(p) if (0..0x4000).contains(&a.offset) => match self.home(*p) {
+                Home::Dp(d) => Some(Block::Through(d, a.offset)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The word at `at` of a block.
+    fn block_op(&mut self, mnem: &'static str, b: &Block, at: i64) {
+        let plus = |e: &Expr| match e {
+            Expr::Sym(s, o) => Expr::Sym(s.clone(), o + at),
+            e => e.clone(),
+        };
+        match b {
+            Block::Near(e) => self.i(mnem, Mode::Abs(plus(e))),
+            Block::Far(e) => self.i(mnem, Mode::Long(plus(e))),
+            Block::Through(d, o) if o + at == 0 => self.i(mnem, Mode::DpIndLong(*d)),
+            Block::Through(d, o) => {
+                self.ldy_imm(o + at);
+                self.i(mnem, Mode::DpIndLongY(*d));
+            }
+        }
+    }
+
+    /// Offsets of the words that cover a block; the last overlaps the one
+    /// before it when the size is odd.
+    fn block_words(size: u32) -> Vec<i64> {
+        (0..size / 2).map(|k| 2 * k as i64).chain((size % 2 == 1).then_some(size as i64 - 2)).collect()
+    }
+
     fn gen_memcpy(&mut self, dst: &Addr, src: &Addr, size: u32) {
+        if let (Some(d), Some(s), 2..=16) = (self.block_at(dst), self.block_at(src), size) {
+            for at in Self::block_words(size) {
+                self.block_op("lda", &s, at);
+                self.block_op("sta", &d, at);
+            }
+            self.acc = None;
+            self.flags_a = false;
+            return;
+        }
+        // To work RAM bank $7E, the data bank, from a bank known when linking.
+        if let (Some(Block::Near(d)), Some(Block::Near(s) | Block::Far(s)), 17..) = (self.block_at(dst), self.block_at(src), size) {
+            let bank = match (self.block_at(src), &s) {
+                (Some(Block::Far(_)), Expr::Sym(g, _)) => Expr::Bank(g.clone()),
+                _ => Expr::Num(0x7e),
+            };
+            self.i("ldx", Mode::Imm(s));
+            self.i("ldy", Mode::Imm(d));
+            self.i("lda", Mode::Imm(w(size as i64 - 1)));
+            self.i("mvn", Mode::Move(bank, Expr::Num(0x7e)));
+            self.forget();
+            return;
+        }
         self.addr_to_dp(src, SCRATCH_PTR2);
         self.addr_to_dp(dst, SCRATCH_PTR);
         self.copy_loop(size, true);
     }
 
     fn gen_memset(&mut self, dst: &Addr, val: u8, size: u32) {
-        self.addr_to_dp(dst, SCRATCH_PTR);
         let v = (val as i64) | ((val as i64) << 8);
+        match self.block_at(dst) {
+            Some(d) if (2..=16).contains(&size) => {
+                let zero = v == 0 && matches!(d, Block::Near(_));
+                if !zero {
+                    self.i("lda", Mode::Imm(w(v)));
+                }
+                for at in Self::block_words(size) {
+                    self.block_op(if zero { "stz" } else { "sta" }, &d, at);
+                }
+                self.acc = None;
+                self.flags_a = false;
+                return;
+            }
+            Some(Block::Near(Expr::Sym(s, o))) if (17..0x8000).contains(&size) => {
+                let lp = self.fresh();
+                if v != 0 {
+                    self.i("lda", Mode::Imm(w(v)));
+                }
+                let store = if v == 0 { "stz" } else { "sta" };
+                if size % 2 == 1 {
+                    self.i(store, Mode::Abs(Expr::Sym(s.clone(), o + size as i64 - 2)));
+                }
+                self.i("ldx", Mode::Imm(w((size / 2 * 2) as i64 - 2)));
+                self.label(lp.clone());
+                self.i(store, Mode::AbsX(Expr::Sym(s, o)));
+                self.i("dex", Mode::Implied);
+                self.i("dex", Mode::Implied);
+                self.i("bpl", Mode::Label(lp));
+                self.forget();
+                return;
+            }
+            _ => {}
+        }
+        self.addr_to_dp(dst, SCRATCH_PTR);
         self.i("lda", Mode::Imm(w(v)));
         self.copy_loop(size, false);
     }
@@ -3501,7 +3607,7 @@ impl<'a> Gen<'a> {
             self.i("cmp", Mode::Imm(w(span)));
             let inside = self.fresh();
             self.i("bcc", Mode::Label(inside.clone()));
-            self.i("brl", Mode::Label(ld.clone()));
+            self.i("jmp", Mode::Label(ld.clone()));
             self.label(inside);
             let table = self.fresh();
             self.i("asl", Mode::Acc);

@@ -83,7 +83,7 @@ impl Line {
     }
 
     pub fn is_branch(&self) -> bool {
-        matches!(self, Line::Inst { mnem, .. } if is_cond_branch(mnem) || *mnem == "bra" || *mnem == "brl")
+        matches!(self, Line::Inst { mnem, .. } if is_cond_branch(mnem) || matches!(*mnem, "bra" | "brl" | "jmp"))
     }
 }
 
@@ -201,6 +201,7 @@ fn suffix(mnem: &str, mode: &Mode) -> &'static str {
             }
         }
         Mode::Long(_) | Mode::LongX(_) => ".l",
+        Mode::Label(_) if mnem == "jmp" => ".w",
         _ => "",
     }
 }
@@ -240,8 +241,9 @@ pub fn print_line(l: &Line, out: &mut String) {
     }
 }
 
-/// Replaces out-of-range short branches: `bcc far` becomes `bcs +; brl far`
-/// (emitted as `bcs __rN` / `brl far` / `__rN:`), `bra far` becomes `brl`.
+/// Replaces out-of-range short branches: `bcc far` becomes `bcs +; jmp far`
+/// (emitted as `bcs __rN` / `jmp far` / `__rN:`), `bra far` becomes `jmp`: a
+/// function is in one bank, and `jmp` is a cycle faster than `brl`.
 pub fn relax_branches(lines: &mut Vec<Line>, fresh: &mut u32) {
     // Relaxing a branch only lengthens the code, so a branch out of range
     // in one layout stays out of range in every later one: relax every such
@@ -285,12 +287,12 @@ pub fn relax_branches(lines: &mut Vec<Line>, fresh: &mut u32) {
             }
             let Line::Inst { mnem, mode: Mode::Label(target), .. } = l else { unreachable!() };
             if *mnem == "bra" {
-                out.push(Line::inst("brl", Mode::Label(target.clone())));
+                out.push(Line::inst("jmp", Mode::Label(target.clone())));
             } else {
                 *fresh += 1;
                 let skip = format!("__lr{}", fresh);
                 out.push(Line::inst(invert_branch(mnem), Mode::Label(skip.clone())));
-                out.push(Line::inst("brl", Mode::Label(target.clone())));
+                out.push(Line::inst("jmp", Mode::Label(target.clone())));
                 out.push(Line::Label(skip));
             }
         }
