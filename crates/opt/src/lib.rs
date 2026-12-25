@@ -3,6 +3,7 @@
 //! Every pass keeps the IR interpreter's semantics; `tests` runs the IR test
 //! programs with and without each pass.
 
+pub mod bits;
 pub mod bytes;
 pub mod cfg;
 pub mod copy;
@@ -148,6 +149,9 @@ pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool, 
             pass!(tailrec::eliminate);
             pass!(cfg::simplify);
             pass!(fold::fold);
+            if level >= 2 {
+                pass!(bits::simplify);
+            }
             pass!(copy::propagate);
             pass!(copy::retarget_defs);
             pass!(copy::propagate_local);

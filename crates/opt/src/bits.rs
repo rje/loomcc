@@ -1,0 +1,480 @@
+//! Simplification by what is known of a value's bits, and by which of them
+//! anything looks at.
+//!
+//! The 65816 has no signed shift, no shift by more than one place, and needs
+//! an extra instruction or two for each signed comparison. C makes integers
+//! of bytes, so most of these are asked for on values that cannot be
+//! negative: `n / 4` on a `u8` is a signed division.
+
+use crate::copy::{def_counts, dominates, dominators};
+use loomcc_ir::*;
+
+/// All ones up to the highest one of `v`.
+fn fill(v: u64) -> u64 {
+    if v == 0 {
+        0
+    } else {
+        u64::MAX >> v.leading_zeros()
+    }
+}
+
+/// All ones from the lowest one of `v`.
+fn above(v: u64) -> u64 {
+    if v == 0 {
+        0
+    } else {
+        u64::MAX << v.trailing_zeros()
+    }
+}
+
+fn sign(t: IrTy) -> u64 {
+    1 << (t.bits() - 1)
+}
+
+/// For each register the bits that may be one, over all its definitions.
+pub struct Ones(Vec<u64>);
+
+impl Ones {
+    pub fn of(f: &Func) -> Ones {
+        let mut o = Ones(vec![0; f.vregs.len()]);
+        for r in f.param_regs.iter().flatten().chain(&f.sret_reg) {
+            o.0[r.0 as usize] = f.ty(*r).mask();
+        }
+        loop {
+            let mut changed = false;
+            for i in f.blocks.iter().flat_map(|b| &b.insts) {
+                if let Some(d) = i.def() {
+                    let v = o.0[d.0 as usize] | o.result(f, i, f.ty(d));
+                    changed |= v != o.0[d.0 as usize];
+                    o.0[d.0 as usize] = v;
+                }
+            }
+            if !changed {
+                return o;
+            }
+        }
+    }
+
+    /// The bits of an operand of type `t`; as a number, no less than its value.
+    pub fn operand(&self, o: &Operand, t: IrTy) -> u64 {
+        match o {
+            Operand::Reg(r) => self.0[r.0 as usize] & t.mask(),
+            Operand::Imm(v) => t.zext(*v) as u64,
+            _ => t.mask(),
+        }
+    }
+
+    pub fn positive(&self, o: &Operand, t: IrTy) -> bool {
+        self.operand(o, t) & sign(t) == 0
+    }
+
+    fn result(&self, f: &Func, i: &Inst, t: IrTy) -> u64 {
+        let m = t.mask();
+        match i {
+            Inst::Mov { src, .. } => self.operand(src, t),
+            Inst::Cmp { .. } => 1,
+            Inst::Conv { kind, src, from, .. } => {
+                let p = self.operand(src, f.op_ty(src, *from)) & from.mask();
+                match kind {
+                    ConvKind::Sext if p & sign(*from) != 0 => m & (p | !from.mask()),
+                    _ => p & m,
+                }
+            }
+            Inst::Bin { op, a, b, .. } if t != IrTy::Ptr => {
+                let (p, q) = (self.operand(a, t), self.operand(b, t));
+                let k = b.imm().map(|v| t.zext(v) as u64);
+                let plus = p & sign(t) == 0;
+                match (op, k) {
+                    (BinOp::And, _) => p & q,
+                    (BinOp::Or | BinOp::Xor, _) => p | q,
+                    (BinOp::Add, _) => above(p | q) & if p + q <= m { fill(p + q) } else { m },
+                    (BinOp::Sub, _) => above(p | q) & m,
+                    (BinOp::Mul, _) => match p.checked_mul(q) {
+                        Some(0) => 0,
+                        Some(x) if x <= m => fill(x) & (u64::MAX << (p.trailing_zeros() + q.trailing_zeros())),
+                        _ => m & (u64::MAX.checked_shl(p.trailing_zeros() + q.trailing_zeros()).unwrap_or(0)),
+                    },
+                    (BinOp::Shl, Some(k)) if k < 32 => (p << k) & m,
+                    (BinOp::Shl, None) => above(p) & m,
+                    (BinOp::ShrU, Some(k)) if k < 32 => p >> k,
+                    (BinOp::ShrS, Some(k)) if k < 32 && plus => p >> k,
+                    (BinOp::ShrS, Some(k)) if k < t.bits() as u64 => (p >> k) | (m & !(m >> k)),
+                    (BinOp::ShrU, None) => fill(p),
+                    (BinOp::ShrS, None) if plus => fill(p),
+                    (BinOp::DivU, Some(k)) if k > 0 => fill(p / k),
+                    (BinOp::DivS, Some(k)) if k > 0 && plus && k & sign(t) == 0 => fill(p / k),
+                    (BinOp::RemU, Some(k)) if k > 0 => fill(p.min(k - 1)),
+                    (BinOp::RemS, Some(k)) if k > 0 && plus && k & sign(t) == 0 => fill(p.min(k - 1)),
+                    // Dividing by zero gives what the hardware gives.
+                    _ => m,
+                }
+            }
+            _ => m,
+        }
+    }
+}
+
+/// For each register the bits that change anything when they change.
+fn demanded(f: &Func) -> Vec<u64> {
+    let mut want = vec![0u64; f.vregs.len()];
+    let need = |want: &mut Vec<u64>, o: &Operand, bits: u64| -> bool {
+        let Operand::Reg(r) = o else { return false };
+        let w = &mut want[r.0 as usize];
+        let new = *w | (bits & f.ty(*r).mask());
+        std::mem::replace(w, new) != new
+    };
+    let all = u64::MAX;
+    for b in &f.blocks {
+        match &b.term {
+            Term::BrCmp { ty, a, b, .. } => {
+                need(&mut want, a, ty.mask());
+                need(&mut want, b, ty.mask());
+            }
+            Term::Switch { val, ty, .. } => {
+                need(&mut want, val, ty.mask());
+            }
+            t => t.uses().iter().for_each(|r| {
+                need(&mut want, &Operand::Reg(*r), all);
+            }),
+        }
+    }
+    loop {
+        let mut changed = false;
+        for i in f.blocks.iter().rev().flat_map(|b| b.insts.iter().rev()) {
+            let d = i.def().map_or(all, |d| want[d.0 as usize]);
+            let m = i.def().map_or(all, |d| f.ty(d).mask());
+            let mut n = |o: &Operand, bits: u64| changed |= need(&mut want, o, bits);
+            match i {
+                Inst::Mov { src, .. } => n(src, d),
+                Inst::Un { op: UnOp::Not, a, .. } => n(a, d),
+                Inst::Un { op: UnOp::Neg, a, .. } => n(a, fill(d)),
+                Inst::Conv { kind, src, from, .. } => {
+                    let above = *kind == ConvKind::Sext && d & !from.mask() != 0;
+                    n(src, d & from.mask() | if above { sign(*from) } else { 0 });
+                }
+                Inst::Cmp { ty, a, b, .. } => {
+                    n(a, ty.mask());
+                    n(b, ty.mask());
+                }
+                Inst::Bin { op, a, b, dst } if f.ty(*dst) != IrTy::Ptr => {
+                    let k = b.imm().map(|v| f.ty(*dst).zext(v) as u64);
+                    match (op, k) {
+                        (BinOp::And, Some(k)) => n(a, d & k),
+                        (BinOp::Or, Some(k)) => n(a, d & !k),
+                        (BinOp::And | BinOp::Or | BinOp::Xor, _) => {
+                            n(a, d);
+                            n(b, d);
+                        }
+                        (BinOp::Add | BinOp::Sub | BinOp::Mul, _) => {
+                            n(a, fill(d));
+                            n(b, fill(d));
+                        }
+                        (BinOp::Shl, Some(k)) if k < 32 => n(a, d >> k),
+                        (BinOp::ShrU, Some(k)) if k < 32 => n(a, (d << k) & m),
+                        (BinOp::ShrS, Some(k)) if k < 32 => n(a, (d << k) & m | if d & !(m >> k) != 0 { sign(f.ty(*dst)) } else { 0 }),
+                        _ => {
+                            n(a, all);
+                            n(b, all);
+                        }
+                    }
+                }
+                Inst::Store { addr, src, ty, .. } => {
+                    n(src, ty.mask());
+                    addr.regs().iter().for_each(|r| n(&Operand::Reg(*r), all));
+                }
+                _ => i.uses().iter().for_each(|r| n(&Operand::Reg(*r), all)),
+            }
+        }
+        if !changed {
+            return want;
+        }
+    }
+}
+
+/// Drops operations on bits that nothing looks at.
+fn by_demand(f: &mut Func) -> bool {
+    let want = demanded(f);
+    let mut did = false;
+    let tys = f.vregs.clone();
+    for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        let Inst::Bin { op, dst, a, b: Operand::Imm(k) } = i else { continue };
+        let t = tys[dst.0 as usize];
+        if t == IrTy::Ptr {
+            continue;
+        }
+        let (d, m, k) = (want[dst.0 as usize], t.mask(), t.zext(*k) as u64);
+        match op {
+            BinOp::And if d & !k == 0 => *i = Inst::Mov { dst: *dst, src: a.clone() },
+            BinOp::Or | BinOp::Xor if d & k == 0 => *i = Inst::Mov { dst: *dst, src: a.clone() },
+            // The bits shifted in are not looked at.
+            BinOp::ShrS if k < t.bits() as u64 && d & !(m >> k) == 0 => *op = BinOp::ShrU,
+            _ => continue,
+        }
+        did = true;
+    }
+    did
+}
+
+/// Finds how an operand was made, where that is the same at its use.
+struct Origin {
+    at: Vec<Option<(usize, usize)>>,
+    once: Vec<bool>,
+    idom: Vec<Option<usize>>,
+}
+
+impl Origin {
+    fn of(f: &Func) -> Origin {
+        let once = def_counts(f).iter().map(|&n| n == 1).collect();
+        let mut at = vec![None; f.vregs.len()];
+        for (b, block) in f.blocks.iter().enumerate() {
+            for (k, i) in block.insts.iter().enumerate() {
+                if let Some(d) = i.def() {
+                    at[d.0 as usize] = Some((b, k));
+                }
+            }
+        }
+        Origin { at, once, idom: dominators(f) }
+    }
+
+    /// The instruction that made `o`, if it and what it reads have one
+    /// definition each and it comes before (b, k) on every way there: then
+    /// what it read is unchanged as well.
+    fn find<'a>(&self, f: &'a Func, o: &Operand, (b, k): (usize, usize)) -> Option<&'a Inst> {
+        let r = o.reg()?;
+        let (db, dk) = self.at[r.0 as usize].filter(|_| self.once[r.0 as usize])?;
+        let before = if db == b { dk < k } else { dominates(&self.idom, db, b) };
+        let i = &f.blocks[db].insts[dk];
+        (before && i.uses().iter().all(|u| self.once[u.0 as usize])).then_some(i)
+    }
+}
+
+fn unsigned(cc: Cond) -> Cond {
+    match cc {
+        Cond::LtS => Cond::LtU,
+        Cond::LeS => Cond::LeU,
+        Cond::GtS => Cond::GtU,
+        Cond::GeS => Cond::GeU,
+        c => c,
+    }
+}
+
+enum Compared {
+    Known(bool),
+    As(Cond, Operand, Operand),
+}
+
+/// A comparison in its cheapest form.
+fn compare(ones: &Ones, cc: Cond, ty: IrTy, a: &Operand, b: &Operand) -> Option<Compared> {
+    if ty == IrTy::Ptr {
+        return None;
+    }
+    if a.imm().is_some() && b.imm().is_none() {
+        return Some(Compared::As(cc.swap(), b.clone(), a.clone()));
+    }
+    if cc.is_signed() && ones.positive(a, ty) && ones.positive(b, ty) {
+        return Some(Compared::As(unsigned(cc), a.clone(), b.clone()));
+    }
+    let k = ty.zext(b.imm()?);
+    let most = ones.operand(a, ty) as i64;
+    let known = match cc {
+        Cond::Eq if k & !most != 0 => Some(false),
+        Cond::Ne if k & !most != 0 => Some(true),
+        Cond::LtU if most < k => Some(true),
+        Cond::GeU if most < k => Some(false),
+        Cond::LeU if most <= k => Some(true),
+        Cond::GtU if most <= k => Some(false),
+        Cond::LtU if k == 0 => Some(false),
+        Cond::GeU if k == 0 => Some(true),
+        _ => None,
+    };
+    if let Some(v) = known {
+        return Some(Compared::Known(v));
+    }
+    // `cmp` leaves "greater or equal" in the carry.
+    let top = if cc.is_signed() { ty.mask() as i64 >> 1 } else { ty.mask() as i64 };
+    let next = Operand::Imm(ty.zext(k + 1));
+    let with = |c| Some(Compared::As(c, a.clone(), next.clone()));
+    match cc {
+        Cond::GtU if k != top && k != 0 => with(Cond::GeU),
+        Cond::LeU if k != top && k != 0 => with(Cond::LtU),
+        Cond::GtS if k != top && k + 1 != 0 && k != 0 => with(Cond::GeS),
+        Cond::LeS if k != top && k != 0 => with(Cond::LtS),
+        _ => None,
+    }
+}
+
+fn rewrite(f: &Func, ones: &Ones, from: &Origin, at: (usize, usize)) -> Option<Inst> {
+    let i = &f.blocks[at.0].insts[at.1];
+    let made = |o: &Operand| from.find(f, o, at);
+    match i {
+        Inst::Bin { op, dst, a, b: Operand::Imm(k) } if f.ty(*dst) != IrTy::Ptr => {
+            let (dst, t) = (*dst, f.ty(*dst));
+            let (m, bits) = (t.mask() as i64, t.bits() as i64);
+            let (k, p) = (t.zext(*k), ones.operand(a, t) as i64);
+            let bin = |op, a: &Operand, k: i64| Some(Inst::Bin { op, dst, a: a.clone(), b: Operand::Imm(t.zext(k)) });
+            let same = |a: &Operand| Some(Inst::Mov { dst, src: a.clone() });
+            let inner = match made(a) {
+                Some(Inst::Bin { op, a, b: Operand::Imm(j), .. }) => Some((*op, a, t.zext(*j))),
+                _ => None,
+            };
+            match (op, inner) {
+                (BinOp::And, _) if p & !k == 0 => same(a),
+                (BinOp::And, _) if p & k == 0 => same(&Operand::Imm(0)),
+                (BinOp::And, Some((BinOp::And, y, j))) => bin(BinOp::And, y, k & j),
+                (BinOp::And, Some((BinOp::Or | BinOp::Xor, y, j))) if j & k == 0 => bin(BinOp::And, y, k),
+                (BinOp::Shl, Some((BinOp::ShrU | BinOp::ShrS, y, j))) if j == k && k < bits => bin(BinOp::And, y, m << k),
+                (BinOp::Shl, Some((BinOp::Shl, y, j))) if j < bits && k < bits => match j + k < bits {
+                    true => bin(BinOp::Shl, y, j + k),
+                    false => same(&Operand::Imm(0)),
+                },
+                (BinOp::ShrU, _) if k < bits && p >> k == 0 => same(&Operand::Imm(0)),
+                (BinOp::ShrU, Some((BinOp::Shl, y, j))) if j == k && k < bits => bin(BinOp::And, y, m >> k),
+                (BinOp::ShrU, Some((BinOp::ShrU, y, j))) if j + k < bits => bin(BinOp::ShrU, y, j + k),
+                (BinOp::ShrS, _) if ones.positive(a, t) => bin(BinOp::ShrU, a, k),
+                (BinOp::ShrS, Some((BinOp::ShrS, y, j))) if j < bits && k < bits => bin(BinOp::ShrS, y, (j + k).min(bits - 1)),
+                (BinOp::Add, Some((BinOp::Add, y, j))) => bin(BinOp::Add, y, j + k),
+                (BinOp::Add, Some((BinOp::Sub, y, j))) => bin(BinOp::Add, y, k - j),
+                (BinOp::Sub, Some((BinOp::Sub, y, j))) => bin(BinOp::Sub, y, j + k),
+                (BinOp::Sub, Some((BinOp::Add, y, j))) => bin(BinOp::Add, y, j - k),
+                (BinOp::Xor, Some((BinOp::Xor, y, j))) => bin(BinOp::Xor, y, j ^ k),
+                (BinOp::DivS | BinOp::RemS, _) if ones.positive(a, t) && k != 0 && k <= m >> 1 => {
+                    bin(if *op == BinOp::DivS { BinOp::DivU } else { BinOp::RemU }, a, k)
+                }
+                (BinOp::DivU, _) if k != 0 && k & (k - 1) == 0 => bin(BinOp::ShrU, a, k.trailing_zeros() as i64),
+                (BinOp::RemU, _) if k != 0 && k & (k - 1) == 0 => bin(BinOp::And, a, k - 1),
+                (BinOp::DivU, _) if p < k => same(&Operand::Imm(0)),
+                (BinOp::RemU, _) if p < k => same(a),
+                _ => None,
+            }
+        }
+        Inst::Bin { op: op @ (BinOp::DivS | BinOp::RemS | BinOp::ShrS), dst, a, b } if b.imm().is_none() => {
+            let t = f.ty(*dst);
+            let ok = ones.positive(a, t) && (*op == BinOp::ShrS || ones.positive(b, t));
+            let op = match op {
+                BinOp::DivS => BinOp::DivU,
+                BinOp::RemS => BinOp::RemU,
+                _ => BinOp::ShrU,
+            };
+            ok.then(|| Inst::Bin { op, dst: *dst, a: a.clone(), b: b.clone() })
+        }
+        Inst::Conv { kind, dst, src, from: w } => {
+            let t = f.ty(*dst);
+            let conv = |kind, src: &Operand, from| Some(Inst::Conv { kind, dst: *dst, src: src.clone(), from });
+            match (kind, made(src)) {
+                (ConvKind::Trunc, Some(Inst::Conv { kind: k2 @ (ConvKind::Zext | ConvKind::Sext), src: s, from: v, .. })) => match v.bits().cmp(&t.bits()) {
+                    std::cmp::Ordering::Equal => Some(Inst::Mov { dst: *dst, src: s.clone() }),
+                    std::cmp::Ordering::Greater => conv(ConvKind::Trunc, s, *v),
+                    std::cmp::Ordering::Less => conv(*k2, s, *v),
+                },
+                (ConvKind::Zext | ConvKind::Sext, Some(Inst::Conv { kind: ConvKind::Zext, src: s, from: v, .. })) if v != w => conv(ConvKind::Zext, s, *v),
+                (ConvKind::Sext, Some(Inst::Conv { kind: ConvKind::Sext, src: s, from: v, .. })) if v != w => conv(ConvKind::Sext, s, *v),
+                (ConvKind::Zext, Some(Inst::Conv { kind: ConvKind::Trunc, src: s @ Operand::Reg(r), .. })) if f.ty(*r) == t => {
+                    Some(Inst::Bin { op: BinOp::And, dst: *dst, a: s.clone(), b: Operand::Imm(w.mask() as i64) })
+                }
+                (ConvKind::Sext, _) if src.imm().is_none() && ones.positive(src, *w) => conv(ConvKind::Zext, src, *w),
+                _ => None,
+            }
+        }
+        Inst::Cmp { cc, ty, dst, a, b } => match compare(ones, *cc, *ty, a, b)? {
+            Compared::Known(v) => Some(Inst::Mov { dst: *dst, src: Operand::Imm(v as i64) }),
+            Compared::As(cc, a, b) => Some(Inst::Cmp { cc, ty: *ty, dst: *dst, a, b }),
+        },
+        _ => None,
+    }
+}
+
+pub fn simplify(f: &mut Func) -> bool {
+    let ones = Ones::of(f);
+    let from = Origin::of(f);
+    let mut did = false;
+    // What an instruction computes stays the same, so the analyses hold.
+    for b in 0..f.blocks.len() {
+        for k in 0..f.blocks[b].insts.len() {
+            for _ in 0..4 {
+                let Some(new) = rewrite(f, &ones, &from, (b, k)) else { break };
+                f.blocks[b].insts[k] = new;
+                did = true;
+            }
+        }
+        if let Term::BrCmp { cc, ty, a, b: with, t, f: no } = &f.blocks[b].term {
+            let new = match compare(&ones, *cc, *ty, a, with) {
+                Some(Compared::Known(v)) => Some(Term::Jmp(if v { *t } else { *no })),
+                Some(Compared::As(cc, a, b)) => Some(Term::BrCmp { cc, ty: *ty, a, b, t: *t, f: *no }),
+                None => None,
+            };
+            if let Some(new) = new {
+                f.blocks[b].term = new;
+                did = true;
+            }
+        }
+    }
+    did |= merge_range_checks(f, &ones);
+    did | by_demand(f)
+}
+
+/// The signed 16-bit values for which `x cc k` holds, when they are a range.
+fn range(cc: Cond, k: i64) -> Option<(i64, i64)> {
+    let k = IrTy::I16.sext(k);
+    match cc {
+        Cond::LtS => Some((-0x8000, k - 1)),
+        Cond::LeS => Some((-0x8000, k)),
+        Cond::GtS => Some((k + 1, 0x7fff)),
+        Cond::GeS => Some((k, 0x7fff)),
+        _ => None,
+    }
+}
+
+/// `x >= lo && x < hi`, signed, is one unsigned comparison of `x - lo`, and
+/// `x >= 0 && x < n` for an `n` that is not negative one of `x`.
+fn merge_range_checks(f: &mut Func, ones: &Ones) -> bool {
+    let preds = f.preds();
+    let mut did = false;
+    for a in 0..f.blocks.len() {
+        let Term::BrCmp { cc: c1, ty: IrTy::I16, a: x, b: Operand::Imm(k1), t: t1, f: f1 } = f.blocks[a].term.clone() else { continue };
+        if x.reg().is_none() {
+            continue;
+        }
+        for (b, out, c1) in [(t1, f1, c1), (f1, t1, c1.negate())] {
+            let next = &f.blocks[b.0 as usize];
+            if b == out || b.0 as usize == a || !next.insts.is_empty() || preds[b.0 as usize].len() != 1 {
+                continue;
+            }
+            let Term::BrCmp { cc: c2, ty: IrTy::I16, a: y, b: k2, t: t2, f: f2 } = &next.term else { continue };
+            let (c2, y, k2) = if *y == x { (*c2, y, k2) } else { (c2.swap(), k2, y) };
+            if *y != x {
+                continue;
+            }
+            // To `inside` if both hold, else to `out`.
+            let (c2, inside) = if *f2 == out {
+                (c2, *t2)
+            } else if *t2 == out {
+                (c2.negate(), *f2)
+            } else {
+                continue;
+            };
+            let Some((lo1, hi1)) = range(c1, k1) else { continue };
+            let (lo, count) = match k2 {
+                Operand::Imm(k2) => {
+                    let Some((lo2, hi2)) = range(c2, *k2) else { continue };
+                    let (lo, hi) = (lo1.max(lo2), hi1.min(hi2));
+                    if lo > hi || lo == -0x8000 || hi == 0x7fff {
+                        continue;
+                    }
+                    (lo, Operand::Imm(hi - lo + 1))
+                }
+                n if (lo1, hi1) == (0, 0x7fff) && c2 == Cond::LtS && ones.positive(n, IrTy::I16) => (0, n.clone()),
+                _ => continue,
+            };
+            let mut from = x.clone();
+            if lo != 0 {
+                let r = f.new_vreg(IrTy::I16);
+                f.blocks[a].insts.push(Inst::Bin { op: BinOp::Add, dst: r, a: x.clone(), b: Operand::Imm(IrTy::I16.zext(-lo)) });
+                from = Operand::Reg(r);
+            }
+            f.blocks[a].term = Term::BrCmp { cc: Cond::LtU, ty: IrTy::I16, a: from, b: count, t: inside, f: out };
+            did = true;
+            break;
+        }
+    }
+    did
+}
