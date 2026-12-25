@@ -72,7 +72,7 @@ first target; a toolchain of its own is the longer-term aim.
 - Not supported: floating point, 64-bit integers, variable-length arrays,
   and most GNU extensions. Each gives an error.
 - `asm("...")` puts assembly between the C, and `#embed` a file's bytes into an
-  array; 816-tcc has neither.
+  array, or the tiles, map and palette made from a PNG picture; 816-tcc has neither.
 - Known open issues are listed in
   [tests/docs/FINDINGS.md](tests/docs/FINDINGS.md).
 
@@ -181,6 +181,7 @@ Unfetched suites report UNSUPPORTED. See
 
 ```
 crates/pp       loomcc-pp      lexer and C17 preprocessor
+crates/picture  loomcc-picture tiles, maps and palettes from PNG files, for #embed
 crates/parse    loomcc-parse   recursive-descent parser to an AST
 crates/sema     loomcc-sema    types, 816-tcc-compatible layout, constant evaluation
 crates/ir       loomcc-ir      IR (CFG over typed virtual registers), lowering, interpreter

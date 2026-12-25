@@ -8,10 +8,12 @@ loomcc --standalone game.c -o game.sfc
 
 It has start-up code, the parts of the C library that make sense on a SNES, and
 `<snesio.h>`. What a program does not use of them is not in its ROM. Compared with
-PVSnesLib there is no sound, no map or sprite engine and no converters for pictures: the
+PVSnesLib there is no sound and no map or sprite engine: the
 program works with the hardware, or brings its own.
 
-[examples/hello](../examples/hello/hello.c) is a first program.
+[examples/hello](../examples/hello/hello.c) is a first program;
+[examples/picture](../examples/picture/picture.c) shows a picture and a sprite from PNG files,
+which `#embed` converts: see [Pictures](PVSNESLIB.md#pictures).
 
 ## Start and end
 
@@ -74,4 +76,4 @@ half of a `long`, `tcc__r0h` for a pointer's bank).
 ## Not there yet
 
 Sound, IRQs at a line of the screen (HDMA works through the registers), the mouse and
-other controllers, and tools for pictures.
+other controllers.

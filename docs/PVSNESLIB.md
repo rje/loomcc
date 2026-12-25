@@ -169,6 +169,43 @@ const u16 map[] = {
 `loomcc::words` makes 16-bit numbers, low byte first. The size is `sizeof tiles`,
 and `-MMD` lists the file, so `make` notices when it changes.
 
+### Pictures
+
+`#embed` also converts PNG files, with no tool to run before the compiler:
+
+```c
+const u8 tiles[] = {
+#embed "forest.png" loomcc::unique_tiles(4)
+};
+const u16 map[] = {
+#embed "forest.png" loomcc::map(4)
+};
+const u16 palette[] = {
+#embed "forest.png" loomcc::palette(4)
+};
+```
+
+BITS is 2, 4 or 8: the bits of a pixel, as the layer's mode has them (sprites have 4).
+
+| parameter | gives |
+|---|---|
+| `loomcc::tiles(BITS)` | bytes: all tiles of 8 by 8 pixels, row by row. For fonts, and for sprites: a sheet 128 pixels wide has the parts of large sprites where the SNES looks for them |
+| `loomcc::unique_tiles(BITS)` | bytes: each tile once; one that is the mirror image of another is left out too |
+| `loomcc::map(BITS)` | 16-bit numbers: for each place its tile among those, its palette, and how it is turned. Row by row, as wide as the picture |
+| `loomcc::screens(BITS)` | the same for whole screens of 32 by 32 tiles, one after the other, as layers of 64 tiles want them |
+| `loomcc::palette(BITS)` | 16-bit numbers: the colours |
+| `loomcc::mode7` | 16-bit numbers: map and tiles of mode 7 for video memory from address 0 |
+
+`map` and `screens` take the number of the first tile and of the first palette too, for a
+picture whose tiles or colours do not go to the start: `loomcc::map(4, 256, 2)`.
+
+- **A picture with a palette** (indexed) keeps its colours' numbers. With 4 bits, numbers 0 to
+  15 are palette 0, 16 to 31 palette 1, and so on; a tile can only have colours of one.
+- **An RGB picture** gets palettes made for it, up to 8. Colour 0, which one sees through, stands for
+  its transparent pixels, or, if it has none, for the colour of the pixel in its upper left corner.
+- What does not fit is an error that says which tile it is about. Colours lose their lowest three
+  bits, as the SNES has 5 for each part.
+
 ## Size and memory
 
 - Constant tables can fill many banks; one object must fit in one bank (32 KB,

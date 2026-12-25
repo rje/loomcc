@@ -16,6 +16,8 @@ First release for PVSnesLib projects.
   text screen; see [docs/STANDALONE.md](docs/STANDALONE.md).
 - `asm("...")` between the C, with the program's own names, and `#embed` for files as
   data.
+- `#embed` converts PNG pictures: `loomcc::tiles(4)`, `loomcc::map(4)`, `loomcc::palette(4)` and
+  others; see [docs/PVSNESLIB.md](docs/PVSNESLIB.md#pictures).
 - One self-contained program: the standard headers are built in. New options:
   `-MMD`, `-MF`, `-w`, `-Werror`, `-Wno-pointer-sign`, `--entry`, `--help`,
   `--version`; 816-tcc's `-F` and `-H`.

@@ -8,6 +8,7 @@ pub mod lex;
 pub mod print;
 pub mod token;
 
+use loomcc_picture::Part;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -183,6 +184,8 @@ struct Embed {
     offset: usize,
     /// Numbers of 16 bits, low byte first: tile maps, for example.
     words: bool,
+    /// Made from a picture.
+    picture: Option<Part>,
     prefix: Vec<Token>,
     suffix: Vec<Token>,
     if_empty: Vec<Token>,
@@ -1342,6 +1345,11 @@ impl Preprocessor {
             Ok(b) => b,
             Err(e) => return self.error(directive.loc, format!("{}: {}", path.display(), e)),
         };
+        let bytes = match how.picture.map(|part| loomcc_picture::convert(&bytes, part)) {
+            None => bytes,
+            Some(Ok(b)) => b,
+            Some(Err(e)) => return self.error(directive.loc, format!("{}: {}", path.display(), e)),
+        };
         self.included.push(std::fs::canonicalize(&path).unwrap_or(path));
         let from = how.offset.min(bytes.len());
         let bytes = &bytes[from..bytes.len().min(from.saturating_add(how.limit))];
@@ -1372,7 +1380,7 @@ impl Preprocessor {
     }
 
     fn embed_parameters(&mut self, line: &[Token]) -> Result<Embed, (Loc, String)> {
-        let mut how = Embed { limit: usize::MAX, offset: 0, words: false, prefix: vec![], suffix: vec![], if_empty: vec![] };
+        let mut how = Embed { limit: usize::MAX, offset: 0, words: false, picture: None, prefix: vec![], suffix: vec![], if_empty: vec![] };
         let mut k = 0;
         while k < line.len() {
             let t = &line[k];
@@ -1401,20 +1409,40 @@ impl Preprocessor {
                 }
                 inside.remove(0);
             }
-            let mut number = || {
-                let v = expr::eval(&self.expand_list(&inside)).map_err(|e| (t.loc, format!("{}: {}", name, e)))?;
+            let mut value = |inside: &[Token]| {
+                let v = expr::eval(&self.expand_list(inside)).map_err(|e| (t.loc, format!("{}: {}", name, e)))?;
                 usize::try_from(v).map_err(|_| (t.loc, format!("'{}' cannot be negative", name)))
             };
+            // Of a picture: the bits of a pixel; for maps, the first tile and palette too.
+            let mut picture = |most: usize| {
+                let given: Vec<&[Token]> = inside.split(|t| t.is_punct(Punct::Comma)).collect();
+                if given.len() > most || inside.is_empty() {
+                    let usage = if most == 1 { "(BITS)" } else { "(BITS, FIRST_TILE, FIRST_PALETTE)" };
+                    return Err((t.loc, format!("'{name}' is written {name}{usage}, with 2, 4 or 8 bits for a pixel")));
+                }
+                let mut n = [0; 3];
+                for (n, tokens) in n.iter_mut().zip(given) {
+                    *n = value(tokens)?.min(0xffff) as u16;
+                }
+                Ok((n[0] as u32, n[1], n[2]))
+            };
             match &*name {
-                "limit" => how.limit = number()?,
-                "gnu::offset" | "clang::offset" | "loomcc::offset" => how.offset = number()?,
+                "limit" => how.limit = value(&inside)?,
+                "gnu::offset" | "clang::offset" | "loomcc::offset" => how.offset = value(&inside)?,
                 "loomcc::words" => how.words = true,
+                "loomcc::tiles" => how.picture = Some(Part::Tiles(picture(1)?.0)),
+                "loomcc::unique_tiles" => how.picture = Some(Part::UniqueTiles(picture(1)?.0)),
+                "loomcc::palette" => how.picture = Some(Part::Palette(picture(1)?.0)),
+                "loomcc::map" => how.picture = picture(3).map(|(b, t, p)| Some(Part::Map(b, t, p)))?,
+                "loomcc::screens" => how.picture = picture(3).map(|(b, t, p)| Some(Part::Screens(b, t, p)))?,
+                "loomcc::mode7" => how.picture = Some(Part::Mode7),
                 "prefix" => how.prefix = inside,
                 "suffix" => how.suffix = inside,
                 "if_empty" => how.if_empty = inside,
                 _ => return Err((t.loc, format!("unknown parameter '{}' of #embed", name))),
             }
         }
+        how.words |= how.picture.is_some_and(Part::words);
         Ok(how)
     }
 

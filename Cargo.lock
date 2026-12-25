@@ -77,8 +77,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "loomcc-picture"
+version = "0.1.0"
+
+[[package]]
 name = "loomcc-pp"
 version = "0.1.0"
+dependencies = [
+ "loomcc-picture",
+]
 
 [[package]]
 name = "loomcc-sema"

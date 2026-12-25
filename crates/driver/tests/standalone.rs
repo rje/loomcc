@@ -51,3 +51,22 @@ fn text_is_on_the_screen() {
     assert!(row(8).starts_with("frame    5"), "{}", row(8));
     assert!(s.faults.is_empty());
 }
+
+#[test]
+fn pictures_are_on_the_screen() {
+    let (mut s, _) = build("picture", "examples/picture/picture.c", &[]);
+    s.draw = true;
+    let rgb = |r: u16, g: u16, b: u16| r >> 3 | (g >> 3) << 5 | (b >> 3) << 10;
+    let mut at = |frames: usize, pad: u16, x: usize, y: usize| {
+        s.pads[0] = pad;
+        (0..frames).for_each(|_| s.run_frame());
+        assert!(s.faults.is_empty(), "{}", s.faults[0].what);
+        s.ppu.frame[y * loomcc_emu::ppu::WIDTH + x] & 0x7fff
+    };
+    // As examples/picture/night.png and bird.png have them: the moon, the ground, the bird.
+    assert_eq!(at(20, 0, 210, 40), rgb(248, 240, 200));
+    assert_eq!(at(0, 0, 10, 220), rgb(16, 40, 40));
+    assert_eq!(at(0, 0, 48, 105), rgb(248, 200, 64));
+    // It flies to the right.
+    assert_eq!(at(30, 0x0100, 78, 105), rgb(248, 200, 64));
+}
