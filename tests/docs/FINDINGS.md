@@ -93,7 +93,7 @@ SNES text strings are plausible. Low priority.
 Fixed: a byte that is not UTF-8 is kept as it is. Test: `t4-exec/string/latin1.c`
 (which also holds wide strings: `L"\x1234"` lost its high byte).
 
-### F36. Defining a variadic function is not supported (open; low priority for Loom)
+### F36. Defining a variadic function was not supported (fixed)
 
 `va_start`/`va_arg`/`va_end` report "variadic functions are not supported by
 the 65816 backend". Calling variadic functions compiled by 816-tcc (printf)
@@ -105,7 +105,7 @@ first variable one. `va_arg` reads the stack in place. Tests:
 `t4-exec/variadic/`, `t5-snes/interop/variadic-both-ways.c`,
 `t5-snes/nmi/variadic-shared.c`.
 
-### F39. Initialised data over one bank cannot link (loomcc c333847; open, low priority)
+### F39. Initialised data over one bank cannot link (limit; reported since)
 
 Csmith seed 5002 has 61,463 bytes of initialised globals. PVSnesLib's
 start-up code copies initial values from the `glob.data` section, which
@@ -414,7 +414,7 @@ are now trusted only when the last emitted instruction sets them from A.
 
 Fixed in loomcc 0a86f99.
 
-### F28. A function bigger than a ROM bank cannot link (cac2523, rom; low priority)
+### F28. A function bigger than a ROM bank could not link (cac2523, rom; fixed)
 
 Csmith seed 239 (`tests/t7-random/run.py --csmith --seeds 239`): loomcc
 compiles `func_1` to 34,570 bytes, and wlalink reports `No room for section
