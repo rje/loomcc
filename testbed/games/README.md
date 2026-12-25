@@ -20,6 +20,7 @@ export PVSNESLIB_HOME=...                 # 4.8.0, see testbed/pvsneslib/build.s
 cargo build --release --workspace
 testbed/games/play.py                     # all; about three minutes on four cores
 testbed/games/play.py dustlap --ticks 500
+testbed/games/play.py --link              # loomcc links its ROMs, without WLA-DX
 testbed/games/play.py mossrun --work /tmp/x --shots 100    # keeps ROMs and pictures
 ```
 

@@ -4,6 +4,7 @@
 //! frame (the compiled stack, bank $7E).
 
 use crate::analysis::*;
+use crate::isel::{in_reach, in_reach_of_variable};
 use loomcc_ir::*;
 
 /// Direct-page words the allocator may hand out. $18-$1F (tcc__r9/r10)
@@ -48,14 +49,14 @@ fn inst_uses_reg(f: &Func, inst: &Inst, r: IdxReg, v: VReg, homes: &[Home], slot
         match &a.base {
             // A near pointer is itself the index.
             Base::Reg(p) if f.ty(*p) == IrTy::I16 && a.index.is_none() => {
-                let neg = !(0..0x8000).contains(&a.offset);
+                let neg = !in_reach(a.offset);
                 match r {
                     IdxReg::X => *p != v && !in_y(*p) || neg,
                     IdxReg::Y => a.offset == 0 && width2 && *p != v,
                 }
             }
             Base::Reg(_) => {
-                let neg = a.offset < 0 || a.offset >= 0x8000;
+                let neg = !in_reach(a.offset);
                 match r {
                     IdxReg::Y => match a.index {
                         None => !neg && (a.offset != 0 || width2),
@@ -71,7 +72,7 @@ fn inst_uses_reg(f: &Func, inst: &Inst, r: IdxReg, v: VReg, homes: &[Home], slot
             _ => match r {
                 IdxReg::X => match a.index {
                     None => false,
-                    Some((i, s)) => !(i == v && s == 1),
+                    Some((i, s)) => !(i == v && s == 1 && in_reach_of_variable(a.offset)),
                 },
                 IdxReg::Y => false,
             },

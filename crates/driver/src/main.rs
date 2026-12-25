@@ -1,7 +1,7 @@
 //! loomcc: the command-line driver.
 
 use loomcc::args::{self, Args, Command, Mode};
-use loomcc::Request;
+use loomcc::{rom, Request};
 use loomcc_pp::{Level, Preprocessor};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -31,7 +31,7 @@ fn real_main() -> ExitCode {
         }
     };
     let r = match args.mode {
-        Mode::EmitIr | Mode::Assembly | Mode::Interpret => whole_program(&args),
+        Mode::EmitIr | Mode::Assembly | Mode::Interpret | Mode::Rom => whole_program(&args),
         _ => each_file(&args),
     };
     match r {
@@ -125,10 +125,15 @@ fn assembly_names(files: &[PathBuf]) -> Result<(HashSet<String>, Vec<PathBuf>), 
 fn whole_program(args: &Args) -> Result<ExitCode, String> {
     let stem = args.output.as_ref().or(args.inputs.first()).and_then(|p| p.file_stem());
     let tag = stem.map_or_else(|| "unit".into(), |s| s.to_string_lossy().to_string());
+    // For a ROM, the library is part of the program.
+    let library = if args.mode == Mode::Rom { Some(rom::Library::find(args)?) } else { None };
+    let library_c: Vec<PathBuf> = library.iter().map(|l| l.c()).collect();
+    let mut pp = args.pp.clone();
+    pp.system_dirs.extend(library.iter().flat_map(|l| l.include_dirs().to_vec()));
     let mut assembly_read = Vec::new();
     let mut public = None;
     if args.whole_program {
-        let (mut names, read) = assembly_names(&args.asm)?;
+        let (mut names, read) = assembly_names(&args.asm.iter().cloned().chain(library.iter().flat_map(|l| l.assembly())).collect::<Vec<_>>())?;
         names.extend(args.exports.iter().cloned());
         assembly_read = read;
         public = Some(names);
@@ -147,8 +152,9 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
     let compile = |no_inline: &HashSet<String>| {
         loomcc::compile_ir(&Request {
             paths: &args.inputs,
-            pp: &args.pp,
-            prefix: &if args.mode == Mode::Assembly { format!("{tag}_") } else { String::new() },
+            library: &library_c,
+            pp: &pp,
+            prefix: &if matches!(args.mode, Mode::Assembly | Mode::Rom) { format!("{tag}_") } else { String::new() },
             opt_level: args.opt,
             no_inline_into: no_inline,
             public: public.as_ref(),
@@ -226,7 +232,16 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
     if args.warnings_are_errors && warnings > 0 {
         return Err("warnings are errors (-Werror)".into());
     }
-    write_output(args, &out)?;
+    match &library {
+        Some(l) => {
+            let r = rom::build(args, l, &tag, &out)?;
+            let f = args.output.as_ref().unwrap();
+            let put = |f: &Path, bytes: &[u8]| std::fs::write(f, bytes).map_err(|e| format!("{}: {e}", f.display()));
+            put(f, &r.bytes)?;
+            put(&f.with_extension("sym"), r.symbol_file().as_bytes())?;
+        }
+        None => write_output(args, &out)?,
+    }
     write_deps(args, &c.included.into_iter().chain(assembly_read).collect::<Vec<_>>())?;
     Ok(ExitCode::SUCCESS)
 }

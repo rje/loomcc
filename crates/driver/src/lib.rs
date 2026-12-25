@@ -1,6 +1,7 @@
 //! loomcc's compilation pipeline, shared by the CLI and the tests.
 
 pub mod args;
+pub mod rom;
 pub mod testbed;
 
 /// loomcc's own freestanding headers, part of the program so that it runs
@@ -129,6 +130,9 @@ pub fn check(path: &Path, opts: &Options) -> Result<Checked, String> {
 pub struct Request<'a> {
     /// All the translation units of the program.
     pub paths: &'a [std::path::PathBuf],
+    /// And those of its library: no warnings about them, and what the program
+    /// defines itself is not taken from there.
+    pub library: &'a [std::path::PathBuf],
     pub pp: &'a Options,
     /// Prefix for the names of file-scope statics.
     pub prefix: &'a str,
@@ -170,16 +174,26 @@ pub fn compile_ir(r: &Request) -> Compiled {
     let mut out = Compiled::default();
     let mut units = Vec::new();
     let mut sources = Vec::new();
-    for p in r.paths {
+    let mut functions = std::collections::HashSet::new();
+    for (n, p) in r.paths.iter().chain(r.library).enumerate() {
+        let library = n >= r.paths.len();
+        let quiet = if library { Quiet { all: true, ..r.quiet } } else { r.quiet };
         match check(p, r.pp) {
             Ok(c) => {
                 let pre = c.parsed.pre;
                 for diags in [&pre.diags, &c.parsed.diags, &c.diags] {
-                    out.report(&pre.sources, diags, r.quiet);
+                    out.report(&pre.sources, diags, quiet);
                 }
                 out.included.extend(pre.included);
                 sources.push(pre.sources);
                 let mut unit = c.unit;
+                for g in unit.globals.iter_mut().filter(|g| g.func.is_some() && g.linkage == loomcc_sema::hir::Linkage::External) {
+                    if !functions.insert(g.name.clone()) {
+                        (g.func, g.defined) = (None, false);
+                        let text = format!("another file defines '{}' too: that function is used, and not this one", g.name);
+                        out.report(sources.last().unwrap(), &[Diag::warning(g.loc, text)], quiet);
+                    }
+                }
                 if r.places {
                     unit.files = sources.last().unwrap().files.iter().map(|f| f.name.clone()).collect();
                 }
@@ -197,6 +211,10 @@ pub fn compile_ir(r: &Request) -> Compiled {
     let (mut m, diags) = loomcc_ir::lower::lower_units_prefixed(&units, r.prefix);
     for (ui, d) in &diags {
         out.report(&sources[*ui], std::slice::from_ref(d), r.quiet);
+    }
+    for w in loomcc_ir::calls::agree(&mut m).into_iter().filter(|_| !r.quiet.all) {
+        out.messages.push_str(&format!("loomcc: warning: {w}\n"));
+        out.warnings += 1;
     }
     if let Some(public) = r.public {
         for f in &mut m.funcs {

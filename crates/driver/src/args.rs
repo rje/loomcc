@@ -1,14 +1,17 @@
 //! The command line.
 
+use crate::rom::Header;
 use loomcc_pp::{Define, Options};
 use std::path::PathBuf;
 
 pub const USAGE: &str = "\
 loomcc: a whole-program C compiler for the SNES (65816)
 
-usage: loomcc MODE [options] file.c... [-o out]
+usage: loomcc [options] file.c... [file.asm...] -o game.sfc
+       loomcc MODE [options] file.c... [-o out]
 
-Give all the C files of a program in one command.
+Give all the C files of a program in one command, and for a ROM (.sfc or .smc)
+its assembly files too. A ROM needs no other tool, only PVSnesLib's folder.
 
 modes:
   -S                    compile the program to one WLA-DX assembly file
@@ -44,6 +47,12 @@ options:
   --export=NAME         a function that is called from elsewhere all the same
   --asm-callbacks=FILE.asm     hand assembly whose jsl targets are C functions
   --stack-budget=BYTES  hardware stack the program may use (default 7632)
+  --title=TEXT          a ROM's name in its header (default: from -o)
+  --slowrom             a ROM for a slow cartridge
+  --sram=KB             battery-backed memory
+  --pal                 a ROM for European consoles
+  --generated-header    do not use the hdr.asm that is in this folder
+  --pvsneslib=DIR       where PVSnesLib is (default: $PVSNESLIB_HOME)
   --long-long=64        standard C's long long, for -fsyntax-only and --run-ir;
                         by default it has 32 bits, as in 816-tcc
   --no-target-macros    do not predefine __loomcc__, __65816__, ...
@@ -64,6 +73,8 @@ pub enum Mode {
     EmitIr,
     /// Whole program to WLA-DX assembly.
     Assembly,
+    /// Whole program, its assembly and PVSnesLib to a ROM.
+    Rom,
     /// Whole program to IR, then run `main` in the interpreter.
     Interpret,
 }
@@ -94,6 +105,10 @@ pub struct Args {
     pub exports: Vec<String>,
     /// Hardware stack bytes available (recursion is reported against it).
     pub stack_budget: u32,
+    /// For a ROM.
+    pub header: Header,
+    pub ignore_header: bool,
+    pub pvsneslib: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -142,6 +157,9 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
         asm: Vec::new(),
         exports: Vec::new(),
         stack_budget: 7632,
+        header: Default::default(),
+        ignore_header: false,
+        pvsneslib: None,
     };
     let mut mode: Option<(Mode, String)> = None;
     let (mut nostdinc, mut deps, mut depfile) = (false, false, None);
@@ -210,6 +228,18 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
             a.report = Some(f.into());
             continue;
         }
+        if let Some(t) = arg.strip_prefix("--title=") {
+            a.header.title = Some(t.into());
+            continue;
+        }
+        if let Some(n) = arg.strip_prefix("--sram=") {
+            a.header.sram = n.parse().ok().filter(|n| *n <= 128).ok_or(format!("--sram needs a number of KB up to 128, not '{n}'"))?;
+            continue;
+        }
+        if let Some(d) = arg.strip_prefix("--pvsneslib=") {
+            a.pvsneslib = Some(d.into());
+            continue;
+        }
         if let Some(s) = arg.strip_prefix("-std=") {
             if !STANDARDS.contains(&s) {
                 return Err(format!("unknown standard '{s}' (loomcc compiles C17)"));
@@ -236,6 +266,9 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
                     "--long-long=32" => a.pp.long_long_64 = false,
                     "--long-long=64" => a.pp.long_long_64 = true,
                     "--whole-program" => a.whole_program = true,
+                    "--slowrom" => a.header.slow = true,
+                    "--pal" => a.header.pal = true,
+                    "--generated-header" => a.ignore_header = true,
                     "-w" => a.quiet.all = true,
                     "-g" => a.places = true,
                     "-Werror" => a.warnings_are_errors = true,
@@ -257,12 +290,26 @@ pub fn parse(argv: impl IntoIterator<Item = String>) -> Result<Command, String> 
         }
         mode = Some((m, arg));
     }
-    a.mode = mode.ok_or("say what to do: -S to compile, -E to preprocess, -fsyntax-only to check (see --help)")?.0;
+    let rom = a.output.as_ref().and_then(|o| o.extension()).is_some_and(|e| e.eq_ignore_ascii_case("sfc") || e.eq_ignore_ascii_case("smc"));
+    a.mode = match mode {
+        Some((m, _)) => m,
+        None if rom => Mode::Rom,
+        None => return Err("say what to do: -o game.sfc to make a ROM, -S to compile, -E to preprocess, -fsyntax-only to check (see --help)".into()),
+    };
+    if a.mode == Mode::Rom {
+        let asm = |f: &PathBuf| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("asm") || e.eq_ignore_ascii_case("s"));
+        let (hand, c) = std::mem::take(&mut a.inputs).into_iter().partition(asm);
+        a.asm.extend::<Vec<_>>(hand);
+        a.inputs = c;
+        a.whole_program = true;
+    } else if a.header != Header::default() {
+        return Err("--title, --slowrom, --sram and --pal are for making a ROM (-o game.sfc)".into());
+    }
     if a.inputs.is_empty() {
         return Err("no input files".into());
     }
     if let Some(f) = a.inputs.iter().find(|f| f.extension().is_some_and(|e| matches!(e.to_str(), Some("asm" | "s" | "obj" | "o")))) {
-        return Err(format!("{}: not a C file (assembly and objects go to wla-65816 and wlalink)", f.display()));
+        return Err(format!("{}: not a C file (assembly is for making a ROM: -o game.sfc)", f.display()));
     }
     if deps || depfile.is_some() {
         a.depfile = Some(match (depfile, &a.output) {
@@ -308,12 +355,21 @@ mod tests {
             ("-S --wat x.c", "unknown option"),
             ("-S -std=c++20 x.c", "unknown standard"),
             ("-S x.c -o", "needs a value"),
+            ("x.c -o x.sfc -S --title=A", "--title"),
             ("-c x.c", "not objects"),
             ("-S x.c y.asm", "not a C file"),
         ] {
             let e = args(cmd).unwrap_err();
             assert!(e.contains(what), "{cmd}: {e}");
         }
+    }
+
+    #[test]
+    fn a_rom_by_its_name() {
+        let a = args("x.c art.asm -o x.sfc").unwrap();
+        assert!(matches!(a.mode, Mode::Rom));
+        assert_eq!((a.inputs.len(), a.asm.len()), (1, 1));
+        assert!(!matches!(args("-S x.c -o x.sfc").unwrap().mode, Mode::Rom));
     }
 
     #[test]

@@ -638,6 +638,22 @@ loomcc now finds the variables that code run by an interrupt writes (or hands
 out the address of) and those defined in assembly, and reads them where the
 program does. A loop that only waits always reads what it waits for.
 
+### F59. A pointer moved below the start of its bank read the next bank (6cd7c29, rom)
+
+Test: `t5-snes/pointer/before-the-bank.c`; found when PVSnesLib's `malloc` was
+compiled with loomcc for the first time. Its heap starts at $7F0000, and
+`p - 2 + n` with `p` there and `n` in Y became `[p-2],y`. The CPU adds Y in 24 bits, so
+that addresses bank $80. The same went for `memory - 0x9000 + n`, a constant of
++$7000 in 16 bits. Only offsets of less than $2000 are left to the CPU
+now; with others the address is worked out in 16 bits first.
+
+### F60. A call that did not fit the function ended in an internal error (6cd7c29, all)
+
+Test: `t4-exec/call/declared-otherwise.c`. A file that calls `malloc` without a
+declaration takes it for a function that returns `int`. If another file of the
+program defines it, the two disagreed in the IR. Arguments and results
+are converted now, with a warning.
+
 ### In the host reference
 
 `host16/fixup.py` took a copy of the first member of a global for a copy of the

@@ -1,7 +1,8 @@
 # Using loomcc in a PVSnesLib project
 
-loomcc replaces 816-tcc for a project's C. PVSnesLib's library, its tools, the
-assembler, the linker and your own assembly stay as they are. Tested with
+loomcc replaces 816-tcc for a project's C. PVSnesLib's library, its tools and
+your own assembly stay as they are, and so do the assembler and the linker, unless
+you want loomcc to [do their work too](#without-the-makefile-or-without-wla-dx). Tested with
 PVSnesLib 4.6.0 and 4.8.0: all 72 examples of 4.8.0 build and draw the same
 final picture as with 816-tcc.
 
@@ -34,6 +35,35 @@ such as an `.obj` file you link, the linker reports it as missing: add
 `--export=name` to `LOOMCCFLAGS`.
 
 To go back to 816-tcc, put the old `include` line back.
+
+## Without the makefile, or without WLA-DX
+
+loomcc can also assemble and link. It then builds PVSnesLib's library from its
+sources, of which only what the game uses ends up in the ROM. PVSnesLib's
+packages do not hold these sources, so `PVSNESLIB_HOME` (or `--pvsneslib=DIR`)
+must be a clone of its repository. It need not be built.
+
+```
+loomcc -I src src/*.c src/*.asm --title="MY GAME" -o game.sfc
+```
+
+makes `game.sfc` and `game.sym`. The ROM is LoROM with FastROM unless you say `-H`
+(HiROM) or `--slowrom`, and as large as it has to be. `--sram=8` adds 8 KB
+of battery-backed memory, `--pal` makes it a European one. If the folder has a
+`hdr.asm`, that counts instead, as with PVSnesLib's makefiles
+(`--generated-header` ignores it). Pictures and sounds have to be converted
+before, with PVSnesLib's tools or others.
+
+In a project with a Makefile, `LOOMCC_LINK=1` before the `include` of `loomcc_rules`
+does the same in place of `wla-65816` and `wlalink`, and leaves the rest
+to the makefile. It is faster, and names the C function if something is missing.
+`printf` and `malloc` of the library are then compiled by loomcc too.
+
+The assembler reads the part of WLA-DX's language that PVSnesLib and its examples
+use, and more, but not all of it; what it does not know is an error. The result
+is the same to the byte as WLA-DX's for the games that loomcc is tested with. Unlike
+WLA-DX, it reports two files that define the same name, and operands
+that do not exist.
 
 ## What differs from 816-tcc
 

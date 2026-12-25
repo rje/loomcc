@@ -6,10 +6,13 @@
 #     include /path/to/loomcc/pvsneslib/loomcc_rules
 #
 # Everything else (assembly, graphics, sound, linking) is done by PVSnesLib's
-# own rules. loomcc compiles all the C files together into one object, so
+# own rules; with LOOMCC_LINK=1, loomcc does the assembly and linking too. loomcc compiles all the C files together into one object, so
 # every C file of the project is compiled again when one changes.
 #
 #     LOOMCC       the compiler (default: loomcc on the PATH)
+#     LOOMCC_LINK  1: loomcc makes the ROM, without wla-65816 and wlalink.
+#                  PVSnesLib's library is then built from its sources, and
+#                  its printf and malloc are compiled with the game
 #     LOOMCCFLAGS  more options for it, such as -O1 -Wno-pointer-sign (the default)
 
 LOOMCC ?= loomcc
@@ -40,6 +43,14 @@ $(loomcc_dir)/$(ROMNAME).asm: $(loomcc_sources) $(loomcc_asm)
 	@echo Compiling with loomcc ... $(notdir $(loomcc_sources))
 	@mkdir -p $(loomcc_dir)
 	$(LOOMCC) $(CFLAGS) $(if $(filter 1,$(HIROM)),-H) --whole-program $(addprefix --asm=,$(loomcc_asm)) $(LOOMCCFLAGS) -S -MMD $(loomcc_sources) -o $@
+
+ifeq ($(LOOMCC_LINK),1)
+# (A rule for this one file goes before snes_rules' rule for any .sfc.)
+$(ROMNAME).sfc: $(loomcc_sources) $(SFILES)
+	@echo Making the ROM with loomcc ... $@
+	@mkdir -p $(loomcc_dir)
+	$(LOOMCC) $(CFLAGS) $(if $(filter 1,$(HIROM)),-H) $(if $(filter 1,$(FASTROM)),,--slowrom) $(LOOMCCFLAGS) -MMD -MF $(loomcc_dir)/$(ROMNAME).d $(loomcc_sources) $(sort $(filter-out hdr.asm,$(SFILES))) -o $@
+endif
 
 .SECONDARY: $(loomcc_dir)/$(ROMNAME).asm
 -include $(loomcc_dir)/$(ROMNAME).d

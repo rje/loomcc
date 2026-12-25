@@ -80,9 +80,9 @@ def script(steps, folder):
     return out, at
 
 
-def build(game, work, rules):
+def build(game, work, rules, link=False):
     shutil.copytree(HERE / game, work, symlinks=False)
-    env = dict(os.environ, LOOMCC=str(LOOMCC), PYTHONDONTWRITEBYTECODE="1")
+    env = dict(os.environ, LOOMCC=str(LOOMCC), LOOMCC_LINK=str(int(link)), PYTHONDONTWRITEBYTECODE="1")
     r = subprocess.run(["make", *([f"RULES={rules}"] if rules else [])], cwd=work, env=env, capture_output=True, text=True, errors="replace")
     roms = list(work.glob("*.sfc"))
     if r.returncode or not roms:
@@ -197,7 +197,7 @@ def check(game, args, work, pool):
     if (args.update or args.host) and not have_host:
         raise Bad("--host and --update need clang, lli, llvm-link and opt")
     run_host = args.update or args.host or args.ticks or set(expected) != set(info["plays"])
-    builds = {"816-tcc": pool.submit(build, game, work / "tcc", None), "loomcc": pool.submit(build, game, work / "loomcc", RULES)}
+    builds = {"816-tcc": pool.submit(build, game, work / "tcc", None), "loomcc": pool.submit(build, game, work / "loomcc", RULES, args.link)}
     builds = {n: f.result() for n, f in builds.items()}
     host_run = host(game, info, work / "host") if have_host and run_host else None
     lock = threading.Lock()
@@ -265,6 +265,7 @@ def main():
     ap.add_argument("--work", type=Path, help="keep the builds in this folder (must not exist)")
     ap.add_argument("--update", action="store_true", help="write expected.json from the host's results")
     ap.add_argument("--host", action="store_true", help="also run the game on this machine")
+    ap.add_argument("--link", action="store_true", help="loomcc links its ROM too, with PVSnesLib's library from its sources")
     ap.add_argument("--pictures", type=int, default=5, help="compare every Nth picture")
     ap.add_argument("--shots", type=int, help="with --work: keep every Nth picture")
     ap.add_argument("-j", dest="jobs", type=int, default=os.cpu_count() or 2)

@@ -1,9 +1,9 @@
 # loomcc
 
 loomcc is a C compiler for SNES games, written from scratch in Rust. It
-targets the WDC 65816 and emits WLA-DX assembly that links beside objects
-from 816-tcc (PVSnesLib's compiler), PVSnesLib's crt0 and libc, and
-hand-written assembly. It was written to make the C in the SNES games made
+targets the WDC 65816. It makes a ROM by itself, from C and assembly files, or
+emits WLA-DX assembly that links beside objects from 816-tcc (PVSnesLib's
+compiler), PVSnesLib's crt0 and libc, and hand-written assembly. It was written to make the C in the SNES games made
 with Loom (a game-making tool, not yet public) run faster than it does
 through 816-tcc: Loom's runtime, its generated tables and the game's own
 hooks.
@@ -24,6 +24,17 @@ include /path/to/loomcc/pvsneslib/loomcc_rules    # was: ${PVSNESLIB_HOME}/devki
 
 [docs/PVSNESLIB.md](docs/PVSNESLIB.md) has the details: what differs from
 816-tcc, interrupts, assembly, limits.
+
+## Use it alone
+
+loomcc has an assembler and a linker of its own, which read PVSnesLib's sources
+and the assembly of its projects. With nothing else installed:
+
+```sh
+git clone https://github.com/alekmaul/pvsneslib   # need not be built
+export PVSNESLIB_HOME=$PWD/pvsneslib
+loomcc game.c art.asm --title="MY GAME" -o game.sfc
+```
 
 ## Status
 
@@ -76,18 +87,19 @@ and is identical on the tick clock: the 108-byte state witness agrees at all
 cargo build --release      # Rust 1.85 or later
 ```
 
-This builds `target/release/loomcc` (the compiler), `loomcc-emu` (the
-emulator), `loomcc-bench` (the benchmark driver) and `loomcc-tests` (the test
+This builds `target/release/loomcc` (the compiler, which makes ROMs too),
+`loomcc-emu` (the emulator), `loomcc-asm` (the assembler and linker alone), `loomcc-bench` (the benchmark driver) and `loomcc-tests` (the test
 runner). `scripts/package.sh` packs a release.
 
 ### Using the driver
 
 ```sh
+loomcc -I include src/*.c src/*.asm -o game.sfc
 loomcc -S -I include src/*.c -o game.asm
 ```
 
-All the C inputs of a program go on one command line; `-S` writes a single
-`.asm` for `wla-65816`. `loomcc --help` lists the modes and options. The
+All the C inputs of a program go on one command line. An output that ends in
+`.sfc` or `.smc` is a ROM; `-S` writes a single `.asm` for `wla-65816`. `loomcc --help` lists the modes and options. The
 standard headers a freestanding compiler has, and declarations for PVSnesLib's
 libc, are built in. The design and the interop rules are in
 [docs/PLAN.md](docs/PLAN.md) §4, §5 and §5b.
@@ -126,6 +138,7 @@ tests/run-tests --tier t1,t2,t3,t4 --modes E,syntax,ir   # no toolchain needed
 tests/run-tests                                # everything that applies
 testbed/pvsneslib/examples.py                  # PVSnesLib's examples, against 816-tcc
 testbed/games/play.py                          # six games, played against 816-tcc's builds
+testbed/asm/compare.py statements              # the assembler, against WLA-DX
 testbed/harness/check.py                       # benchmarks: results, size, instructions
 ```
 
@@ -153,6 +166,7 @@ crates/sema     loomcc-sema    types, 816-tcc-compatible layout, constant evalua
 crates/ir       loomcc-ir      IR (CFG over typed virtual registers), lowering, interpreter
 crates/opt      loomcc-opt     optimiser, including whole-program passes (inlining)
 crates/w65816   loomcc-w65816  65816 back end: instruction selection, allocation, WLA-DX
+crates/asm      loomcc-asm     assembler and linker for WLA-DX's syntax
 crates/driver   loomcc         the command-line driver and its headers
 crates/emu      loomcc-emu     SNES emulator for tests: runs ROMs without a window, reports faults
 crates/bench    loomcc-bench   benchmark runner and RESULTS tables

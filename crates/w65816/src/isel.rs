@@ -7,6 +7,20 @@
 
 use crate::alloc::*;
 
+/// What an instruction may add to a pointer. An access that crosses the end
+/// of its bank goes on in the next one, while a C pointer comes back to the
+/// start: with a negative offset, or a big one (`p - 0x9000` is `p + 0x7000`),
+/// the address is worked out in 16 bits first.
+pub fn in_reach(offset: i64) -> bool {
+    (0..0x2000).contains(&offset)
+}
+
+/// The same for a variable or table, which an index goes with: there is room
+/// before it.
+pub fn in_reach_of_variable(offset: i64) -> bool {
+    (-0x2000..0x2000).contains(&offset)
+}
+
 /// Where an index-register value is parked for an operation that needs it in
 /// memory.
 const XY_SPILL: u8 = 0x18;
@@ -2076,7 +2090,7 @@ impl<'a> Gen<'a> {
         let whole = Operand::Reg(p);
         let v = Self::val_of(&whole, 0);
         let Some((r, s)) = addr.index else {
-            if !(0..0x8000).contains(&addr.offset) {
+            if !in_reach(addr.offset) {
                 // (`abs,x` would carry into the next bank.)
                 self.lda(&whole, 0);
                 self.i("clc", Mode::Implied);
@@ -2097,8 +2111,8 @@ impl<'a> Gen<'a> {
             return Spot::AbsX(Expr::Into(addr.offset));
         };
         let dp = match self.home(p) {
-            Home::Dp(d) if (0..0x8000).contains(&addr.offset) => d,
-            _ if self.scratch_ptr == Some(p) && (0..0x8000).contains(&addr.offset) => SCRATCH_PTR,
+            Home::Dp(d) if in_reach(addr.offset) => d,
+            _ if self.scratch_ptr == Some(p) && in_reach(addr.offset) => SCRATCH_PTR,
             _ => {
                 let idx_in_a = self.al.forwarded[r.0 as usize];
                 let held = self.acc.clone();
@@ -2107,7 +2121,7 @@ impl<'a> Gen<'a> {
                 }
                 self.acc = None;
                 self.lda(&whole, 0);
-                if !(0..0x8000).contains(&addr.offset) {
+                if !in_reach(addr.offset) {
                     self.i("clc", Mode::Implied);
                     self.i("adc", Mode::Imm(w(addr.offset)));
                 }
@@ -2118,13 +2132,17 @@ impl<'a> Gen<'a> {
                     self.acc = held;
                     self.xv = None;
                 }
-                if (0..0x8000).contains(&addr.offset) {
+                if in_reach(addr.offset) {
                     self.scratch_ptr = Some(p);
                 }
                 SCRATCH_PTR
             }
         };
-        let offset = if (0..0x8000).contains(&addr.offset) { addr.offset } else { 0 };
+        if !in_reach(addr.offset) {
+            self.index_scratch_ptr(r, s);
+            return Spot::Near(SCRATCH_PTR);
+        }
+        let offset = addr.offset;
         if s == 1 && offset == 0 && !self.al.forwarded[r.0 as usize] {
             self.ldy(&Operand::Reg(r));
         } else {
@@ -2133,6 +2151,14 @@ impl<'a> Gen<'a> {
             self.yv = None;
         }
         Spot::NearY(dp)
+    }
+
+    /// Adds an index to the pointer in the scratch direct page, in its bank.
+    fn index_scratch_ptr(&mut self, r: VReg, scale: u32) {
+        self.scaled_index_in_a(r, scale, 0);
+        self.i("clc", Mode::Implied);
+        self.i("adc", Mode::Dp(SCRATCH_PTR));
+        self.i("sta", Mode::Dp(SCRATCH_PTR));
     }
 
     /// Emits what an access to `addr` needs (index into X or Y, pointer
@@ -2156,12 +2182,14 @@ impl<'a> Gen<'a> {
 
     fn place_needs_a(&self, addr: &Addr) -> bool {
         let base_needs = match &addr.base {
-            Base::Reg(p) if self.is_near(*p) && addr.index.is_none() => !(0..0x8000).contains(&addr.offset),
-            Base::Reg(p) => !matches!(self.home(*p), Home::Dp(_)) || addr.offset < 0 || addr.offset >= 0x8000,
+            Base::Reg(p) if self.is_near(*p) && addr.index.is_none() => !in_reach(addr.offset),
+            Base::Reg(p) => !matches!(self.home(*p), Home::Dp(_)) || !in_reach(addr.offset),
             _ => false,
         };
         let idx_needs = match addr.index {
-            Some((r, s)) => s != 1 || matches!(addr.base, Base::Reg(_)) && addr.offset != 0 || self.al.forwarded[r.0 as usize],
+            Some((r, s)) => {
+                s != 1 || matches!(addr.base, Base::Reg(_)) && addr.offset != 0 || !in_reach_of_variable(addr.offset) || self.al.forwarded[r.0 as usize]
+            }
             None => false,
         };
         base_needs || idx_needs
@@ -2251,10 +2279,21 @@ impl<'a> Gen<'a> {
                         }
                     }
                     Some((r, s)) => {
-                        if s == 1 && !self.al.forwarded[r.0 as usize] {
+                        // (Variables are from $2000 on. With more than that
+                        // taken off, `abs,x` would start near the end of the
+                        // bank and go on into the next one.)
+                        // (An offset is a word: a big one may be less than
+                        // nothing too.)
+                        let under = if in_reach_of_variable(addr.offset) { 0 } else { addr.offset };
+                        let expr = match &addr.base {
+                            Base::Global(g) if under != 0 => Expr::Sym(g.clone(), 0),
+                            Base::Slot(s) if under != 0 => Expr::Sym(self.frame.clone(), self.al.slot_offsets[s.0 as usize] as i64),
+                            _ => expr,
+                        };
+                        if s == 1 && !self.al.forwarded[r.0 as usize] && under == 0 {
                             self.ldx(&Operand::Reg(r));
                         } else {
-                            self.scaled_index_in_a(r, s, 0);
+                            self.scaled_index_in_a(r, s, under);
                             self.i("tax", Mode::Implied);
                             self.xv = None;
                         }
@@ -2267,9 +2306,12 @@ impl<'a> Gen<'a> {
                 }
             }
             Base::Reg(p) if self.is_near(*p) => self.place_near(*p, addr),
-            Base::Reg(p) if addr.offset < 0 || addr.offset >= 0x8000 => {
+            Base::Reg(p) if !in_reach(addr.offset) => {
                 // A negative offset must wrap in the bank: add it in 16 bits
                 // into a scratch pointer (Y would carry into the bank byte).
+                // An index is added there too: the pointer with the offset
+                // alone may be before the start of the bank, and `[d],y`
+                // would come back to the start of the next one.
                 let idx_in_a = addr.index.is_some_and(|(r, _)| self.al.forwarded[r.0 as usize]);
                 let held = self.acc.clone();
                 if idx_in_a {
@@ -2292,14 +2334,8 @@ impl<'a> Gen<'a> {
                 match addr.index {
                     None => Spot::Ind(SCRATCH_PTR),
                     Some((r, s)) => {
-                        if s == 1 && !self.al.forwarded[r.0 as usize] {
-                            self.ldy(&Operand::Reg(r));
-                        } else {
-                            self.scaled_index_in_a(r, s, 0);
-                            self.i("tay", Mode::Implied);
-                            self.yv = None;
-                        }
-                        Spot::IndY(SCRATCH_PTR)
+                        self.index_scratch_ptr(r, s);
+                        Spot::Ind(SCRATCH_PTR)
                     }
                 }
             }

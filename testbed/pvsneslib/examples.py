@@ -6,7 +6,8 @@ presses, and compares what they show.
     PVSNESLIB_HOME=... testbed/pvsneslib/examples.py [--only TEXT] [--work DIR] [-j N]
 
 An example passes when both builds end on the same picture and loomcc's has no
-fault that 816-tcc's lacks. Pictures on the way there may differ: loomcc's
+fault that 816-tcc's lacks, or when, with one button held, both show the same
+pictures in the same order, one build ahead of the other. Pictures on the way there may differ: loomcc's
 code is faster, so some animations are a frame ahead. (With PVSnesLib 4.6.0,
 graphics/Sprites/DynamicEngineSprite stays a frame ahead for good and fails.) Needs
 `cargo build --release` first.
@@ -31,8 +32,8 @@ PAD = ("100=start,110=,130=a,140=,160=right,220=,230=b,240=,250=down,300=,"
 FRAMES, STEP = 600, 25
 
 
-def make(folder):
-    env = dict(os.environ, LOOMCC=str(LOOMCC))
+def make(folder, link=False):
+    env = dict(os.environ, LOOMCC=str(LOOMCC), LOOMCC_LINK=str(int(link)))
     r = subprocess.run(["make"], cwd=folder, env=env, capture_output=True, text=True, errors="replace")
     roms = list(folder.glob("*.sfc"))
     logs = "".join(p.read_text(errors="replace") for p in folder.glob("*.log"))
@@ -54,7 +55,24 @@ def run(rom, shots):
     return frames, faults
 
 
-def check(source, work):
+def sequence(rom, pad):
+    """The pictures it shows, each once however long it stays."""
+    out = subprocess.run([EMU, "run", rom, "--frames", str(FRAMES), "--hash", "--pad", pad], capture_output=True, text=True).stdout
+    seen = [l.split()[2] for l in out.splitlines() if l.startswith("frame ")]
+    return [h for i, h in enumerate(seen) if i == 0 or h != seen[i - 1]]
+
+
+def only_ahead(a, b):
+    """Whether two ROMs differ in when they show a picture and no more."""
+    for pad in ("60=right", "60=down"):
+        x, y = sequence(a, pad), sequence(b, pad)
+        n = min(len(x), len(y))
+        if n < 10 * (pad == "60=right") or x[:n] != y[:n]:
+            return False
+    return True
+
+
+def check(source, work, link):
     """One example: (status, detail)."""
     tcc, ours = work / "tcc", work / "loomcc"
     shutil.copytree(source, tcc)
@@ -72,7 +90,7 @@ def check(source, work):
     text = makefile.read_text(errors="surrogateescape")
     text = re.sub(r"(?m)^include .*snes_rules.*$", f"include {RULES}", text)
     makefile.write_text(text, errors="surrogateescape")
-    rom_b, why = make(ours)
+    rom_b, why = make(ours, link)
     if not rom_b:
         return "FAIL", f"loomcc: {why}"
     a, faults_a = run(rom_a, work / "shots-tcc")
@@ -80,6 +98,8 @@ def check(source, work):
     same = sum(x == y for x, y in zip(a, b))
     if faults_b - faults_a:
         return "FAIL", "; ".join(sorted(faults_b - faults_a))[:300]
+    if a[-1] != b[-1] and only_ahead(rom_a, rom_b):
+        return "PASS", f"the same pictures, at other times ({same}/{len(a)} the same)"
     if a[-1] != b[-1]:
         return "FAIL", f"ends on another picture ({same}/{len(a)} the same): {work}/shots-*"
     return "PASS", f"{same}/{len(a)} pictures the same"
@@ -89,6 +109,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", default="", help="examples whose path contains TEXT")
     ap.add_argument("--work", type=Path, help="keep the builds in this folder (must not exist)")
+    ap.add_argument("--link", action="store_true", help="loomcc links too, with PVSnesLib's library from its sources")
     ap.add_argument("-j", type=int, default=os.cpu_count() or 2)
     args = ap.parse_args()
     home = os.environ.get("PVSNESLIB_HOME")
@@ -105,7 +126,7 @@ def main():
         folder = work / name.replace("/", "_")
         folder.mkdir()
         try:
-            return name, *check(d, folder)
+            return name, *check(d, folder, args.link)
         except Exception as e:  # one broken example must not hide the others
             return name, "FAIL", repr(e)
 

@@ -85,6 +85,12 @@ jobs:
       - name: six games play the same as with 816-tcc
         if: always()
         run: testbed/games/play.py
+      - name: loomcc's assembler and linker make the same as WLA-DX's
+        if: always()
+        run: testbed/asm/compare.py statements && testbed/asm/compare.py roms
+      - name: examples and games work without WLA-DX
+        if: always()
+        run: testbed/pvsneslib/examples.py --link && testbed/games/play.py --link gemfall siegegrid
       - name: benchmarks give the same results as 816-tcc and hand assembly
         if: always()
         run: testbed/harness/check.py
