@@ -19,6 +19,7 @@ pub mod near;
 pub mod range;
 pub mod reuse;
 pub mod sink;
+mod stores;
 pub mod split;
 pub mod tailrec;
 pub mod webs;

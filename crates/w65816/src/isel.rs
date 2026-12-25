@@ -156,9 +156,9 @@ pub struct Gen<'a> {
     pub first: Entries,
     /// A way to a block does not bring what was asked for.
     pub broken: bool,
-    /// The head of a loop being emitted, and which of A, X and Y are still as
-    /// they were at its start.
-    head: Option<(usize, [bool; 3])>,
+    /// The heads of loops, and blocks where ways meet, that all ways to here
+    /// came through, and which of A, X and Y are still as they were there.
+    heads: Heads,
     f: &'a Func,
     al: &'a Alloc,
     mi: &'a ModuleInfo,
@@ -206,6 +206,13 @@ pub struct Gen<'a> {
     arrivals: std::collections::HashMap<String, Held>,
 }
 
+type Heads = Vec<(usize, [bool; 3])>;
+
+/// What is true of two ways to a block.
+fn both(a: Heads, b: Heads) -> Heads {
+    a.into_iter().filter_map(|(h, x)| b.iter().find(|(g, _)| *g == h).map(|(_, y)| (h, std::array::from_fn(|k| x[k] && y[k])))).collect()
+}
+
 fn w(n: i64) -> Expr {
     Expr::Num(n & 0xffff)
 }
@@ -242,7 +249,7 @@ impl<'a> Gen<'a> {
             entries: Entries::new(),
             first: Entries::new(),
             broken: false,
-            head: None,
+            heads: vec![],
             f,
             al,
             mi,
@@ -305,15 +312,15 @@ impl<'a> Gen<'a> {
 
     /// Register `k` (A, X, Y) is about to be loaded from a register's home.
     fn note_load(&mut self, k: usize, v: &Option<Val>, s: &Src) {
-        if let (Some((b, fresh)), Some(Val::Reg(r, 0)), Src::Dp(_) | Src::Abs(_)) = (self.head, v, s) {
-            if fresh[k] && !self.m8 {
-                self.first.entry(b).or_default()[k].get_or_insert(*r);
+        if let (Some(Val::Reg(r, 0)), Src::Dp(_) | Src::Abs(_), false) = (v, s, self.m8) {
+            for (b, _) in self.heads.iter().filter(|(_, fresh)| fresh[k]) {
+                self.first.entry(*b).or_default()[k].get_or_insert(*r);
             }
         }
     }
 
     fn i(&mut self, mnem: &'static str, mode: Mode) {
-        if let Some((_, fresh)) = &mut self.head {
+        for (_, fresh) in &mut self.heads {
             match mnem {
                 "ldx" | "inx" | "dex" | "tax" | "tyx" | "plx" => fresh[1] = false,
                 "ldy" | "iny" | "dey" | "tay" | "txy" | "ply" => fresh[2] = false,
@@ -816,9 +823,9 @@ impl<'a> Gen<'a> {
                 && preds[b].iter().map(|p| p.0 as usize).filter(|&p| reach[p]).all(|p| place[p] < pos && !matches!(f.blocks[p].term, Term::Switch { .. }));
             let mut held = None;
             let asked = self.entries.get(&b).copied();
-            // The head of a loop, all ways to which name it.
-            let head =
-                !known && b != 0 && preds[b].iter().map(|p| p.0 as usize).filter(|&p| reach[p]).all(|p| !matches!(f.blocks[p].term, Term::Switch { .. }));
+            // The head of a loop, or where ways meet, if all of them name it.
+            let ways = || preds[b].iter().map(|p| p.0 as usize).filter(|&p| reach[p]);
+            let head = b != 0 && (!known || ways().count() > 1) && ways().all(|p| !matches!(f.blocks[p].term, Term::Switch { .. }));
             if known || asked.is_some() {
                 held = self.arrivals.remove(&self.block_label(BlockId(b as u32)));
                 let falls = !matches!(self.lines.last(), Some(Line::Data(..))) && !self.lines.last().is_some_and(crate::is_transfer);
@@ -836,20 +843,23 @@ impl<'a> Gen<'a> {
                 self.label(self.block_label(BlockId(0)));
             }
             let mut held = held.unwrap_or_default();
-            if let Some(a) = asked.filter(|_| !known) {
+            if let Some(a) = asked {
                 self.broken |= !head || !held.has(&a);
-                held = Held::of(&a);
+                if !known {
+                    held = Held::of(&a);
+                }
             }
             (self.acc, self.xv, self.yv) = (held.acc, held.x, held.y);
             (self.flags_a, self.scratch_ptr) = (held.flags_a, held.scratch_ptr);
             let block = &f.blocks[b];
-            // (A block that is only reached from the head goes on with it.)
-            let from = |p: &BlockId| ends.get(&(p.0 as usize)).copied().flatten();
-            let above = preds[b].iter().filter(|p| reach[p.0 as usize]).map(from).reduce(|a: Option<(usize, [bool; 3])>, c| match (a, c) {
-                (Some((h, x)), Some((g, y))) if h == g => Some((h, std::array::from_fn(|k| x[k] && y[k]))),
-                _ => None,
-            });
-            self.head = if head { Some((b, [true; 3])) } else { above.flatten().filter(|_| known) };
+            // (A block that is only reached from a head goes on with it.)
+            self.heads = match known {
+                true => ways().map(|p| ends.get(&p).cloned().unwrap_or_default()).reduce(both).unwrap_or_default(),
+                false => vec![],
+            };
+            if head {
+                self.heads.push((b, [true; 3]));
+            }
             self.cur_bi = b;
             self.place = block.insts.iter().map(|i| self.place_of(i)).find(|p| p.get().is_some()).unwrap_or(block.place).or(self.place);
             for (k, inst) in block.insts.iter().enumerate() {
@@ -861,7 +871,7 @@ impl<'a> Gen<'a> {
             self.place = block.place.or(self.place);
             self.bring(&block.term);
             self.gen_term(&block.term);
-            ends.insert(b, self.head);
+            ends.insert(b, self.heads.clone());
             if self.errors.len() > before {
                 let t = print_term(&block.term);
                 if let Some(e) = self.errors.last_mut() {
@@ -883,9 +893,10 @@ impl<'a> Gen<'a> {
 
     /// Loads what the blocks that follow want to find in A, X and Y.
     fn bring(&mut self, t: &Term) {
-        let next: Vec<usize> = t.succs().iter().map(|s| s.0 as usize).filter(|s| self.entries.contains_key(s)).collect();
-        let Some(&b) = next.first() else { return };
-        let want = self.entries[&b];
+        let mut want = [None; 3];
+        for e in t.succs().iter().filter_map(|s| self.entries.get(&(s.0 as usize))) {
+            want = std::array::from_fn(|k| want[k].or(e[k]));
+        }
         let has = |v: &Option<Val>, r: VReg| *v == Some(Val::Reg(r, 0));
         // An index register that has a home in it is not free here.
         let mut in_use = t.uses();

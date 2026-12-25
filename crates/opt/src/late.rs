@@ -14,6 +14,7 @@ type Tables = BTreeMap<(bool, bool, u16, usize), String>;
 
 pub fn finish(m: &mut Module, check: bool) {
     let mut tables = Tables::new();
+    let near = m.near_globals().map(|g| g.name.clone()).collect();
     for f in &mut m.funcs {
         crate::count::bytes_by_words(f);
         single_bits(f);
@@ -36,6 +37,8 @@ pub fn finish(m: &mut Module, check: bool) {
         crate::bits::widen_loosely(f);
         crate::copy::propagate(f);
         crate::dce::dce(f);
+        crate::stores::bytes_to_words(f);
+        crate::stores::step_in_memory(f, &near);
         crate::sink::long_loads(f);
         crate::sink::order_loads(f);
         if check {

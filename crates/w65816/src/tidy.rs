@@ -248,6 +248,18 @@ pub fn tidy(lines: &mut Vec<Line>, volatile: &HashSet<String>, outside: Outside)
                     continue;
                 }
             }
+            // lda m / inc a / sep / sta m, the first two in 16 bits
+            if let (("lda", true, false), Some([Line::Inst { mnem: step @ ("inc" | "dec" | "asl"), mode: Mode::Acc, .. }, Line::Inst { mnem: "sep", .. }, Line::Inst { mnem: "sta", mode: to, .. }])) =
+                ((*mnem, plain(mode), narrow[k]), lines.get(k + 1..k + 4))
+            {
+                if to == mode && live[k + 3] & (A | NZ) == 0 {
+                    let (step, mode, at) = (*step, mode.clone(), *at);
+                    lines[k + 3] = Line::Inst { mnem: step, mode, wide_imm: false, at };
+                    gone[k] = true;
+                    gone[k + 1] = true;
+                    continue;
+                }
+            }
             // lda m / inc a / sta m
             if *mnem != "lda" || !plain(mode) || k + 2 >= lines.len() || narrow[k] != narrow[k + 1] || narrow[k] != narrow[k + 2] {
                 continue;
