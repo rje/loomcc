@@ -398,7 +398,7 @@ pub fn allocate_ext(f: &Func, dp_allowed: &[u8], clobber: &dyn Fn(&Callee) -> Ve
         for i in &b.insts {
             let pair = match i {
                 Inst::Mov { dst, src: Operand::Reg(s) } => Some((*dst, *s)),
-                Inst::Conv { kind: ConvKind::Zext, dst, src: Operand::Reg(s), from: IrTy::I8 } => Some((*dst, *s)),
+                Inst::Conv { kind: ConvKind::Zext | ConvKind::Any, dst, src: Operand::Reg(s), from: IrTy::I8 } => Some((*dst, *s)),
                 _ => None,
             };
             if let Some((d, s)) = pair {

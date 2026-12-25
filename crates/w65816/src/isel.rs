@@ -1632,42 +1632,7 @@ impl<'a> Gen<'a> {
                     self.sta_reg(dst, k);
                 }
             }
-            BinOp::Shl | BinOp::ShrU | BinOp::ShrS if b.imm().is_some() => {
-                // Copy then shift in place n times.
-                let n = b.imm().unwrap().clamp(0, 32) as u32;
-                for k in 0..2 {
-                    self.lda(a, k);
-                    self.sta_reg(dst, k);
-                }
-                let (lo, hi) = match (self.src(&Operand::Reg(dst), 0), self.src(&Operand::Reg(dst), 1)) {
-                    (Src::Dp(x), Src::Dp(y)) => (Mode::Dp(x), Mode::Dp(y)),
-                    (Src::Abs(x), Src::Abs(y)) => (Mode::Abs(x), Mode::Abs(y)),
-                    _ => {
-                        self.errors.push(format!("{}: 32-bit shift destination", self.f.name));
-                        return;
-                    }
-                };
-                for _ in 0..n {
-                    match op {
-                        BinOp::Shl => {
-                            self.i("asl", lo.clone());
-                            self.i("rol", hi.clone());
-                        }
-                        BinOp::ShrU => {
-                            self.i("lsr", hi.clone());
-                            self.i("ror", lo.clone());
-                        }
-                        _ => {
-                            self.i("lda", hi.clone());
-                            self.i("cmp", Mode::Imm(w(0x8000)));
-                            self.i("ror", hi.clone());
-                            self.i("ror", lo.clone());
-                        }
-                    }
-                }
-                self.acc = None;
-                self.invalidate_reg(dst);
-            }
+            BinOp::Shl | BinOp::ShrU | BinOp::ShrS if b.imm().is_some() => self.shift32_const(op, dst, a, b.imm().unwrap().clamp(0, 32) as u32),
             BinOp::Shl | BinOp::ShrU | BinOp::ShrS => {
                 // Variable count: copy, then shift in place Y times.
                 for k in 0..2 {
@@ -1748,6 +1713,242 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// The word `at` bytes into a 32-bit value in memory: 65816 words need no
+    /// alignment, so shifts by 8 are free. Of the word at 3 only the lower
+    /// half means anything.
+    fn word_at(&self, o: &Operand, at: u8) -> Mode {
+        match self.src(o, 0) {
+            Src::Dp(d) => Mode::Dp(d + at),
+            Src::Abs(Expr::Sym(s, n)) => Mode::Abs(Expr::Sym(s, n + at as i64)),
+            s => match o.imm() {
+                Some(v) => Mode::Imm(w((IrTy::I32.zext(v) >> (8 * at)) & 0xffff)),
+                None => unreachable!("32-bit value in {s:?}"),
+            },
+        }
+    }
+
+    /// A = the high word of a result whose sign bit A held before it was
+    /// shifted out: C is that bit.
+    fn high_from_carry(&mut self, signed: bool) {
+        self.i("lda", Mode::Imm(w(0)));
+        if signed {
+            self.i("sbc", Mode::Imm(w(0)));
+            self.i("eor", Mode::Imm(w(0xffff)));
+        }
+    }
+
+    /// A 32-bit shift by a constant. Whole bytes come from reading words at
+    /// odd places, a shift by 7 or 15 from one step the other way, and what is
+    /// left is done with one half in A. Every order of reads and writes here
+    /// also holds for `a` in the place of `dst`.
+    fn shift32_const(&mut self, op: BinOp, dst: VReg, a: &Operand, n: u32) {
+        let (left, signed) = (op == BinOp::Shl, op == BinOp::ShrS);
+        let at = |s: &Self, k: u8| s.word_at(a, k);
+        let (m0, m1, m2, m3) = (at(self, 0), at(self, 1), at(self, 2), at(self, 3));
+        self.acc = None;
+        let mut rest = 0;
+        match (n, left) {
+            (0, _) => {
+                for k in 0..2 {
+                    self.lda(a, k);
+                    self.sta_reg(dst, k);
+                }
+            }
+            (7, true) => {
+                self.i("lda", m3);
+                self.i("lsr", Mode::Acc);
+                self.i("lda", m1);
+                self.i("ror", Mode::Acc);
+                self.sta_reg(dst, 1);
+                self.i("lda", m0);
+                self.i("xba", Mode::Implied);
+                self.i("and", Mode::Imm(w(0xff00)));
+                self.i("ror", Mode::Acc);
+                self.sta_reg(dst, 0);
+            }
+            (8..=14, true) => {
+                self.i("lda", m1);
+                self.sta_reg(dst, 1);
+                self.i("lda", m0);
+                self.i("xba", Mode::Implied);
+                self.i("and", Mode::Imm(w(0xff00)));
+                self.sta_reg(dst, 0);
+                rest = n - 8;
+            }
+            (15, true) => {
+                self.i("lda", m2);
+                self.i("lsr", Mode::Acc);
+                self.i("lda", m0);
+                self.i("ror", Mode::Acc);
+                self.sta_reg(dst, 1);
+                self.i("lda", Mode::Imm(w(0)));
+                self.i("ror", Mode::Acc);
+                self.sta_reg(dst, 0);
+            }
+            (16.., true) => {
+                self.i("lda", m0);
+                self.shift_const(BinOp::Shl, n - 16);
+                self.sta_reg(dst, 1);
+                self.stz_reg(dst, 0);
+            }
+            (7, false) => {
+                self.i("lda", m0);
+                self.i("xba", Mode::Implied);
+                self.i("asl", Mode::Acc);
+                self.i("lda", m1);
+                self.i("rol", Mode::Acc);
+                self.sta_reg(dst, 0);
+                self.i("lda", m2);
+                self.i("xba", Mode::Implied);
+                self.i("and", Mode::Imm(w(0xff)));
+                self.i("rol", Mode::Acc);
+                if signed {
+                    self.i("eor", Mode::Imm(w(0x100)));
+                    self.i("sec", Mode::Implied);
+                    self.i("sbc", Mode::Imm(w(0x100)));
+                }
+                self.sta_reg(dst, 1);
+            }
+            (8..=14, false) => {
+                self.i("lda", m1);
+                self.sta_reg(dst, 0);
+                self.i("lda", m2);
+                self.i("xba", Mode::Implied);
+                self.extend8(signed);
+                self.sta_reg(dst, 1);
+                rest = n - 8;
+            }
+            (15, false) => {
+                self.i("lda", m0);
+                self.i("asl", Mode::Acc);
+                self.i("lda", m2);
+                self.i("rol", Mode::Acc);
+                self.sta_reg(dst, 0);
+                self.high_from_carry(signed);
+                if !signed {
+                    self.i("rol", Mode::Acc);
+                }
+                self.sta_reg(dst, 1);
+            }
+            (16.., false) => {
+                self.i("lda", m2);
+                if signed && n > 16 {
+                    self.shift_const(op, (n - 16).min(15));
+                } else if n > 16 {
+                    self.shift_const(op, n - 16);
+                }
+                self.sta_reg(dst, 0);
+                if signed {
+                    self.i("asl", Mode::Acc);
+                    self.high_from_carry(true);
+                    self.sta_reg(dst, 1);
+                } else {
+                    self.stz_reg(dst, 1);
+                }
+            }
+            _ => rest = n,
+        }
+        if rest > 0 {
+            // From `a`, or from what is in `dst` already.
+            let from = if rest == n { a.clone() } else { Operand::Reg(dst) };
+            let (lo, hi) = (self.word_at(&from, 0), self.word_at(&from, 2));
+            let (to_lo, to_hi) = (self.word_at(&Operand::Reg(dst), 0), self.word_at(&Operand::Reg(dst), 2));
+            self.acc = None;
+            if left {
+                self.i("lda", lo);
+                self.i("asl", Mode::Acc);
+                self.i("sta", to_lo.clone());
+                self.i("lda", hi);
+                self.i("rol", Mode::Acc);
+                for _ in 1..rest {
+                    self.i("asl", to_lo.clone());
+                    self.i("rol", Mode::Acc);
+                }
+                self.i("sta", to_hi);
+            } else {
+                self.i("lda", hi);
+                if signed {
+                    self.i("cmp", Mode::Imm(w(0x8000)));
+                    self.i("ror", Mode::Acc);
+                } else {
+                    self.i("lsr", Mode::Acc);
+                }
+                self.i("sta", to_hi.clone());
+                self.i("lda", lo);
+                self.i("ror", Mode::Acc);
+                for _ in 1..rest {
+                    self.i("lsr", to_hi.clone());
+                    self.i("ror", Mode::Acc);
+                }
+                self.i("sta", to_lo);
+                if signed && rest > 1 {
+                    // The places after the first came in as zeros.
+                    let s = 0x8000i64 >> (rest - 1);
+                    self.i("lda", to_hi.clone());
+                    self.i("eor", Mode::Imm(w(s)));
+                    self.i("sec", Mode::Implied);
+                    self.i("sbc", Mode::Imm(w(s)));
+                    self.i("sta", to_hi);
+                }
+            }
+        }
+        self.acc = None;
+        self.flags_a = false;
+        self.invalidate_reg(dst);
+    }
+
+    /// A = the 16 bits of `src` from bit `n` (1 to 16) up.
+    fn part32(&mut self, src: &Operand, n: u32) {
+        let m = |s: &Self, k: u8| s.word_at(src, k);
+        self.acc = None;
+        match n {
+            7 | 15 => {
+                // One step left from the word a byte or two up.
+                self.i("lda", m(self, 0));
+                if n == 7 {
+                    self.i("xba", Mode::Implied);
+                }
+                self.i("asl", Mode::Acc);
+                self.i("lda", m(self, if n == 7 { 1 } else { 2 }));
+                self.i("rol", Mode::Acc);
+            }
+            8 | 16 => self.i("lda", m(self, (n / 8) as u8)),
+            1 | 9 => {
+                self.i("lda", m(self, if n == 1 { 2 } else { 3 }));
+                self.i("lsr", Mode::Acc);
+                self.i("lda", m(self, if n == 1 { 0 } else { 1 }));
+                self.i("ror", Mode::Acc);
+            }
+            5 | 6 | 13 | 14 => {
+                // Left from the byte above: the bits that come in are in the
+                // upper half of A, the result in scratch.
+                let up = if n < 8 { 1 } else { 2 };
+                self.i("lda", m(self, up));
+                self.i("sta", Mode::Dp(SCRATCH_WORD));
+                self.i("lda", m(self, 0));
+                if up == 1 {
+                    self.i("xba", Mode::Implied);
+                }
+                for _ in n % 8..8 {
+                    self.i("asl", Mode::Acc);
+                    self.i("rol", Mode::Dp(SCRATCH_WORD));
+                }
+                self.i("lda", Mode::Dp(SCRATCH_WORD));
+            }
+            _ => {
+                let up = if n < 8 { 0 } else { 1 };
+                self.i("lda", m(self, up + 2));
+                self.i("sta", Mode::Dp(SCRATCH_WORD));
+                self.i("lda", m(self, up));
+                for _ in 0..n % 8 {
+                    self.i("lsr", Mode::Dp(SCRATCH_WORD));
+                    self.i("ror", Mode::Acc);
+                }
+            }
+        }
+        self.acc = None;
+    }
+
     fn gen_conv(&mut self, kind: ConvKind, dst: VReg, src: &Operand, from: IrTy) {
         if self.dead(dst) {
             return;
@@ -1763,6 +1964,20 @@ impl<'a> Gen<'a> {
                     self.acc = None;
                     self.sta_reg(dst, 1);
                 }
+            }
+            ConvKind::Part(n) => {
+                self.part32(src, n as u32);
+                self.flags_a = true;
+                self.sta_reg(dst, 0);
+            }
+            ConvKind::Any => {
+                let same = matches!(src, Operand::Reg(r) if !self.fwd(src) && self.home(*r) == self.home(dst) && self.home(dst) != Home::None);
+                if same && !self.al.forwarded[dst.0 as usize] {
+                    self.invalidate_reg(dst);
+                    return;
+                }
+                self.lda(src, 0);
+                self.sta_reg(dst, 0);
             }
             ConvKind::Zext => {
                 self.lda(src, 0);

@@ -320,6 +320,9 @@ impl<'m> Machine<'m> {
                     ConvKind::Sext => t.zext(from.sext(x)),
                     ConvKind::Zext => t.zext(from.zext(x)),
                     ConvKind::Trunc => t.zext(x),
+                    ConvKind::Part(n) => t.zext(from.zext(x) >> n),
+                    // Something that no program should depend on.
+                    ConvKind::Any => from.zext(x) | 0xa500,
                 };
             }
             Inst::Load { dst, addr, .. } => {

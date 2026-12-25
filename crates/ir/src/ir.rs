@@ -277,6 +277,10 @@ pub enum ConvKind {
     Sext,
     Zext,
     Trunc,
+    /// The 16 bits from this one up of a 32-bit value.
+    Part(u8),
+    /// A byte in a word whose upper half may be anything.
+    Any,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -787,6 +791,8 @@ pub fn print_inst(func: &Func, i: &Inst) -> String {
                 ConvKind::Sext => "sext",
                 ConvKind::Zext => "zext",
                 ConvKind::Trunc => "trunc",
+                ConvKind::Part(n) => return format!("%{} = part {n} {from} {src} to {}", dst.0, t(dst)),
+                ConvKind::Any => "any",
             },
             from,
             src,

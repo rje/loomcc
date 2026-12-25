@@ -16,8 +16,11 @@ pub fn finish(m: &mut Module, check: bool) {
     for f in &mut m.funcs {
         shifts_of_constants(f, &m.private, &mut tables);
         index_globals(f);
+        signed_by_flipping(f);
         use_low_bytes(f);
         use_widened(f);
+        crate::bits::widen_loosely(f);
+        crate::copy::propagate(f);
         crate::dce::dce(f);
         if check {
             if let Err(e) = verify::verify_func(f) {
@@ -59,6 +62,51 @@ fn shifts_of_constants(f: &mut Func, private: &str, tables: &mut Tables) {
             f.blocks[b].insts[k - 1] = Inst::Load { dst, addr, volatile: false };
         }
     }
+}
+
+/// The 65816 shifts right without a sign only: `x >> n` is then
+/// `((x >>> n) ^ s) - s` for the sign's place `s` after the shift, which beats
+/// `cmp #$8000 / ror a` for each place from 3 up. The subtraction joins one
+/// that follows, as does that of a byte's sign.
+fn signed_by_flipping(f: &mut Func) {
+    let mut uses = vec![0u32; f.vregs.len()];
+    f.blocks.iter().flat_map(|b| b.insts.iter().flat_map(|i| i.uses()).chain(b.term.uses())).for_each(|r| uses[r.0 as usize] += 1);
+    for b in 0..f.blocks.len() {
+        let old = std::mem::take(&mut f.blocks[b].insts);
+        let mut out = Vec::with_capacity(old.len());
+        for (k, i) in old.iter().enumerate() {
+            let (dst, first, place) = match i {
+                Inst::Bin { op: BinOp::ShrS, dst, a, b: b @ Operand::Imm(n @ 3..=14) } if f.ty(*dst) == IrTy::I16 => {
+                    let t = f.new_vreg(IrTy::I16);
+                    (*dst, Inst::Bin { op: BinOp::ShrU, dst: t, a: a.clone(), b: b.clone() }, 0x8000 >> n)
+                }
+                Inst::Conv { kind: ConvKind::Sext, dst, src, from: IrTy::I8 } if f.ty(*dst) == IrTy::I16 && uses[dst.0 as usize] == 1 => {
+                    match old.get(k + 1) {
+                        Some(Inst::Bin { op: BinOp::Add | BinOp::Sub, a, b: Operand::Imm(_), .. }) if *a == Operand::Reg(*dst) => {}
+                        _ => {
+                            out.push(i.clone());
+                            continue;
+                        }
+                    }
+                    let t = f.new_vreg(IrTy::I16);
+                    (*dst, Inst::Conv { kind: ConvKind::Zext, dst: t, src: src.clone(), from: IrTy::I8 }, 0x80)
+                }
+                _ => {
+                    out.push(i.clone());
+                    continue;
+                }
+            };
+            let t = first.def().unwrap();
+            let u = f.new_vreg(IrTy::I16);
+            out.push(first);
+            out.push(Inst::Bin { op: BinOp::Xor, dst: u, a: Operand::Reg(t), b: Operand::Imm(place) });
+            out.push(Inst::Bin { op: BinOp::Add, dst, a: Operand::Reg(u), b: Operand::Imm(0x10000 - place) });
+        }
+        f.blocks[b].insts = out;
+    }
+    crate::bits::simplify(f);
+    crate::copy::propagate(f);
+    crate::dce::dce(f);
 }
 
 /// `p = &table[i]; *p = *p | 1;` is `table,x` twice: making the pointer costs

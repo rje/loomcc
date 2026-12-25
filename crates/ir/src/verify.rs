@@ -114,6 +114,8 @@ impl Checker<'_> {
                 match kind {
                     ConvKind::Trunc if from.size() > to.size() || (*from, to) == (IrTy::I32, IrTy::Ptr) => Ok(()),
                     ConvKind::Sext | ConvKind::Zext if from.size() <= to.size() => Ok(()),
+                    ConvKind::Part(1..=16) if (*from, to) == (IrTy::I32, IrTy::I16) => Ok(()),
+                    ConvKind::Any if (*from, to) == (IrTy::I8, IrTy::I16) => Ok(()),
                     _ => err(format!("conversion from {from} to {to}")),
                 }
             }

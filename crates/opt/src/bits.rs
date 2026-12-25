@@ -77,6 +77,8 @@ impl Ones {
                 let p = self.operand(src, f.op_ty(src, *from)) & from.mask();
                 match kind {
                     ConvKind::Sext if p & sign(*from) != 0 => m & (p | !from.mask()),
+                    ConvKind::Any => m & (p | !from.mask()),
+                    ConvKind::Part(n) => (p >> n) & m,
                     _ => p & m,
                 }
             }
@@ -148,6 +150,7 @@ fn demanded(f: &Func) -> Vec<u64> {
                 Inst::Mov { src, .. } => n(src, d),
                 Inst::Un { op: UnOp::Not, a, .. } => n(a, d),
                 Inst::Un { op: UnOp::Neg, a, .. } => n(a, fill(d)),
+                Inst::Conv { kind: ConvKind::Part(k), src, .. } => n(src, d << k),
                 Inst::Conv { kind, src, from, .. } => {
                     let above = *kind == ConvKind::Sext && d & !from.mask() != 0;
                     n(src, d & from.mask() | if above { sign(*from) } else { 0 });
@@ -361,6 +364,20 @@ fn rewrite(f: &Func, ones: &Ones, from: &Origin, at: (usize, usize)) -> Option<I
             let t = f.ty(*dst);
             let conv = |kind, src: &Operand, from| Some(Inst::Conv { kind, dst: *dst, src: src.clone(), from });
             match (kind, made(src)) {
+                // The low word of a 32-bit shift.
+                (ConvKind::Trunc | ConvKind::Part(_), Some(Inst::Bin { op: BinOp::ShrU | BinOp::ShrS, a, b: Operand::Imm(k), .. })) => {
+                    let n = *k + if let ConvKind::Part(n) = kind { *n as i64 } else { 0 };
+                    ((*w, t) == (IrTy::I32, IrTy::I16) && (1..=16).contains(&n)).then(|| Inst::Conv {
+                        kind: ConvKind::Part(n as u8),
+                        dst: *dst,
+                        src: a.clone(),
+                        from: *w,
+                    })
+                }
+                (ConvKind::Part(n), Some(Inst::Conv { kind: k2 @ (ConvKind::Zext | ConvKind::Sext), src: s, from: IrTy::I16, .. })) => {
+                    let (op, n) = if *k2 == ConvKind::Zext { (BinOp::ShrU, *n as i64) } else { (BinOp::ShrS, (*n as i64).min(15)) };
+                    Some(Inst::Bin { op, dst: *dst, a: s.clone(), b: Operand::Imm(n) })
+                }
                 (ConvKind::Trunc, Some(Inst::Conv { kind: k2 @ (ConvKind::Zext | ConvKind::Sext), src: s, from: v, .. })) => match v.bits().cmp(&t.bits()) {
                     std::cmp::Ordering::Equal => Some(Inst::Mov { dst: *dst, src: s.clone() }),
                     std::cmp::Ordering::Greater => conv(ConvKind::Trunc, s, *v),
@@ -380,6 +397,92 @@ fn rewrite(f: &Func, ones: &Ones, from: &Origin, at: (usize, usize)) -> Option<I
             Compared::As(cc, a, b) => Some(Inst::Cmp { cc, ty: *ty, dst: *dst, a, b }),
         },
         _ => None,
+    }
+}
+
+/// Does with 16 bits what only 16 bits are used of: the word cut from a
+/// 32-bit sum is the sum of the words.
+pub fn narrow_words(f: &mut Func) -> bool {
+    let defs = def_counts(f);
+    let mut uses = vec![0u32; f.vregs.len()];
+    f.blocks.iter().flat_map(|b| b.insts.iter().flat_map(|i| i.uses()).chain(b.term.uses())).for_each(|r| uses[r.0 as usize] += 1);
+    let mut cuts = std::collections::HashMap::new();
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let Inst::Conv { kind: k @ (ConvKind::Trunc | ConvKind::Part(8 | 16)), dst, src: Operand::Reg(r), from: IrTy::I32 } = i {
+            if uses[r.0 as usize] == 1 && defs[r.0 as usize] == 1 && matches!(f.ty(*dst), IrTy::I8 | IrTy::I16) {
+                cuts.insert(*r, *k);
+            }
+        }
+    }
+    let mut word = std::collections::HashMap::new();
+    for b in 0..f.blocks.len() {
+        let mut out = Vec::with_capacity(f.blocks[b].insts.len());
+        for i in std::mem::take(&mut f.blocks[b].insts) {
+            let cut = i.def().and_then(|d| Some((d, *cuts.get(&d)?)));
+            let low = |f: &mut Func, out: &mut Vec<Inst>, o: &Operand| match o {
+                Operand::Imm(v) => Operand::Imm(IrTy::I16.zext(*v)),
+                o => {
+                    let r = f.new_vreg(IrTy::I16);
+                    out.push(Inst::Conv { kind: ConvKind::Trunc, dst: r, src: o.clone(), from: IrTy::I32 });
+                    Operand::Reg(r)
+                }
+            };
+            let (d, new) = match (&i, cut) {
+                (Inst::Load { addr, volatile: false, .. }, Some((d, k))) => {
+                    let r = f.new_vreg(IrTy::I16);
+                    let by = if let ConvKind::Part(n) = k { n as i64 / 8 } else { 0 };
+                    (d, Inst::Load { dst: r, addr: Addr { offset: addr.offset + by, ..addr.clone() }, volatile: false })
+                }
+                (Inst::Bin { op, a, b, .. }, Some((d, ConvKind::Trunc))) if op.low_bits() && *op != BinOp::Shl => {
+                    let (a, b) = (low(f, &mut out, a), low(f, &mut out, b));
+                    (d, Inst::Bin { op: *op, dst: f.new_vreg(IrTy::I16), a, b })
+                }
+                (Inst::Bin { op: BinOp::Shl, a, b: n @ Operand::Imm(_), .. }, Some((d, ConvKind::Trunc))) => {
+                    let a = low(f, &mut out, a);
+                    (d, Inst::Bin { op: BinOp::Shl, dst: f.new_vreg(IrTy::I16), a, b: n.clone() })
+                }
+                (Inst::Bin { op: BinOp::ShrU | BinOp::ShrS, a, b: Operand::Imm(n @ 1..=16), .. }, Some((d, ConvKind::Trunc))) => {
+                    (d, Inst::Conv { kind: ConvKind::Part(*n as u8), dst: f.new_vreg(IrTy::I16), src: a.clone(), from: IrTy::I32 })
+                }
+                (Inst::Un { op, a, .. }, Some((d, ConvKind::Trunc))) => {
+                    let a = low(f, &mut out, a);
+                    (d, Inst::Un { op: *op, dst: f.new_vreg(IrTy::I16), a })
+                }
+                _ => {
+                    out.push(i);
+                    continue;
+                }
+            };
+            word.insert(d, new.def().unwrap());
+            out.push(new);
+        }
+        f.blocks[b].insts = out;
+    }
+    for b in 0..f.blocks.len() {
+        for k in 0..f.blocks[b].insts.len() {
+            if let Inst::Conv { dst, src: Operand::Reg(r), from: IrTy::I32, .. } = &f.blocks[b].insts[k] {
+                if let Some(w) = word.get(r) {
+                    let (dst, src) = (*dst, Operand::Reg(*w));
+                    f.blocks[b].insts[k] = match f.ty(dst) {
+                        IrTy::I16 => Inst::Mov { dst, src },
+                        _ => Inst::Conv { kind: ConvKind::Trunc, dst, src, from: IrTy::I16 },
+                    };
+                }
+            }
+        }
+    }
+    !word.is_empty()
+}
+
+/// Widens bytes without clearing the upper half where nothing looks at it.
+pub fn widen_loosely(f: &mut Func) {
+    let want = demanded(f);
+    for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        if let Inst::Conv { kind: k @ (ConvKind::Zext | ConvKind::Sext), dst, from: IrTy::I8, .. } = i {
+            if f.vregs[dst.0 as usize] == IrTy::I16 && want[dst.0 as usize] & 0xff00 == 0 {
+                *k = ConvKind::Any;
+            }
+        }
     }
 }
 

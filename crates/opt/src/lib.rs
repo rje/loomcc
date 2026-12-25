@@ -156,6 +156,7 @@ pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool, 
             pass!(fold::fold);
             if level >= 2 {
                 pass!(bits::simplify);
+                pass!(bits::narrow_words);
             }
             pass!(copy::propagate);
             pass!(copy::retarget_defs);
