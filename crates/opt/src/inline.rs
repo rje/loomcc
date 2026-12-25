@@ -4,8 +4,12 @@
 use loomcc_ir::*;
 use std::collections::{HashMap, HashSet};
 
-/// Always inline callees at most this many IR instructions long.
-const SMALL: usize = 16;
+/// Always inline callees at most this many IR instructions long: about what
+/// the call and its arguments take. In a short loop the time is worth more
+/// (a long one is often a game's main loop, which waits for the next frame).
+const SMALL: usize = 10;
+const SMALL_IN_LOOP: usize = 16;
+const SHORT_LOOP: usize = 60;
 /// A function with a single call site in the program (and no other use) is
 /// inlined up to this size.
 const SINGLE_CALL: usize = 400;
@@ -87,6 +91,12 @@ pub fn inline_module(m: &mut Module, no_inline_into: &std::collections::HashSet<
             }
             // How many inlined calls each block is inside of.
             let mut depth = vec![0; m.funcs[fi].blocks.len()];
+            let mut in_loop = vec![false; m.funcs[fi].blocks.len()];
+            for l in crate::licm::find_loops(&m.funcs[fi]) {
+                if l.body.iter().map(|&b| m.funcs[fi].blocks[b].insts.len()).sum::<usize>() <= SHORT_LOOP {
+                    l.body.iter().for_each(|&b| in_loop[b] = true);
+                }
+            }
             let nested_limit = size(&m.funcs[fi]) + NESTED_GROWTH;
             loop {
                 let f = &m.funcs[fi];
@@ -109,7 +119,8 @@ pub fn inline_module(m: &mut Module, no_inline_into: &std::collections::HashSet<
                             let single = sites.get(n).copied().unwrap_or(0) == 1 && !g.exported && !g.address_taken;
                             let sz = size(g);
                             let nested = depth[bi] == 0 || depth[bi] < MAX_DEPTH && caller_size < nested_limit;
-                            if (sz <= SMALL && nested) || (single && sz <= SINGLE_CALL) {
+                            let small = if in_loop[bi] { SMALL_IN_LOOP } else { SMALL };
+                            if (sz <= small && nested) || (single && sz <= SINGLE_CALL) {
                                 pick = Some((bi, k, g.clone()));
                                 break 'find;
                             }
@@ -121,6 +132,7 @@ pub fn inline_module(m: &mut Module, no_inline_into: &std::collections::HashSet<
                 // First the rest of the caller's block, then the callee's.
                 depth.push(depth[bi]);
                 depth.resize(m.funcs[fi].blocks.len(), depth[bi] + 1);
+                in_loop.resize(m.funcs[fi].blocks.len(), in_loop[bi]);
                 changed = true;
             }
         }

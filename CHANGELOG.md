@@ -20,7 +20,7 @@ First release for PVSnesLib projects.
   F20, F36 and F39.
 - `--asm`, `--whole-program` and `--export`: loomcc knows what the program's
   assembly calls and treats all other functions as `static`. `loomcc_rules`
-  uses them; PVSnesLib's examples have 23% fewer instructions for it.
+  uses them; PVSnesLib's examples have 21% fewer instructions for it.
 - Mistakes that passed silently are reported: a name declared twice in a scope,
   duplicate parameters and members, incomplete types, and others (F33).
 - Loops with `u8` counters are as good as with `u16` ones: the counter is masked
