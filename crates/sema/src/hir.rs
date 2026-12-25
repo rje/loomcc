@@ -41,6 +41,8 @@ pub struct Global {
     pub init: Option<StaticInit>,
     pub section: Section,
     pub loc: Loc,
+    /// At least this (`aligned`).
+    pub align: u32,
     /// Was the address taken (functions: used other than as a call target).
     pub address_taken: bool,
     /// The body for a defined function.

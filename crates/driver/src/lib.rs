@@ -113,11 +113,10 @@ impl Checked {
 }
 
 pub fn layout(opts: &Options) -> Layout {
-    if opts.long_long_64 {
-        Layout::long_long_64()
-    } else {
-        Layout::snes()
-    }
+    let layout = if opts.long_long_64 { Layout::long_long_64() } else { Layout::snes() };
+    // Nothing there was made with 816-tcc.
+    let own = opts.defines.iter().any(|d| matches!(d, loomcc_pp::Define::Set(n, _) if n == "__LOOMCC_STANDALONE__"));
+    Layout { packed: own, ..layout }
 }
 
 pub fn check(path: &Path, opts: &Options) -> Result<Checked, String> {

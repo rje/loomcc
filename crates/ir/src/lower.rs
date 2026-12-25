@@ -140,7 +140,7 @@ fn lower_unit(u: &hir::Unit, ui: usize, m: &mut Module, diags: &mut Vec<Diag>) {
         } else {
             None
         };
-        m.globals.push(Global { name, size, align: types.align(g.ty) as u32, section, exported: g.linkage == Linkage::External, init });
+        m.globals.push(Global { name, size, align: g.align, section, exported: g.linkage == Linkage::External, init });
     }
     for (i, g) in u.globals.iter().enumerate() {
         let Some(func) = &g.func else { continue };
@@ -283,10 +283,22 @@ impl<'a> Lowerer<'a> {
         self.diags.push(Diag::error(loc, msg));
     }
 
+    /// Once for each line.
+    fn no_floats(&mut self, loc: Loc) {
+        let m = "floating point is only for constants, such as (int)(1.5 * 256): the program itself works with fixed-point numbers";
+        if !self.diags.iter().any(|d| d.msg == m && (d.loc.file, d.loc.line) == (loc.file, loc.line)) {
+            self.error(loc, m);
+        }
+    }
+
     fn ity(&mut self, t: Ty, loc: Loc) -> IrTy {
         match ir_ty(self.types(), t) {
             Some(i) => i,
             None => {
+                if self.types().is_float(t) {
+                    self.no_floats(loc);
+                    return IrTy::I16;
+                }
                 let d = self.types().display(t);
                 self.error(loc, format!("type '{}' is not supported by the 65816 backend", d));
                 IrTy::I16
@@ -820,7 +832,7 @@ impl<'a> Lowerer<'a> {
                 Operand::Imm(it.zext(*v))
             }
             ExprKind::FloatConst(_) => {
-                self.error(loc, "floating point is not supported by the 65816 backend");
+                self.no_floats(loc);
                 Operand::Imm(0)
             }
             ExprKind::Binary(op, a, b) => {

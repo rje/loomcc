@@ -65,7 +65,14 @@ impl<'a> Symbols<'a> {
     /// A wlalink symbol file: `bank:address name` lines.
     fn read(text: &'a str) -> Symbols<'a> {
         let mut s = Symbols { functions: vec![], lines: vec![] };
+        let mut labels = true;
         for l in text.lines() {
+            if l.starts_with('[') {
+                labels = l.starts_with("[labels]");
+            }
+            if !labels {
+                continue;
+            }
             let mut words = l.split_whitespace();
             let (Some(at), Some(name)) = (words.next(), words.next()) else { continue };
             let Ok(at) = u32::from_str_radix(&at.replace(':', ""), 16) else { continue };

@@ -130,11 +130,14 @@ pub struct Layout {
     pub long_align: u64,
     pub llong_size: u64,
     pub llong_align: u64,
+    /// `__attribute__((packed))` works. 816-tcc ignores it (only `#pragma
+    /// pack` does anything there).
+    pub packed: bool,
 }
 
 impl Layout {
     pub fn snes() -> Layout {
-        Layout { ptr_size: 4, ptr_align: 4, long_size: 4, long_align: 4, llong_size: 4, llong_align: 4 }
+        Layout { ptr_size: 4, ptr_align: 4, long_size: 4, long_align: 4, llong_size: 4, llong_align: 4, packed: false }
     }
 
     /// With standard C's 64-bit `long long`, which only the front end and the
@@ -404,7 +407,8 @@ impl Types {
     /// Lays out a record's fields (816-tcc rules: fields at their natural
     /// alignment, bit-fields packed LSB-first into units of the declared
     /// type, a field that would straddle its unit starting the next one).
-    pub fn layout_record(&mut self, id: RecordId, members: Vec<(Option<String>, Ty, Option<u32>)>) {
+    /// No alignment is more than `pack`.
+    pub fn layout_record(&mut self, id: RecordId, members: &[(Option<String>, Ty, Option<u32>)], pack: u64) {
         // 816-tcc allocates bit-fields in whole storage units of their
         // declared type: a bit-field joins the current unit only when the
         // previous member was a bit-field with the same unit size and it
@@ -417,9 +421,9 @@ impl Types {
         let mut align: u64 = 1;
         // (byte offset, unit bytes, bits used)
         let mut unit: Option<(u64, u64, u32)> = None;
-        for (name, ty, width) in members {
+        for (name, ty, width) in members.iter().cloned() {
             let fsize = self.size(ty);
-            let falign = self.align(ty);
+            let falign = self.align(ty).min(pack);
             match width {
                 Some(0) => {
                     unit = None;

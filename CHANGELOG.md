@@ -26,7 +26,7 @@ First release for PVSnesLib projects.
 - Source files need not be UTF-8.
 - The preprocessor follows C23 for `__VA_OPT__` and for rescanning.
 - `loomcc-emu`, a SNES emulator for tests, runs and checks compiled programs.
-- Wrong code, link errors and other faults fixed: F40 to F60 in
+- Wrong code, link errors and other faults fixed: F40 to F63 in
   [tests/docs/FINDINGS.md](tests/docs/FINDINGS.md), and the older F3, F4,
   F20 and F36. More than a ROM bank of initialised RAM is still not possible,
   but now a clear error (F39).
@@ -74,6 +74,12 @@ First release for PVSnesLib projects.
 - `-g` labels the code with the lines of C it comes from, and `loomcc-emu run
   --profile game.sym` shows which functions and lines take the time; see
   [docs/PVSNESLIB.md](docs/PVSNESLIB.md#finding-what-is-slow).
+- With `-g`, the symbol file of a ROM that loomcc makes has the line of C of each instruction, in
+  wlalink's format for debuggers.
+- C23's `enum name : type`, `constexpr`, `auto x = value`, `bool`, `true`, `false`, `nullptr` and declarations
+  after labels; floating-point numbers in constant expressions anywhere, `if (v > (int)(2.5 * 256))`;
+  `aligned(n)` for variables.
+- `#pragma pack` works as with 816-tcc: it was ignored without a word (F62).
 - `--report=FILE` lists the size of each function, table and variable; `--listing=FILE` writes
   the assembly of a ROM.
 - Six games ([testbed/games](testbed/games/README.md)) are played with both

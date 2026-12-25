@@ -53,3 +53,44 @@ fn every_line_with_code_is_marked() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The ROM's symbol file maps each instruction to a line, for debuggers.
+#[test]
+fn a_debugger_finds_the_lines() {
+    let dir = std::env::temp_dir().join(format!("loomcc-lines-{}", std::process::id()));
+    for d in ["src/enemies", "src/player", "out"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    // Two files with the same name, and a function that disappears into another.
+    std::fs::write(dir.join("src/enemies/tick.c"), "#include \"../step.h\"\nint e;\nvoid enemies(void)\n{\n    e = step(e);\n}\n").unwrap();
+    std::fs::write(
+        dir.join("src/player/tick.c"),
+        "#include \"../step.h\"\nint p;\nvoid enemies(void);\nint main(void)\n{\n    p = step(3);\n\n\n    enemies();\n    return 0;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("src/step.h"), "static int step(int x)\n{\n    return x * 3;\n}\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_loomcc"))
+        .current_dir(&dir)
+        .args(["--standalone", "-g", "src/enemies/tick.c", "src/player/tick.c", "-o", "out/game.sfc"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = std::fs::read_to_string(dir.join("out/game.sym")).unwrap();
+    let rom = std::fs::read(dir.join("out/game.sfc")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let part = |name: &str| text.split(&format!("[{name}]\n")).nth(1).unwrap().lines().take_while(|l| !l.is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let files: Vec<(String, String)> = part("source files v2").iter().map(|l| (l[5..9].to_string(), l[19..].to_string())).collect();
+    let number = |name: &str| files.iter().find(|f| f.1 == name).unwrap_or_else(|| panic!("{name} is not in {files:?}")).0.clone();
+    let (enemies, player, step) = (number("../src/enemies/tick.c"), number("../src/player/tick.c"), number("../src/step.h"));
+    let lines = part("addr-to-line mapping v2");
+    let at = |file: &str, line: u32| lines.iter().filter(|l| l.ends_with(&format!(":{file}:{line:08x}"))).collect::<Vec<_>>();
+    for (file, line) in [(&enemies, 5), (&player, 6), (&player, 10), (&step, 3)] {
+        assert!(!at(file, line).is_empty(), "line {line} of file {file} has no code:\n{}", lines.join("\n"));
+    }
+    // The first column is a place in the ROM, the third an address: here is the store to `p`.
+    let store = at(&player, 6).into_iter().map(|l| usize::from_str_radix(&l[..8], 16).unwrap()).find(|a| rom[*a] == 0x8d).unwrap();
+    let labels = part("labels");
+    let p = labels.iter().find(|l| l.ends_with(" p")).unwrap();
+    assert_eq!(format!("{:02x}{:02x}", rom[store + 2], rom[store + 1]), p[3..7]);
+    assert!(at(&player, 6).iter().all(|l| l[9..11] == *"80" && l[12..16] == l[4..8] && u32::from_str_radix(&l[17..21], 16).unwrap() >= 0x8000));
+}

@@ -248,3 +248,8 @@ fn a_mouse_and_five_joypads_are_read() {
         assert!(s.faults.is_empty(), "{options:?}: {}", s.faults[0].what);
     }
 }
+
+#[test]
+fn packed_structures_are_packed() {
+    build("packed", "tests/standalone/packed.c", &[]);
+}

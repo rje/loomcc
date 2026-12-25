@@ -8,44 +8,44 @@
   "instructions": 1826
  },
  "board_drop": {
-  "bytes": 1269,
+  "bytes": 1254,
   "instructions": 2462
  },
  "board_fill": {
-  "bytes": 760,
-  "instructions": 2459
+  "bytes": 758,
+  "instructions": 2458
  },
  "board_fit": {
   "bytes": 274,
   "instructions": 2340
  },
  "board_paint": {
-  "bytes": 983,
-  "instructions": 1846
+  "bytes": 968,
+  "instructions": 1836
  },
  "body_probe_x": {
-  "bytes": 387,
-  "instructions": 2572
+  "bytes": 382,
+  "instructions": 2558
  },
  "body_scan_ceiling": {
   "bytes": 191,
   "instructions": 2119
  },
  "body_scan_floor": {
-  "bytes": 452,
-  "instructions": 3368
+  "bytes": 418,
+  "instructions": 3310
  },
  "camera_follow": {
   "bytes": 2008,
-  "instructions": 2753
+  "instructions": 2755
  },
  "contact_scan": {
   "bytes": 266,
   "instructions": 1802
  },
  "display_block": {
-  "bytes": 231,
-  "instructions": 1123
+  "bytes": 225,
+  "instructions": 1075
  },
  "layer_scroll": {
   "bytes": 831,
@@ -56,20 +56,20 @@
   "instructions": 901
  },
  "micro_index": {
-  "bytes": 277,
-  "instructions": 1797
+  "bytes": 255,
+  "instructions": 1684
  },
  "micro_loops": {
-  "bytes": 251,
-  "instructions": 2091
+  "bytes": 235,
+  "instructions": 1711
  },
  "micro_math": {
-  "bytes": 644,
-  "instructions": 2228
+  "bytes": 575,
+  "instructions": 2079
  },
  "micro_muldiv": {
-  "bytes": 649,
-  "instructions": 1923
+  "bytes": 624,
+  "instructions": 1512
  },
  "micro_recursion": {
   "bytes": 985,
@@ -96,8 +96,8 @@
   "instructions": 911
  },
  "oam_stage": {
-  "bytes": 362,
-  "instructions": 2032
+  "bytes": 355,
+  "instructions": 1980
  },
  "player2_position": {
   "bytes": 83,
@@ -108,20 +108,20 @@
   "instructions": 727
  },
  "player_tick": {
-  "bytes": 4386,
-  "instructions": 3270
+  "bytes": 4409,
+  "instructions": 3276
  },
  "scene_trigger_scan": {
-  "bytes": 167,
-  "instructions": 2334
+  "bytes": 159,
+  "instructions": 2146
  },
  "solid_actor_query": {
   "bytes": 605,
   "instructions": 2293
  },
  "surface_flush": {
-  "bytes": 604,
-  "instructions": 1930
+  "bytes": 595,
+  "instructions": 1909
  },
  "witness_hash": {
   "bytes": 106,

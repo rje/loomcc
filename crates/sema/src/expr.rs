@@ -2,6 +2,7 @@
 
 use crate::check::{Checker, Sym};
 use crate::hir::{self, BinOp, CmpOp, ExprKind, UnOp};
+use crate::init::ConstVal;
 use crate::types::*;
 use loomcc_parse::ast::{self, BinaryOp, UnaryOp};
 use loomcc_pp::Loc;
@@ -75,6 +76,13 @@ impl Checker {
             }
             _ => {
                 let t = self.types.unqual(e.ty);
+                if let ExprKind::Global(g) = e.kind {
+                    match self.constants.get(&g) {
+                        Some(ConstVal::Int(v)) => return mk(ExprKind::IntConst(*v), t, e.loc),
+                        Some(ConstVal::Float(v)) => return mk(ExprKind::FloatConst(*v), t, e.loc),
+                        _ => {}
+                    }
+                }
                 if t != e.ty && e.is_lvalue() {
                     // Keep the lvalue node (the IR reads it); record the
                     // unqualified value type on a no-op cast only when the
@@ -130,8 +138,22 @@ impl Checker {
                 return mk(ExprKind::IntConst(w), to, e.loc);
             }
         }
-        let loc = e.loc;
-        mk(ExprKind::Cast(Box::new(e)), to, loc)
+        let (loc, real) = (e.loc, self.types.is_float(from) && !self.types.is_float(to));
+        let e = mk(ExprKind::Cast(Box::new(e)), to, loc);
+        if real {
+            self.folded(e)
+        } else {
+            e
+        }
+    }
+
+    /// What is made of constant floating-point numbers is a constant: the CPU
+    /// has none.
+    fn folded(&self, e: hir::Expr) -> hir::Expr {
+        match self.eval_int(&e) {
+            Some(v) => mk(ExprKind::IntConst(v), e.ty, e.loc),
+            None => e,
+        }
     }
 
     pub(crate) fn is_null_constant(&self, e: &hir::Expr) -> bool {
@@ -493,7 +515,7 @@ impl Checker {
                 let ty = self.globals[g.0 as usize].ty;
                 mk(ExprKind::Global(g), ty, loc)
             }
-            Some(Sym::EnumConst(v)) => mk(ExprKind::IntConst(v), Types::INT, loc),
+            Some(Sym::EnumConst(v, t)) => mk(ExprKind::IntConst(v), t, loc),
             Some(Sym::Typedef(_)) => {
                 self.error(loc, format!("unexpected type name '{}': expected expression", n));
                 mk(ExprKind::IntConst(0), Types::INT, loc)
@@ -506,6 +528,15 @@ impl Checker {
                     let c = self.types.with_quals(Types::CHAR, Q_CONST);
                     s.ty = self.types.array(c, Some(name.len() as u64 + 1));
                     return s;
+                }
+                // C23's, if the program has none of its own.
+                match n {
+                    "true" | "false" => return mk(ExprKind::IntConst((n == "true") as i64), Types::INT, loc),
+                    "nullptr" => {
+                        let t = self.types.ptr(Types::VOID);
+                        return self.convert(mk(ExprKind::IntConst(0), Types::INT, loc), t);
+                    }
+                    _ => {}
                 }
                 // Builtins that behave like functions.
                 if n.starts_with("__builtin_") {
@@ -846,7 +877,13 @@ impl Checker {
                     let x = self.convert(x, t);
                     return self.fold_unary(UnOp::Not, x, Types::INT, loc);
                 }
-                mk(ExprKind::Unary(UnOp::Not, Box::new(x)), Types::INT, loc)
+                let real = self.types.is_float(x.ty);
+                let e = mk(ExprKind::Unary(UnOp::Not, Box::new(x)), Types::INT, loc);
+                if real {
+                    self.folded(e)
+                } else {
+                    e
+                }
             }
             UnaryOp::PreInc | UnaryOp::PreDec | UnaryOp::PostInc | UnaryOp::PostDec => {
                 let mut x = self.expr(a);
@@ -986,6 +1023,9 @@ impl Checker {
                         CmpOp::Ge => p >= q,
                     };
                     return mk(ExprKind::IntConst(r as i64), Types::INT, loc);
+                }
+                if self.types.is_float(t) {
+                    return self.folded(mk(ExprKind::Cmp(cop, Box::new(x), Box::new(y)), Types::INT, loc));
                 }
                 self.decided_by_type(cop, &x, &y, loc);
                 return mk(ExprKind::Cmp(cop, Box::new(x), Box::new(y)), Types::INT, loc);

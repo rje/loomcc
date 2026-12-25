@@ -3,7 +3,7 @@
 use loomcc::args::{self, Args, Command, Mode};
 use loomcc::{rom, Request};
 use loomcc_pp::{Level, Preprocessor};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -264,12 +264,45 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
             let f = args.output.as_ref().unwrap();
             let put = |f: &Path, bytes: &[u8]| std::fs::write(f, bytes).map_err(|e| format!("{}: {e}", f.display()));
             put(f, &r.bytes)?;
-            put(&f.with_extension("sym"), r.symbol_file().as_bytes())?;
+            let mut symbols = r.symbol_file();
+            if args.places {
+                let folder = f.parent().unwrap_or(Path::new(""));
+                symbols += &source_lines(&r, &m.files, folder);
+            }
+            put(&f.with_extension("sym"), symbols.as_bytes())?;
         }
         None => write_output(args, &out)?,
     }
     write_deps(args, &c.included.into_iter().chain(assembly_read).collect::<Vec<_>>())?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Where each instruction comes from, for a debugger that shows the C.
+fn source_lines(r: &loomcc_asm::Rom, files: &[String], folder: &Path) -> String {
+    // (Those of loomcc's own library are in no folder.)
+    let mut there = vec![];
+    let mut number = HashMap::new();
+    for (k, f) in files.iter().enumerate() {
+        if let Ok(text) = std::fs::read(f) {
+            number.insert(k, there.len());
+            there.push((from_folder(Path::new(f), folder), loomcc_asm::crc32(&text)));
+        }
+    }
+    let place = loomcc_w65816::place_of(files);
+    r.line_file(&there, &|label| place(label).and_then(|(f, line)| Some((*number.get(&f)?, line))))
+}
+
+/// How to get to a file from a folder.
+fn from_folder(file: &Path, folder: &Path) -> String {
+    let here = std::env::current_dir().unwrap_or_default();
+    let whole = |p: &Path| std::fs::canonicalize(here.join(p)).unwrap_or_else(|_| here.join(p));
+    let (file, folder) = (whole(file), whole(folder));
+    let same = file.components().zip(folder.components()).take_while(|(a, b)| a == b).count();
+    if same == 0 {
+        return file.to_string_lossy().replace('\\', "/");
+    }
+    let up = folder.components().skip(same).map(|_| "..".to_string());
+    up.chain(file.components().skip(same).map(|c| c.as_os_str().to_string_lossy().to_string())).collect::<Vec<_>>().join("/")
 }
 
 /// The modes that work on one file at a time.

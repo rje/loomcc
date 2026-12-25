@@ -25,7 +25,9 @@ screen off (`INIDISP` is `0x8f`) and an interrupt at each vertical blanking. Whe
 or calls `exit` or `abort`, the program stops there and the picture stays.
 
 The options for the ROM are those of [PVSnesLib projects](PVSNESLIB.md#without-the-makefile-or-without-wla-dx):
-`-H`, `--slowrom`, `--sram=KB`, `--pal`, `--title=TEXT`. `__LOOMCC_STANDALONE__` is defined.
+`-H`, `--slowrom`, `--sram=KB`, `--pal`, `--title=TEXT`. `__LOOMCC_STANDALONE__` is defined. With
+`-g`, a debugger can show [the lines of C](PVSNESLIB.md#finding-what-is-slow). `__attribute__((packed))` works
+here: there is no 816-tcc to agree with.
 
 ## `<snesio.h>`
 

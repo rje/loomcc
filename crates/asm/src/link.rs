@@ -12,6 +12,19 @@ pub struct Rom {
     pub symbols: Vec<(u32, String)>,
     /// Bytes used in each bank of the ROM, and of $7E and $7F.
     pub used: BTreeMap<u32, u32>,
+    pub code: Vec<Code>,
+}
+
+/// The code of a section.
+#[derive(Debug)]
+pub struct Code {
+    /// Its address, and where it is in the ROM and in its bank.
+    pub address: u32,
+    pub offset: u32,
+    pub in_bank: u32,
+    /// Where labels and instructions are from its start on, in order.
+    pub labels: Vec<(u32, String)>,
+    pub instructions: Vec<u32>,
 }
 
 /// How to link; only tests want anything but the default.
@@ -330,6 +343,7 @@ impl Linker<'_> {
         let mut used = BTreeMap::new();
         let mut errors = vec![];
         let mut symbols = vec![];
+        let mut code = vec![];
         for (k, n) in self.nodes.iter().enumerate() {
             let Some((bank, at)) = n.place else { continue };
             let s = &n.section;
@@ -372,6 +386,11 @@ impl Linker<'_> {
                 bytes[f.offset as usize..(f.offset + size) as usize].copy_from_slice(&v.to_le_bytes()[..size as usize]);
             }
             let to = (bank * map.bank_size + at - start) as usize;
+            if !s.instructions.is_empty() {
+                let mut labels: Vec<_> = s.labels.iter().map(|(l, o)| (*o, unhide(l))).collect();
+                labels.sort_by_key(|l| l.0);
+                code.push(Code { address: ((bank + s.base) << 16) + at, offset: to as u32, in_bank: at - start, labels, instructions: s.instructions.clone() });
+            }
             match rom.get_mut(to..to + bytes.len()) {
                 Some(place) => place.copy_from_slice(&bytes),
                 None => errors.push(error(Some(&s.at), format!("section {:?} is outside the ROM", s.name))),
@@ -403,7 +422,7 @@ impl Linker<'_> {
         self.errors = errors;
         symbols.sort();
         symbols.dedup();
-        Rom { bytes: rom, symbols, used }
+        Rom { bytes: rom, symbols, used, code }
     }
 }
 
@@ -452,6 +471,33 @@ impl Rom {
         let mut s = String::from("; written by loomcc\n[labels]\n");
         for (a, n) in &self.symbols {
             s.push_str(&format!("{:02x}:{:04x} {n}\n", a >> 16, a & 0xffff));
+        }
+        s
+    }
+
+    /// Which line each instruction comes from, for debuggers, in wlalink's
+    /// format (its option `-A`). `line` knows it from a label in front, by the
+    /// file's place in `files`: names as they are to be written, and checksums.
+    pub fn line_file(&self, files: &[(String, u32)], line: &dyn Fn(&str) -> Option<(usize, u32)>) -> String {
+        let mut s = String::from("\n[source files v2]\n");
+        for (k, (name, sum)) in files.iter().enumerate() {
+            s.push_str(&format!("0001:{:04x} {sum:08x} {name}\n", k + 1));
+        }
+        s.push_str("\n[addr-to-line mapping v2]\n");
+        let mut code: Vec<&Code> = self.code.iter().collect();
+        code.sort_by_key(|c| c.offset);
+        for c in code {
+            let mut labels = c.labels.iter().peekable();
+            let mut now = None;
+            for i in &c.instructions {
+                while let Some((_, l)) = labels.next_if(|l| l.0 <= *i) {
+                    now = line(l).or(now);
+                }
+                if let Some((file, n)) = now {
+                    let (at, bank) = ((c.address + i) & 0xffff, c.address >> 16);
+                    s.push_str(&format!("{:08x} {bank:02x}:{:04x} {at:04x} 0001:{:04x}:{n:08x}\n", c.offset + i, c.in_bank + i, file + 1));
+                }
+            }
         }
         s
     }

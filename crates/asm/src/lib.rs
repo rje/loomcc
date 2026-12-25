@@ -83,6 +83,8 @@ pub struct Section {
     /// Labels only seen in this section.
     pub locals: HashMap<String, u32>,
     pub fixups: Vec<Fixup>,
+    /// Where each instruction begins.
+    pub instructions: Vec<u32>,
     pub at: At,
 }
 
@@ -146,4 +148,9 @@ pub struct Object {
     pub functions: HashMap<String, (Vec<String>, Expr)>,
     /// What unused parts of the ROM hold.
     pub fill: u8,
+}
+
+/// The usual checksum of a file (that of ZIP, PNG and wlalink's symbol files).
+pub fn crc32(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(!0, |c, &b| (0..8).fold(c ^ b as u32, |c, _| if c & 1 != 0 { c >> 1 ^ 0xedb8_8320 } else { c >> 1 }))
 }

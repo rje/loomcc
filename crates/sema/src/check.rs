@@ -1,6 +1,7 @@
 //! Declarations, types from specifiers/declarators, and statements.
 
 use crate::hir::{self, GlobalId, Linkage, LocalId, Section, StmtKind};
+use crate::init::ConstVal;
 use crate::types::*;
 use loomcc_parse::ast::{self, DeclaratorKind, Storage, TypeSpec};
 use loomcc_pp::{Diag, Loc};
@@ -10,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) enum Sym {
     Local(LocalId),
     Global(GlobalId),
-    EnumConst(i64),
+    EnumConst(i64, Ty),
     Typedef(Ty),
 }
 
@@ -52,6 +53,8 @@ pub struct Checker {
     /// quadratic in the number of file-scope declarations).
     pub(crate) global_index: HashMap<String, u32>,
     pub(crate) register_locals: HashSet<LocalId>,
+    /// The values of `constexpr` numbers.
+    pub(crate) constants: HashMap<hir::GlobalId, ConstVal>,
 }
 
 pub(crate) struct DeclInfo {
@@ -83,6 +86,7 @@ impl Checker {
             param_tags: HashMap::new(),
             global_index: HashMap::new(),
             register_locals: HashSet::new(),
+            constants: HashMap::new(),
         };
         // __builtin_va_list: a pointer-sized opaque type.
         let vl = c.types.ptr(Types::CHAR);
@@ -188,6 +192,10 @@ impl Checker {
                 g.section = if self.types.is_const(g.ty) { Section::Rodata } else { Section::Bss };
             }
         }
+        let late = |g: &&hir::Global| g.section == Section::Data && g.align as u64 > self.types.align(g.ty);
+        for (loc, name) in self.globals.iter().filter(late).map(|g| (g.loc, g.name.clone())).collect::<Vec<_>>() {
+            self.warn(loc, format!("'{name}' is not aligned: variables with a value to begin with are copied to RAM as a whole; 'const' ones and those that begin with 0 can be"));
+        }
         for name in self.interrupt_roots.clone() {
             if let Some(g) = self.globals.iter_mut().find(|g| g.name == name && g.is_func) {
                 if let Some(f) = &mut g.func {
@@ -240,6 +248,10 @@ impl Checker {
                 e.ty
             }
             TypeSpec::TypeofType(t) => self.type_name(t),
+            TypeSpec::AutoOf(e) => {
+                let e = self.unevaluated(e);
+                self.types.unqual(e.ty)
+            }
         };
         let mut q = 0;
         if specs.quals.is_const {
@@ -446,7 +458,19 @@ impl Checker {
                 }
             }
             if let TyKind::Record(r) = self.types.kind(ty).clone() {
-                self.types.layout_record(r, fields);
+                let packed = s.attrs.iter().any(|a| a.name == "packed");
+                let pack = if packed && self.types.layout.packed { 1 } else { s.pack.unwrap_or(u64::MAX) };
+                if packed && pack != 1 {
+                    self.types.layout_record(r, &fields, 1);
+                    let least = self.types.size(ty);
+                    self.types.layout_record(r, &fields, pack);
+                    let size = self.types.size(ty);
+                    if size != least {
+                        self.warn(s.loc, format!("'packed' has no effect, as with 816-tcc: {size} bytes, not {least}; '#pragma pack(1)' has one"));
+                    }
+                } else {
+                    self.types.layout_record(r, &fields, pack);
+                }
             }
         }
         ty
@@ -477,6 +501,24 @@ impl Checker {
             },
             (None, _) => self.new_enum(None),
         };
+        // `enum name : u8`: the type itself, with names for its values.
+        let mut constant = Types::INT;
+        let mut ty = ty;
+        if let Some(f) = &e.fixed {
+            constant = self.specs_type(f);
+            constant = self.types.unqual(constant);
+            if self.types.is_integer(constant) {
+                ty = constant;
+                if let Some(n) = &e.name {
+                    self.tags.last_mut().unwrap().insert(n.clone(), ty);
+                }
+            } else {
+                self.error(e.loc, format!("an enum cannot be of type '{}'", self.types.display(constant)));
+                constant = Types::INT;
+            }
+        } else if self.types.is_integer(ty) && !matches!(self.types.kind(ty), TyKind::Enum(_)) {
+            constant = ty;
+        }
         if let Some(vs) = &e.variants {
             if vs.is_empty() {
                 self.error(e.loc, "an enum needs an enumerator");
@@ -497,18 +539,22 @@ impl Checker {
                 }
                 let Some(next) = cur else {
                     self.error(v.loc, format!("enumerator value for '{}' overflows", v.name));
-                    self.scopes.last_mut().unwrap().insert(v.name.clone(), Sym::EnumConst(0));
+                    self.scopes.last_mut().unwrap().insert(v.name.clone(), Sym::EnumConst(0, constant));
                     cur = Some(1);
                     continue;
                 };
-                if next < i16::MIN as i64 || next > i16::MAX as i64 {
+                if e.fixed.is_some() || constant != Types::INT {
+                    if self.wrap_to(next, constant) != next {
+                        self.error(v.loc, format!("enumerator value {next} does not fit in '{}'", self.types.display(constant)));
+                    }
+                } else if next < i16::MIN as i64 || next > i16::MAX as i64 {
                     // C17 requires enumerators to fit in int (16 bits here).
                     self.warn(v.loc, format!("enumerator value {} does not fit in a 16-bit int", next));
                 }
                 if self.scopes.last().unwrap().contains_key(&v.name) {
                     self.error(v.loc, format!("redefinition of '{}'", v.name));
                 }
-                self.scopes.last_mut().unwrap().insert(v.name.clone(), Sym::EnumConst(next));
+                self.scopes.last_mut().unwrap().insert(v.name.clone(), Sym::EnumConst(next, constant));
                 cur = next.checked_add(1);
             }
             if let TyKind::Enum(id) = self.types.kind(ty).clone() {
@@ -687,6 +733,7 @@ impl Checker {
             init: None,
             section: Section::Bss,
             loc,
+            align: 1,
             address_taken: false,
             func: None,
         });
@@ -745,6 +792,53 @@ impl Checker {
         }
     }
 
+    /// `_Alignas` and `aligned`, in bytes (0: none).
+    fn wanted_alignment(&mut self, d: &ast::Declaration, base: Ty) -> u32 {
+        let mut most = self.attributes(&d.specs.attrs, d.specs.loc);
+        for a in &d.specs.align {
+            let bytes = match a {
+                ast::AlignSpec::Type(t) => {
+                    let t = self.type_name(t);
+                    Some(self.types.align(t) as i64)
+                }
+                ast::AlignSpec::Expr(e) => {
+                    let e = self.expr(e);
+                    self.eval_int(&e)
+                }
+            };
+            match bytes.filter(|b| *b == 0 || *b <= 32768 && *b > 0 && (*b as u64).is_power_of_two()) {
+                Some(b) if b as u64 > self.types.align(base) => most = most.max(b as u32),
+                Some(_) => {}
+                None => self.error(d.specs.loc, "an alignment is a power of 2, up to 32768"),
+            }
+        }
+        most
+    }
+
+    /// The alignment that a variable's attributes ask for; warns of those that
+    /// change what it means and that loomcc does not have.
+    fn attributes(&mut self, attrs: &[ast::Attribute], loc: Loc) -> u32 {
+        let mut most = 0;
+        for a in attrs {
+            match &*a.name {
+                "aligned" => match a.args.first().and_then(|n| n.parse::<u32>().ok()).filter(|n| n.is_power_of_two() && *n <= 32768) {
+                    Some(n) if a.args.len() == 1 => most = most.max(n),
+                    _ => self.warn(loc, "loomcc knows 'aligned' only with a number, a power of 2 up to 32768; ignored"),
+                },
+                "alias" | "weak" | "section" | "constructor" | "destructor" | "cleanup" | "vector_size" | "mode" => {
+                    self.warn(loc, format!("the attribute '{}' is not supported; ignored", a.name))
+                }
+                _ => {}
+            }
+        }
+        most
+    }
+
+    fn align(&mut self, g: GlobalId, bytes: u32) {
+        let g = &mut self.globals[g.0 as usize];
+        g.align = g.align.max(bytes);
+    }
+
     pub(crate) fn declaration(&mut self, d: &ast::Declaration, out: &mut Vec<hir::Stmt>) {
         let base = self.specs_type(&d.specs);
         let storage = d.specs.storage;
@@ -755,21 +849,7 @@ impl Checker {
             }
             return;
         }
-        for a in &d.specs.align {
-            let wanted = match a {
-                ast::AlignSpec::Type(t) => {
-                    let t = self.type_name(t);
-                    Some(self.types.align(t) as i64)
-                }
-                ast::AlignSpec::Expr(e) => {
-                    let e = self.expr(e);
-                    self.eval_int(&e)
-                }
-            };
-            if wanted.is_none_or(|w| w > self.types.align(base) as i64) {
-                self.warn(d.specs.loc, "this alignment is not supported; ignored");
-            }
-        }
+        let wanted = self.wanted_alignment(d, base);
         for id in &d.declarators {
             let info = self.declarator(&id.declarator, base);
             let Some(name) = info.name.clone() else {
@@ -785,6 +865,11 @@ impl Checker {
             }
             let is_func = self.types.is_func(info.ty);
             self.only_in_parameters(&id.declarator);
+            let aligned = wanted.max(self.attributes(&id.attrs, info.loc));
+            let stays = self.at_file_scope() || storage == Some(Storage::Static) || storage == Some(Storage::Extern);
+            if aligned as u64 > self.types.align(info.ty) && (is_func || !stays) {
+                self.warn(info.loc, format!("'{name}' cannot be aligned to {aligned} bytes: only variables outside functions and 'static' ones can"));
+            }
             if !is_func && (d.specs.inline || d.specs.noreturn) {
                 let what = if d.specs.inline { "inline" } else { "_Noreturn" };
                 self.warn(info.loc, format!("variable '{name}' declared '{what}', which is for functions"));
@@ -825,6 +910,7 @@ impl Checker {
                     self.check_linkage(&name, linkage, info.loc);
                 }
                 let gid = self.declare_global(&name, info.ty, linkage, is_func, info.loc);
+                self.align(gid, aligned);
                 self.bind(&name, Sym::Global(gid), info.loc);
                 if is_func {
                     if id.init.is_some() {
@@ -848,6 +934,9 @@ impl Checker {
                         self.error(info.loc, format!("redefinition of '{}'", name));
                     }
                     self.static_initializer(gid, init);
+                    if d.specs.constexpr {
+                        self.constant(gid, info.ty, init, info.loc);
+                    }
                 }
                 continue;
             }
@@ -858,10 +947,14 @@ impl Checker {
                 let fname = self.func.as_ref().map(|f| f.name.clone()).unwrap_or_default();
                 let gname = format!("{}.{}.{}", fname, name, self.static_local_count);
                 let gid = self.declare_global(&gname, info.ty, Linkage::Internal, false, info.loc);
+                self.align(gid, aligned);
                 self.globals[gid.0 as usize].defined = true;
                 self.bind(&name, Sym::Global(gid), info.loc);
                 if let Some(init) = &id.init {
                     self.static_initializer(gid, init);
+                    if d.specs.constexpr {
+                        self.constant(gid, info.ty, init, info.loc);
+                    }
                 }
                 continue;
             }
@@ -889,6 +982,32 @@ impl Checker {
             }
             out.push(hir::Stmt { kind: StmtKind::Decl(lid, init_stmts), loc: info.loc });
         }
+    }
+
+    /// The value of a `constexpr` number: it stands for the variable from now on.
+    fn constant(&mut self, g: hir::GlobalId, ty: Ty, init: &ast::Initializer, loc: Loc) {
+        let ast::Initializer::Expr(e) = init else { return };
+        if !self.types.is_integer(ty) && !self.types.is_float(ty) {
+            return;
+        }
+        let e = self.unevaluated(e);
+        let e = self.convert(e, ty);
+        match self.eval_const(&e) {
+            Some(v @ (ConstVal::Int(_) | ConstVal::Float(_))) => {
+                self.constants.insert(g, v);
+            }
+            _ => self.error(loc, "the value of a 'constexpr' variable has to be a constant"),
+        }
+    }
+
+    /// An expression that has been, or will be, looked at in its place: here
+    /// without its warnings.
+    fn unevaluated(&mut self, e: &ast::Expr) -> hir::Expr {
+        let n = self.diags.len();
+        let e = self.expr(e);
+        let e = self.rvalue(e);
+        self.diags.truncate(n);
+        e
     }
 
     /// 6.7.6.2p1: `[static 3]` and `[const 3]` are for parameters.
@@ -1082,7 +1201,7 @@ impl Checker {
             }
             ast::StmtKind::For(init, c, step, body) => {
                 self.push_scope();
-                let init = match init {
+                let init = match init.as_deref() {
                     None => None,
                     Some(ast::ForInit::Decl(d)) => {
                         let mut v = Vec::new();
@@ -1260,7 +1379,7 @@ impl Checker {
                         out.push(hir::AsmPart::Text(std::mem::take(&mut plain)));
                         out.push(hir::AsmPart::Symbol(g));
                     }
-                    Some(Sym::EnumConst(v)) => plain.push_str(&v.to_string()),
+                    Some(Sym::EnumConst(v, _)) => plain.push_str(&v.to_string()),
                     Some(Sym::Local(_)) => {
                         self.error(loc, format!("assembly cannot use '{name}', which has no fixed address: make it static or global"));
                     }

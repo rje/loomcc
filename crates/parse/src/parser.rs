@@ -7,6 +7,8 @@ use std::collections::HashMap;
 
 pub struct Parser<'a> {
     toks: &'a [Token],
+    /// Where `#pragma pack` changes, and to what.
+    packs: Vec<(usize, Option<u64>)>,
     pos: usize,
     /// Scopes of ordinary identifiers: true = typedef name.
     scopes: Vec<HashMap<String, bool>>,
@@ -95,11 +97,49 @@ pub fn is_keyword(s: &str) -> bool {
     KEYWORDS.contains(&s)
 }
 
+/// Where `#pragma pack` changes how structures are laid out, and to what.
+fn packs(toks: &[Token], diags: &mut Vec<Diag>) -> Vec<(usize, Option<u64>)> {
+    let mut out = Vec::new();
+    let (mut now, mut before) = (None, Vec::new());
+    for (at, t) in toks.iter().enumerate().filter(|(_, t)| t.kind == TokenKind::Pragma) {
+        let Some(rest) = t.text.trim_start().strip_prefix("pack").map(str::trim) else { continue };
+        let Some(inner) = rest.strip_prefix('(').and_then(|r| r.strip_suffix(')')) else { continue };
+        let mut wrong = false;
+        // Without a number: as at the start.
+        let mut next = None;
+        for part in inner.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            match part {
+                "push" => {
+                    before.push(now);
+                    next = now;
+                }
+                "pop" => match before.pop() {
+                    Some(p) => next = p,
+                    None => wrong = true,
+                },
+                n => match n.parse::<u64>() {
+                    Ok(n) if n.is_power_of_two() && n <= 16 => next = Some(n),
+                    _ => wrong = true,
+                },
+            }
+        }
+        if wrong {
+            diags.push(Diag::warning(t.loc, "this '#pragma pack' has no effect"));
+            continue;
+        }
+        now = next;
+        out.push((at, now));
+    }
+    out
+}
+
 impl<'a> Parser<'a> {
     pub fn new(toks: &'a [Token]) -> Parser<'a> {
         let mut global = HashMap::new();
         global.insert("__builtin_va_list".to_string(), true);
-        Parser { toks, pos: 0, scopes: vec![global], diags: Vec::new() }
+        let mut diags = Vec::new();
+        let packs = packs(toks, &mut diags);
+        Parser { toks, packs, pos: 0, scopes: vec![global], diags }
     }
 
     // ---------------------------------------------------------------- cursor
@@ -217,7 +257,17 @@ impl<'a> Parser<'a> {
                 return t;
             }
         }
-        false
+        name == "bool"
+    }
+
+    /// Names that C23 made keywords are only those if the program does not
+    /// have its own (PVSnesLib does).
+    fn declared(&self, name: &str) -> bool {
+        self.scopes.iter().any(|s| s.contains_key(name))
+    }
+
+    fn is_new_word(&self, t: &Token, word: &str) -> bool {
+        t.is_ident(word) && !self.declared(word)
     }
 
     /// Does the token start a declaration specifier / type name?
@@ -227,15 +277,18 @@ impl<'a> Parser<'a> {
         }
         match &*t.text {
             "void" | "char" | "short" | "int" | "long" | "float" | "double" | "signed" | "unsigned" | "_Bool" | "_Complex" | "_Imaginary" | "struct"
-            | "union" | "enum" | "const" | "volatile" | "restrict" | "_Atomic" | "typeof" | "__typeof__" | "__typeof" | "_Alignas" | "alignas"
-            | "__attribute__" | "__attribute" | "__restrict" | "__restrict__" | "__volatile__" | "__volatile" | "__const" | "__const__" | "__signed__"
-            | "__signed" | "__extension__" | "__int128" | "__int128_t" | "__uint128_t" => true,
+            | "union" | "enum" | "const" | "volatile" | "restrict" | "_Atomic" | "typeof" | "__typeof__" | "__typeof" | "typeof_unqual" | "_Alignas"
+            | "alignas" | "__attribute__" | "__attribute" | "__restrict" | "__restrict__" | "__volatile__" | "__volatile" | "__const" | "__const__"
+            | "__signed__" | "__signed" | "__extension__" | "__int128" | "__int128_t" | "__uint128_t" => true,
             name => !is_keyword(name) && self.is_typedef_name(name),
         }
     }
 
     fn starts_decl(&self, t: &Token) -> bool {
         if self.starts_type(t) {
+            return true;
+        }
+        if self.is_new_word(t, "constexpr") || t.is_ident("__auto_type") {
             return true;
         }
         matches!(
@@ -323,6 +376,7 @@ impl<'a> Parser<'a> {
             self.diags.push(Diag::warning(loc, format!("'{}' has no return type: int assumed", self.peek().text)));
             DeclSpecs {
                 storage: None,
+                constexpr: false,
                 thread_local: false,
                 inline: false,
                 noreturn: false,
@@ -339,7 +393,7 @@ impl<'a> Parser<'a> {
             return Ok(vec![ExternalDecl::Decl(Declaration { specs, declarators: vec![], loc })]);
         }
         let first = self.declarator(false)?;
-        self.skip_attributes()?;
+        let attrs = self.attributes()?;
         // Function definition?
         if first.is_function() && (self.is_p(Punct::LBrace) || self.starts_decl(&self.peek().clone())) {
             let is_typedef = specs.storage == Some(Storage::Typedef);
@@ -354,7 +408,7 @@ impl<'a> Parser<'a> {
                 let mut decls = Vec::new();
                 loop {
                     let d = self.declarator(false)?;
-                    decls.push(InitDeclarator { declarator: d, init: None });
+                    decls.push(InitDeclarator { declarator: d, init: None, attrs: vec![] });
                     if !self.eat(Punct::Comma) {
                         break;
                     }
@@ -368,7 +422,8 @@ impl<'a> Parser<'a> {
             self.pop_scope();
             return Ok(vec![ExternalDecl::Function(FunctionDef { specs, declarator: first, old_params, body, loc })]);
         }
-        let decl = self.finish_declaration(specs, first, loc)?;
+        let mut decl = self.finish_declaration(specs, first, loc)?;
+        decl.declarators[0].attrs.extend(attrs);
         Ok(vec![ExternalDecl::Decl(decl)])
     }
 
@@ -425,7 +480,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn finish_declaration(&mut self, specs: DeclSpecs, first: Declarator, loc: Loc) -> PResult<Declaration> {
+    fn finish_declaration(&mut self, mut specs: DeclSpecs, first: Declarator, loc: Loc) -> PResult<Declaration> {
         let is_typedef = specs.storage == Some(Storage::Typedef);
         let mut declarators = Vec::new();
         let mut d = first;
@@ -433,15 +488,25 @@ impl<'a> Parser<'a> {
             if let Some(n) = d.name() {
                 self.declare(n, is_typedef);
             }
-            self.skip_attributes()?;
+            let attrs = self.attributes()?;
             let init = if self.eat(Punct::Assign) { Some(self.initializer()?) } else { None };
-            declarators.push(InitDeclarator { declarator: d, init });
+            declarators.push(InitDeclarator { declarator: d, init, attrs });
             if !self.eat(Punct::Comma) {
                 break;
             }
             d = self.declarator(false)?;
         }
         self.expect(Punct::Semi)?;
+        // `auto x = value;` has the value's type.
+        if specs.storage == Some(Storage::Auto) && specs.ty == TypeSpec::Keywords(BaseKeywords::default()) {
+            if let [InitDeclarator { declarator: Declarator { kind: DeclaratorKind::Ident(_), .. }, init: Some(Initializer::Expr(e)), .. }] = &declarators[..] {
+                specs.ty = TypeSpec::AutoOf(Box::new(e.clone()));
+                specs.storage = None;
+            }
+        }
+        if specs.constexpr && specs.storage.is_none() {
+            specs.storage = Some(Storage::Static);
+        }
         Ok(Declaration { specs, declarators, loc })
     }
 
@@ -625,6 +690,7 @@ impl<'a> Parser<'a> {
         let loc = self.loc();
         let mut specs = DeclSpecs {
             storage: None,
+            constexpr: false,
             thread_local: false,
             inline: false,
             noreturn: false,
@@ -715,7 +781,7 @@ impl<'a> Parser<'a> {
                     self.expect(Punct::LParen)?;
                     if self.starts_type(&self.peek().clone()) {
                         let tn = self.type_name()?;
-                        specs.align.push(AlignSpec::Type(tn));
+                        specs.align.push(AlignSpec::Type(Box::new(tn)));
                     } else {
                         let e = self.cond_expr()?;
                         specs.align.push(AlignSpec::Expr(e));
@@ -787,7 +853,7 @@ impl<'a> Parser<'a> {
                     }
                     other = Some(TypeSpec::Enum(self.enum_spec()?));
                 }
-                "typeof" | "__typeof__" | "__typeof" => {
+                "typeof" | "__typeof__" | "__typeof" | "typeof_unqual" => {
                     self.next();
                     self.expect(Punct::LParen)?;
                     if self.starts_type(&self.peek().clone()) {
@@ -803,7 +869,17 @@ impl<'a> Parser<'a> {
                     // A typedef name is a type specifier only when no other
                     // type specifier has been seen.
                     let any_kw = kw != BaseKeywords::default();
-                    if other.is_none() && !any_kw && !is_keyword(name) && self.is_typedef_name(name) {
+                    if name == "constexpr" && !self.declared(name) {
+                        specs.constexpr = true;
+                        specs.quals.is_const = true;
+                        self.next();
+                    } else if name == "__auto_type" {
+                        specs.storage = Some(Storage::Auto);
+                        self.next();
+                    } else if name == "bool" && !self.declared(name) && other.is_none() && !any_kw {
+                        kw.bool_ += 1;
+                        self.next();
+                    } else if other.is_none() && !any_kw && !is_keyword(name) && self.is_typedef_name(name) {
                         other = Some(TypeSpec::TypedefName(name.to_string()));
                         self.next();
                     } else {
@@ -835,6 +911,7 @@ impl<'a> Parser<'a> {
         let mut attrs = self.attributes()?;
         let name = if self.peek().kind == TokenKind::Ident && !is_keyword(&self.peek().text) { Some(self.next().text.to_string()) } else { None };
         let mut members = None;
+        let mut pack = None;
         if self.eat(Punct::LBrace) {
             let mut ms = Vec::new();
             while !self.is_p(Punct::RBrace) {
@@ -866,6 +943,7 @@ impl<'a> Parser<'a> {
                 self.expect(Punct::Semi)?;
                 ms.push(MemberDecl::Field { specs, declarators, loc: mloc });
             }
+            pack = self.packs.iter().rev().find(|p| p.0 < self.pos).and_then(|p| p.1);
             self.expect(Punct::RBrace)?;
             let mut more = self.attributes()?;
             attrs.append(&mut more);
@@ -875,13 +953,18 @@ impl<'a> Parser<'a> {
             self.error(t.loc, "expected '{' or a tag name");
             return Err(());
         }
-        Ok(StructSpec { kind, name, members, attrs, loc: t.loc })
+        Ok(StructSpec { kind, name, members, attrs, pack, loc: t.loc })
     }
 
     fn enum_spec(&mut self) -> PResult<EnumSpec> {
         let t = self.next();
         self.skip_attributes()?;
         let name = if self.peek().kind == TokenKind::Ident && !is_keyword(&self.peek().text) { Some(self.next().text.to_string()) } else { None };
+        let mut fixed = None;
+        if self.is_p(Punct::Colon) && self.starts_type(&self.peek_n(1).clone()) {
+            self.next();
+            fixed = Some(Box::new(self.decl_specs(false)?));
+        }
         let mut variants = None;
         if self.eat(Punct::LBrace) {
             let mut vs = Vec::new();
@@ -902,7 +985,7 @@ impl<'a> Parser<'a> {
             self.error(t.loc, "expected '{' or a tag name");
             return Err(());
         }
-        Ok(EnumSpec { name, variants, loc: t.loc })
+        Ok(EnumSpec { name, variants, fixed, loc: t.loc })
     }
 
     fn type_qualifiers(&mut self) -> PResult<Quals> {
@@ -1102,10 +1185,6 @@ impl<'a> Parser<'a> {
     /// After `{`: items up to and including `}`.
     fn init_list_items(&mut self) -> PResult<Vec<InitItem>> {
         let mut items = Vec::new();
-        if self.is_p(Punct::RBrace) {
-            let loc = self.loc();
-            self.diags.push(Diag::warning(loc, "use of an empty initializer is a C23 extension"));
-        }
         while !self.is_p(Punct::RBrace) {
             let mut designators = Vec::new();
             loop {
@@ -1280,7 +1359,7 @@ impl<'a> Parser<'a> {
                         let step = if self.is_p(Punct::RParen) { None } else { Some(self.expr()?) };
                         self.expect(Punct::RParen)?;
                         let body = self.sub_stmt()?;
-                        Ok(StmtKind::For(init, cond, step, Box::new(body)))
+                        Ok(StmtKind::For(init.map(Box::new), cond, step, Box::new(body)))
                     })();
                     self.pop_scope();
                     r?
@@ -1366,19 +1445,12 @@ impl<'a> Parser<'a> {
         Ok(e)
     }
 
-    /// A label may precede `}` in C23; accept it as an empty statement.
+    /// What a label is for. In C23 it can stand alone, in front of a
+    /// declaration or the end of the block.
     fn stmt_or_empty_label(&mut self) -> PResult<Stmt> {
-        if self.is_p(Punct::RBrace) {
-            let loc = self.loc();
-            self.diags.push(Diag::warning(loc, "label at end of compound statement is a C23 extension"));
-            return Ok(Stmt { kind: StmtKind::Expr(None), loc });
-        }
-        // C23 allows a declaration after a label; wrap it in a block.
         let t = self.peek().clone();
-        if self.starts_decl(&t) && !self.peek_n(1).is_punct(Punct::Colon) {
-            let loc = self.loc();
-            let item = self.block_item()?;
-            return Ok(Stmt { kind: StmtKind::Compound(Block { items: vec![item], loc, end: loc }), loc });
+        if self.is_p(Punct::RBrace) || self.starts_decl(&t) && !self.peek_n(1).is_punct(Punct::Colon) {
+            return Ok(Stmt { kind: StmtKind::Expr(None), loc: self.loc() });
         }
         self.stmt()
     }

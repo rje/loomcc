@@ -156,8 +156,14 @@ pub fn read_again(f: &mut Func) {
                     Some(i) => !i.addrs().iter().any(|a| a.regs().contains(dst)) && i.uses().iter().filter(|r| *r == dst).count() == 1,
                     None => user.term.uses().iter().filter(|r| *r == dst).count() == 1,
                 };
+                // Another index in use around it would make room for this one,
+                // and come back.
+                let indexes = |i: &Inst| i.addrs().iter().flat_map(|a| a.regs()).filter(|r| !regs.contains(r)).collect::<Vec<_>>();
+                let (before, behind) = user.insts.split_at(n.min(user.insts.len()));
+                let behind: Vec<VReg> = behind.iter().flat_map(indexes).collect();
+                let torn = before.iter().flat_map(indexes).any(|r| behind.contains(&r));
                 let there = |r: &VReg| user.insts.iter().skip(n).any(|i| i.uses().contains(r)) || live.behind(&user.term, *r);
-                holds && plain && regs.iter().all(there)
+                holds && plain && !torn && regs.iter().all(there)
             };
             if rest.iter().all(again) {
                 found.extend(rest.iter().map(|&(x, n)| (x, n, *dst, addr.clone())));

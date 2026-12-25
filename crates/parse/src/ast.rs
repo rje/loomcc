@@ -38,6 +38,7 @@ pub struct Declaration {
 pub struct InitDeclarator {
     pub declarator: Declarator,
     pub init: Option<Initializer>,
+    pub attrs: Vec<Attribute>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,12 +90,15 @@ pub enum TypeSpec {
     TypedefName(String),
     /// `typeof(expr)` / `typeof(type)` (GNU/C23).
     TypeofExpr(Box<Expr>),
+    /// `auto x = value;`
+    AutoOf(Box<Expr>),
     TypeofType(Box<TypeName>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeclSpecs {
     pub storage: Option<Storage>,
+    pub constexpr: bool,
     pub thread_local: bool,
     pub inline: bool,
     pub noreturn: bool,
@@ -107,7 +111,7 @@ pub struct DeclSpecs {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum AlignSpec {
-    Type(TypeName),
+    Type(Box<TypeName>),
     Expr(Expr),
 }
 
@@ -131,6 +135,8 @@ pub struct StructSpec {
     /// `None` for a reference (`struct S x;`), Some for a definition.
     pub members: Option<Vec<MemberDecl>>,
     pub attrs: Vec<Attribute>,
+    /// The `#pragma pack` where it is defined.
+    pub pack: Option<u64>,
     pub loc: Loc,
 }
 
@@ -151,6 +157,8 @@ pub struct EnumSpec {
     pub name: Option<String>,
     pub variants: Option<Vec<Enumerator>>,
     pub loc: Loc,
+    /// `enum name : type`
+    pub fixed: Option<Box<DeclSpecs>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -306,7 +314,7 @@ pub enum StmtKind {
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
     While(Expr, Box<Stmt>),
     DoWhile(Box<Stmt>, Expr),
-    For(Option<ForInit>, Option<Expr>, Option<Expr>, Box<Stmt>),
+    For(Option<Box<ForInit>>, Option<Expr>, Option<Expr>, Box<Stmt>),
     Switch(Expr, Box<Stmt>),
     Case(Expr, Option<Expr>, Box<Stmt>),
     Default(Box<Stmt>),

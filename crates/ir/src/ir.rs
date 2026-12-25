@@ -823,6 +823,7 @@ pub struct DataReloc {
 pub struct Global {
     pub name: String,
     pub size: u32,
+    /// What the program asks for (`aligned`), else 1.
     pub align: u32,
     pub section: Section,
     pub exported: bool,

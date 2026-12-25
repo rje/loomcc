@@ -576,6 +576,7 @@ impl<'a> Assembler<'a> {
             labels: vec![],
             locals: HashMap::new(),
             fixups: vec![],
+            instructions: vec![],
             at: self.at.clone(),
         }
     }
@@ -1120,6 +1121,8 @@ impl<'a> Assembler<'a> {
     }
 
     fn instruction(&mut self, name: &str, size: Size, rest: &str) -> Res<()> {
+        let s = self.section()?;
+        s.instructions.push(s.size);
         let t = tokens(rest)?;
         let (mut mode, e, mut size) = {
             let (m, e, z) = self.operand(name, size, &t)?;

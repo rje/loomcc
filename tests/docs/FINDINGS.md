@@ -648,6 +648,18 @@ that addresses bank $80. The same went for `memory - 0x9000 + n`, a constant of
 +$7000 in 16 bits. Only offsets of less than $2000 are left to the CPU
 now; with others the address is worked out in 16 bits first.
 
+### F63. `(int)(2.5 * 256)` was an error outside static tables (all)
+
+Test: `t4-exec/c23/declarations.c`. Constant floating-point numbers were only
+worked out in initialisers of static variables; in an expression they reached
+the back end, which has none. 816-tcc takes them.
+
+### F62. `#pragma pack` was ignored (all)
+
+Test: `t4-exec/struct/pragma-pack.c`. 816-tcc follows it, so a packed structure
+had another layout for the C than for the assembly made for 816-tcc. (It ignores
+`__attribute__((packed))`; loomcc does the same, and now says so.)
+
 ### F61. Half of a 32-bit copy was written over its source (3c3ba44, rom)
 
 A copy and what it copies need not be kept apart, so that they can share a

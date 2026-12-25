@@ -115,6 +115,9 @@ impl Printer {
             Some(Storage::Register) => self.w("register "),
             None => {}
         }
+        if s.constexpr {
+            self.w("constexpr ");
+        }
         if s.thread_local {
             self.w("_Thread_local ");
         }
@@ -198,6 +201,10 @@ impl Printer {
                     self.w(" ");
                     self.w(n);
                 }
+                if let Some(t) = &en.fixed {
+                    self.w(" : ");
+                    self.specs(t);
+                }
                 if let Some(vs) = &en.variants {
                     self.w(" { ");
                     for (i, v) in vs.iter().enumerate() {
@@ -219,6 +226,7 @@ impl Printer {
                 self.expr(e, 0);
                 self.w(")");
             }
+            TypeSpec::AutoOf(_) => self.w("auto"),
             TypeSpec::TypeofType(t) => {
                 self.w("typeof(");
                 self.type_name(t);
@@ -413,7 +421,7 @@ impl Printer {
             }
             StmtKind::For(init, c, step, body) => {
                 self.w("for (");
-                match init {
+                match init.as_deref() {
                     Some(ForInit::Decl(d)) => self.declaration(d),
                     Some(ForInit::Expr(e)) => {
                         self.expr(e, 0);

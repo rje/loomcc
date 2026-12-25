@@ -88,7 +88,23 @@ the type decides (`u8 k; k < 256`), a shift by more bits than there are, `if (x 
 an index outside its array, a value read before there is one, a function that may end
 without its result.
 
-**Not supported**, with an error: `float`, `double` and variable-length arrays.
+**Not supported**, with an error: variable-length arrays, and `float` and `double` but in
+constants: `(int)(1.5 * 256)` is the number 384.
+
+Structures are laid out as 816-tcc does it, with `#pragma pack` too. `__attribute__((packed))` does
+nothing, also as there, but loomcc warns if it would have made a difference.
+
+Beyond C17 there are some things of C23 that suit the machine:
+
+```c
+enum state : u8 { IDLE, WALK, JUMP };      /* a member of this type takes a byte */
+constexpr double GRAVITY = 0.35;           /* no variable: a name for a number */
+v += (s16)(GRAVITY * 256);
+__attribute__((aligned(256))) static u8 page[256];   /* for assembly that counts in the low byte */
+```
+
+and `auto x = value;`, `true`, `false`, `bool`, `nullptr`, `typeof`, `#embed`, `static_assert` without a text,
+`= {}`, and declarations after labels.
 
 ## Interrupts
 
@@ -248,6 +264,11 @@ loomcc-emu run game.sfc --frames 1200 --pad 60=start,70=,200=right \
 A line of a function that was inlined has the name of the function it is in now. The
 time includes that of interrupts and DMA. `--profile-from N` leaves out the first N
 frames. Mesen shows the same labels, named `..._at_level_c_105_...`, in its debugger.
+
+If loomcc also makes the ROM (`LOOMCC_LINK=1`, `--standalone`, or `loomcc -g game.c art.asm -o game.sfc`),
+`game.sym` has the line of C of each instruction too, as `wlalink -A` writes it for assembly. A
+debugger that reads this shows the C and can stop at its lines. `-O0` keeps the code in the order of the
+source; with `-O2`, lines are mixed as they are in the ROM.
 
 ## When something is wrong
 

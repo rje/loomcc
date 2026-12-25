@@ -57,6 +57,7 @@ impl Checker {
         match &e.kind {
             ExprKind::IntConst(v) => Some(Int(*v)),
             ExprKind::FloatConst(v) => Some(Float(*v)),
+            ExprKind::Global(g) => self.constants.get(g).cloned(),
             ExprKind::Cast(inner) => {
                 let v = self.eval_const(inner)?;
                 if self.types.is_void(ty) {

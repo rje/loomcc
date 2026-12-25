@@ -252,7 +252,7 @@ deliberately calls abort()
 
 816-tcc accepts `{}`
 
-- `t2-parse/init/empty-braces-error.c`
+- `t2-parse/init/empty-braces.c`
 
 ### `tcc-extra-tokens` (tcc, 6 tests)
 

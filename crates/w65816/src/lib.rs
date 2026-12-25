@@ -807,10 +807,30 @@ fn pad_arguments(m: &mut Module) {
 /// The label that marks code as from a line of a file (`-g`): the module's
 /// prefix, `at_main_c_120_7` for main.c, line 120, and a number.
 fn place_label(m: &Module, (file, line): (u32, u32), n: u32) -> String {
-    let path = m.files.get(file as usize).map_or("", |f| f.as_str());
-    let name = path.rsplit(['/', '\\']).next().unwrap_or("");
-    let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let name = place_name(&m.files, file as usize);
     format!("{}at_{name}_{line}_{n}:", m.private)
+}
+
+/// What labels call a source file: `main_c`, or `player_main_c` if another
+/// folder has a `main.c` too.
+fn place_name(files: &[String], file: usize) -> String {
+    let parts = |k: usize| files.get(k).map_or("", |f| f.as_str()).rsplit(['/', '\\']);
+    let twice = (0..files.len()).any(|k| k != file && files[k] != files[file] && parts(k).next() == parts(file).next());
+    let mut name: Vec<&str> = parts(file).take(if twice { usize::MAX } else { 1 }).filter(|p| !matches!(*p, "" | "." | "..")).collect();
+    name.reverse();
+    name.join("_").chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
+}
+
+/// The file (its number among `files`) and the line that one of the labels of
+/// `-g` names.
+pub fn place_of(files: &[String]) -> impl Fn(&str) -> Option<(usize, u32)> {
+    let names: HashMap<String, usize> = (0..files.len()).rev().map(|k| (place_name(files, k), k)).collect();
+    move |label| {
+        let (_, place) = label.strip_prefix("lcs")?.split_once("_at_")?;
+        let (place, _) = place.rsplit_once('_')?;
+        let (name, line) = place.rsplit_once('_')?;
+        Some((*names.get(name)?, line.parse().ok()?))
+    }
 }
 
 /// In interrupt code, turns each call through a pointer into a comparison
@@ -1089,8 +1109,18 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
             ));
         }
     }
-    let bss: Vec<&Global> = m.globals.iter().filter(|g| g.init.is_some() && g.section == Section::Bss).collect();
-    let bss_bytes: u32 = bss.iter().map(|g| g.size.max(1)).sum();
+    // The alignment that the program asks for: the CPU itself needs none.
+    let wanted = |g: &Global| g.align.max(1);
+    let mut bss: Vec<&Global> = m.globals.iter().filter(|g| g.init.is_some() && g.section == Section::Bss).collect();
+    // Those that ask for more than the CPU does come first.
+    bss.sort_by_key(|g| std::cmp::Reverse(wanted(g)));
+    // The bytes in front of each.
+    let mut gaps = Vec::new();
+    let mut bss_bytes = 0u32;
+    for g in &bss {
+        gaps.push(bss_bytes.wrapping_neg() & (wanted(g) - 1));
+        bss_bytes += gaps[gaps.len() - 1] + g.size.max(1);
+    }
     let clear_bss = bss.first().map(|g| (opts.entry.clone(), g.name.clone(), (bss_bytes + 1) & !1));
     let taken = tidy::taken(&funcs);
     let mi = ModuleInfo {
@@ -1210,11 +1240,15 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         if g.size > bank {
             errors.push(format!("'{}' is {} bytes, more than a {}-byte ROM bank: split it", c_name(&g.name), g.size, bank));
         }
-        if sections == 0 || g.size > room {
+        if sections == 0 || g.size > room || wanted(g) > 1 {
             if sections > 0 {
                 out.push_str(".ENDS\n");
             }
-            let _ = writeln!(out, "\n.SECTION \"lcc.rodata{}.{}\" SUPERFREE", sections, tag);
+            let align = match wanted(g) {
+                1 => String::new(),
+                n => format!(" ALIGN {n}"),
+            };
+            let _ = writeln!(out, "\n.SECTION \"lcc.rodata{}.{}\" SUPERFREE{align}", sections, tag);
             sections += 1;
             room = RODATA_SECTION;
         }
@@ -1240,8 +1274,15 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         out.push_str(".ENDS\n.BASE $00\n");
     }
     if !bss.is_empty() {
-        out.push_str(".RAMSECTION \".bss\" BANK $7E SLOT 2\n");
-        for g in &bss {
+        let align = match wanted(bss[0]) {
+            1 => String::new(),
+            n => format!(" ALIGN {n}"),
+        };
+        let _ = writeln!(out, ".RAMSECTION \".bss\" BANK $7E SLOT 2{align}");
+        for (k, (g, gap)) in bss.iter().zip(&gaps).enumerate() {
+            if *gap > 0 {
+                let _ = writeln!(out, "lcc_gap{k}_{tag} dsb {gap}");
+            }
             let _ = writeln!(out, "{} dsb {}", g.name, g.size.max(1));
         }
         if bss_bytes & 1 != 0 {
