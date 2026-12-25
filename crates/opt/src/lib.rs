@@ -175,6 +175,7 @@ pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool, 
                 pass!(webs::split_webs);
             }
             pass!(fold::fold);
+            pass!(fold::addresses);
             if level >= 2 {
                 pass!(bits::simplify);
                 pass!(bits::narrow_words);

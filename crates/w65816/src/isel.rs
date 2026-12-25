@@ -1373,7 +1373,12 @@ impl<'a> Gen<'a> {
                     return;
                 }
                 let place = self.place(addr, false);
-                if t == IrTy::I8 && *volatile {
+                // A byte that only goes on to memory needs no 16-bit mode.
+                let passes = || match self.f.blocks[self.cur_bi].insts.get(self.cur_k + 1) {
+                    Some(Inst::Store { src, ty: IrTy::I8, .. }) => *src == Operand::Reg(*dst) && self.fwd(src),
+                    _ => false,
+                };
+                if t == IrTy::I8 && (*volatile || passes()) {
                     self.begin8();
                     self.mem_op("lda", &place, 0);
                     self.end8();
@@ -1600,6 +1605,10 @@ impl<'a> Gen<'a> {
                 if self.fwd(&b) {
                     // a - b = ~b + 1 + a
                     self.i("eor", Mode::Imm(w(0xffff)));
+                    if let Some(k @ -1..=1) = a.imm().map(|v| v as i16) {
+                        self.add_const(k as i64 + 1);
+                        return self.sta_reg(dst, 0);
+                    }
                     self.i("sec", Mode::Implied);
                     let s = self.src(&a, 0);
                     self.op_src("adc", &s);

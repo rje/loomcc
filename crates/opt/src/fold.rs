@@ -131,3 +131,67 @@ pub fn fold(f: &mut Func) {
         }
     }
 }
+
+/// Comparisons of an object's address with the null pointer: no object is
+/// there, nor is a place inside one reached from its address.
+pub fn addresses(f: &mut Func) {
+    let n = f.vregs.len();
+    let mut object = vec![true; n];
+    let mut defined = vec![false; n];
+    f.param_regs.iter().flatten().for_each(|r| object[r.0 as usize] = false);
+    loop {
+        let mut changed = false;
+        for i in f.blocks.iter().flat_map(|b| &b.insts) {
+            let Some(d) = i.def().map(|d| d.0 as usize) else { continue };
+            defined[d] = true;
+            let known = match i {
+                Inst::Mov { src: Operand::Global(..) | Operand::Slot(..), .. } => true,
+                Inst::Mov { src: Operand::Reg(r), .. } => object[r.0 as usize],
+                Inst::Lea { addr, .. } => match &addr.base {
+                    Base::Global(_) | Base::Slot(_) => true,
+                    Base::Reg(r) => object[r.0 as usize],
+                    Base::Abs(_) => false,
+                },
+                _ => false,
+            };
+            if object[d] && !known {
+                object[d] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let known = |o: &Operand| match o {
+        Operand::Reg(r) => object[r.0 as usize] && defined[r.0 as usize],
+        Operand::Global(..) | Operand::Slot(..) => true,
+        Operand::Imm(_) => false,
+    };
+    let answer = |cc: Cond, ty: IrTy, a: &Operand, b: &Operand| {
+        let null = |o: &Operand| o.imm().is_some_and(|v| ty.zext(v) == 0);
+        let one = matches!(ty, IrTy::Ptr | IrTy::I16) && (known(a) && null(b) || known(b) && null(a));
+        match cc {
+            Cond::Eq if one => Some(false),
+            Cond::Ne if one => Some(true),
+            _ => None,
+        }
+    };
+    for b in &mut f.blocks {
+        for i in &mut b.insts {
+            if let Inst::Cmp { cc, ty, dst, a, b } = i {
+                if let Some(v) = answer(*cc, *ty, a, b) {
+                    *i = Inst::Mov { dst: *dst, src: Operand::Imm(v as i64) };
+                }
+            }
+        }
+        let to = match &b.term {
+            Term::BrCmp { cc, ty, a, b, t, f } => answer(*cc, *ty, a, b).map(|v| if v { *t } else { *f }),
+            Term::Br { cond: cond @ Operand::Reg(r), t, .. } if f.vregs[r.0 as usize] == IrTy::Ptr && known(cond) => Some(*t),
+            _ => None,
+        };
+        if let Some(to) = to {
+            b.term = Term::Jmp(to);
+        }
+    }
+}
