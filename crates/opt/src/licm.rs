@@ -309,8 +309,20 @@ fn reduce_one(f: &mut Func, l: &Loop, least: usize) -> bool {
         };
         // Candidates: mul by an invariant, shl by a constant, scaled index.
         // Multiplying by a small power of two is a shift or two: cheaper than
-        // another loop variable.
-        let cheap = |m: &Operand| matches!(m, Operand::Imm(v) if { let v = v & 0xffff; v != 0 && v & (v - 1) == 0 && v <= 8 });
+        // another loop variable, unless that one can take the counter's place.
+        let small = |m: &Operand| matches!(m, Operand::Imm(v) if { let v = v & 0xffff; v != 0 && v & (v - 1) == 0 && v <= 8 });
+        let instead = |m: &Operand| {
+            l.body.iter().all(|&b| {
+                let block = &f.blocks[b];
+                let test = b == ub && matches!(&block.term, Term::BrCmp { a, b: Operand::Imm(_), .. } if *a == Operand::Reg(iv));
+                (test || !block.term.uses().contains(&iv))
+                    && block.insts.iter().enumerate().all(|(k, i)| {
+                        let product = matches!(i, Inst::Bin { op: BinOp::Mul, a, b, .. } if (a, b) == (&Operand::Reg(iv), m));
+                        (b, k) == (ub, uk) || product || !i.uses().contains(&iv)
+                    })
+            })
+        };
+        let cheap = |m: &Operand| small(m) && !instead(m);
         let scaled = |f: &Func, iv: VReg, s: u32| {
             let all = l.body.iter().flat_map(|&b| &f.blocks[b].insts);
             all.filter(|i| i.addrs().iter().any(|a| a.index == Some((iv, s)))).count()

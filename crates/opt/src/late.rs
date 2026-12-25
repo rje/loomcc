@@ -43,6 +43,9 @@ pub fn finish(m: &mut Module, check: bool) {
         crate::dce::dce(f);
         crate::stores::bytes_to_words(f);
         crate::stores::step_in_memory(f, &near);
+        negate_by_subtracting(f);
+        crate::sink::read_again(f);
+        crate::sink::longs_in_place(f);
         crate::sink::long_loads(f);
         crate::sink::order_loads(f);
         pair_divisions(f);
@@ -248,6 +251,20 @@ fn whole_products(f: &mut Func) {
         f.blocks[b].insts.splice(k..=k, before);
     }
     crate::dce::dce(f);
+}
+
+/// `-x` and `~x` of long numbers take the words as any operation does.
+fn negate_by_subtracting(f: &mut Func) {
+    for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        let Inst::Un { op, dst, a } = i else { continue };
+        if f.vregs[dst.0 as usize] == IrTy::I32 {
+            let (op, a, b) = match op {
+                UnOp::Neg => (BinOp::Sub, Operand::Imm(0), a.clone()),
+                UnOp::Not => (BinOp::Xor, a.clone(), Operand::Imm(0xffff_ffff)),
+            };
+            *i = Inst::Bin { op, dst: *dst, a, b };
+        }
+    }
 }
 
 /// A long number and a word made long for that: the word is added as it is.

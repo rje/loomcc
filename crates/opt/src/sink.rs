@@ -94,6 +94,195 @@ pub fn sink(f: &mut Func) -> bool {
     false
 }
 
+/// `if (enemy[i].life) ... life - 1`: the test has the number in A, and what
+/// comes behind it reads it again. To keep it costs a store each time, also
+/// where the test says no.
+pub fn read_again(f: &mut Func) {
+    let defs = def_counts(f);
+    let (roots, preds, loops) = (Roots::of(f), f.preds(), find_loops(f));
+    let inside = |b: usize| loops.iter().filter(|l| l.body.contains(&b)).count();
+    let live = crate::dce::Live::of(f);
+    let mut readers = vec![vec![]; f.vregs.len()];
+    for (b, block) in f.blocks.iter().enumerate() {
+        block.insts.iter().enumerate().for_each(|(k, i)| i.uses().iter().for_each(|r| readers[r.0 as usize].push((b, k))));
+        block.term.uses().iter().for_each(|r| readers[r.0 as usize].push((b, usize::MAX)));
+    }
+    let mut found = vec![];
+    for b in 0..f.blocks.len() {
+        for (k, i) in f.blocks[b].insts.iter().enumerate() {
+            let Inst::Load { dst, addr, volatile: false } = i else { continue };
+            let near = match addr.base {
+                Base::Global(_) => true,
+                Base::Reg(p) => f.ty(p) == IrTy::I16,
+                _ => false,
+            };
+            let next = if k + 1 == f.blocks[b].insts.len() { usize::MAX } else { k + 1 };
+            let [first, rest @ ..] = &readers[dst.0 as usize][..] else { continue };
+            if *first != (b, next)
+                || rest.is_empty()
+                || rest.len() > 3
+                || f.ty(*dst).size() > 2
+                || defs[dst.0 as usize] != 1
+                || !near
+                || addr.index.is_some_and(|(_, s)| s != 1)
+            {
+                continue;
+            }
+            if f.blocks[b].term.succs().len() < 2 {
+                continue;
+            }
+            let regs = addr.regs();
+            // Readers behind it, in blocks that are only reached from here.
+            let again = |&(x, n): &(usize, usize)| {
+                let mut way = vec![x];
+                while way.last() != Some(&b) && way.len() < 6 {
+                    let [p] = preds[*way.last().unwrap()][..] else { break };
+                    way.push(p.0 as usize);
+                }
+                if x == b || way.last() != Some(&b) || inside(x) > inside(b) {
+                    return false;
+                }
+                let same = |i: &Inst| {
+                    let kept = !i.def().is_some_and(|d| regs.contains(&d));
+                    kept && !matches!(i, Inst::Call { .. }) && written(i).is_none_or(|(to, n)| !roots.overlap(addr, f.ty(*dst).size(), to, n))
+                };
+                let holds = way.iter().all(|&w| {
+                    let insts = &f.blocks[w].insts;
+                    let (from, to) = (if w == b { k + 1 } else { 0 }, if w == x { n.min(insts.len()) } else { insts.len() });
+                    insts[from..to].iter().all(same)
+                });
+                let user = &f.blocks[x];
+                let plain = match user.insts.get(n) {
+                    Some(i) => !i.addrs().iter().any(|a| a.regs().contains(dst)) && i.uses().iter().filter(|r| *r == dst).count() == 1,
+                    None => user.term.uses().iter().filter(|r| *r == dst).count() == 1,
+                };
+                let there = |r: &VReg| user.insts.iter().skip(n).any(|i| i.uses().contains(r)) || live.behind(&user.term, *r);
+                holds && plain && regs.iter().all(there)
+            };
+            if rest.iter().all(again) {
+                found.extend(rest.iter().map(|&(x, n)| (x, n, *dst, addr.clone())));
+            }
+        }
+    }
+    found.sort_by_key(|p| std::cmp::Reverse((p.0, p.1)));
+    for (x, n, v, addr) in found {
+        let r = f.new_vreg(f.ty(v));
+        let new = |o: VReg| Operand::Reg(if o == v { r } else { o });
+        let n = n.min(f.blocks[x].insts.len());
+        match f.blocks[x].insts.get_mut(n) {
+            Some(i) => i.map_uses(&mut { new }),
+            None => f.blocks[x].term.map_uses(&mut { new }),
+        }
+        f.blocks[x].insts.insert(n, Inst::Load { dst: r, addr, volatile: false });
+    }
+}
+
+/// A 32-bit variable is read where it is, two words at a time, by each that
+/// wants it: a copy in direct page costs more to make than it saves. So is one
+/// that was just stored.
+pub fn longs_in_place(f: &mut Func) {
+    let defs = def_counts(f);
+    let mut uses = vec![0u32; f.vregs.len()];
+    f.blocks.iter().flat_map(|b| b.insts.iter().flat_map(|i| i.uses()).chain(b.term.uses())).for_each(|r| uses[r.0 as usize] += 1);
+    let (roots, preds, loops) = (Roots::of(f), f.preds(), find_loops(f));
+    let inside = |b: usize| loops.iter().filter(|l| l.body.contains(&b)).count();
+    let live = crate::dce::Live::of(f);
+    for b in 0..f.blocks.len() {
+        let mut k = 0;
+        while k < f.blocks[b].insts.len() {
+            k += 1;
+            let insts = &f.blocks[b].insts;
+            let (v, addr, kept) = match &insts[k - 1] {
+                Inst::Load { dst, addr, volatile: false } if uses[dst.0 as usize] > 1 => (*dst, addr.clone(), 0),
+                // (Made for the store, which then takes it as it comes.)
+                Inst::Store { src: Operand::Reg(r), addr, volatile: false, .. } if k > 1 && insts[k - 2].def() == Some(*r) => (*r, addr.clone(), 1),
+                _ => continue,
+            };
+            let near = match addr.base {
+                Base::Global(_) => true,
+                Base::Reg(p) => f.ty(p) == IrTy::I16,
+                _ => false,
+            };
+            let most = uses[v.0 as usize];
+            if f.ty(v) != IrTy::I32 || defs[v.0 as usize] != 1 || most <= kept || most > 7 || !near || addr.index.is_some_and(|(_, s)| s != 1) {
+                continue;
+            }
+            let regs = addr.regs();
+            // Its readers from there on, for as long as memory holds the same.
+            let mut found: Vec<(usize, usize)> = vec![];
+            let mut good = vec![false; f.blocks.len()];
+            let mut todo = vec![(b, k)];
+            let mut fits = true;
+            while let Some((x, from)) = todo.pop() {
+                let block = &f.blocks[x];
+                let mut holds = true;
+                let mut last = None;
+                for (n, i) in block.insts.iter().enumerate().skip(from) {
+                    let count = i.uses().iter().filter(|r| **r == v).count();
+                    if count > 0 {
+                        fits &= count == 1
+                            && match i {
+                                Inst::Bin { op: BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor, .. } | Inst::Cmp { .. } => true,
+                                Inst::AddWord { a, .. } => *a == Operand::Reg(v),
+                                Inst::Store { src, .. } => *src == Operand::Reg(v),
+                                _ => false,
+                            };
+                        found.push((x, n));
+                        last = Some(n);
+                    }
+                    let same = !i.def().is_some_and(|d| regs.contains(&d));
+                    holds = same && !matches!(i, Inst::Call { .. }) && written(i).is_none_or(|(to, n)| !roots.overlap(&addr, 4, to, n));
+                    if !holds {
+                        break;
+                    }
+                }
+                if holds {
+                    let count = block.term.uses().iter().filter(|r| **r == v).count();
+                    if count > 0 {
+                        fits &= count == 1 && matches!(block.term, Term::BrCmp { .. });
+                        found.push((x, usize::MAX));
+                        last = Some(usize::MAX);
+                    }
+                }
+                // The registers of the address are there for others anyway.
+                if let Some(n) = last {
+                    let later = |r: &VReg| block.insts.iter().skip(n).any(|i| i.uses().contains(r)) || live.behind(&block.term, *r);
+                    fits &= regs.iter().all(later) && inside(x) <= inside(b);
+                }
+                good[x] = holds;
+                if holds {
+                    for s in block.term.succs() {
+                        let s = s.0 as usize;
+                        if s != 0 && s != b && !good[s] && preds[s].iter().all(|p| good[p.0 as usize]) && !todo.contains(&(s, 0)) {
+                            todo.push((s, 0));
+                        }
+                    }
+                }
+            }
+            if !fits || found.len() as u32 + kept != most {
+                continue;
+            }
+            // The last ones first, so that the places stay true.
+            found.sort_unstable_by(|p, q| q.cmp(p));
+            for (x, n) in found {
+                let r = f.new_vreg(IrTy::I32);
+                let new = |o: VReg| Operand::Reg(if o == v { r } else { o });
+                let n = n.min(f.blocks[x].insts.len());
+                match f.blocks[x].insts.get_mut(n) {
+                    Some(i) => i.map_uses(&mut { new }),
+                    None => f.blocks[x].term.map_uses(&mut { new }),
+                }
+                f.blocks[x].insts.insert(n, Inst::Load { dst: r, addr: addr.clone(), volatile: false });
+            }
+            if kept == 0 {
+                k -= 1;
+                f.blocks[b].insts.remove(k);
+            }
+            return longs_in_place(f);
+        }
+    }
+}
+
 /// A 32-bit load goes down to its only user in the block, which can then read
 /// the words where they are; two loads for one operation stand in its order.
 pub fn long_loads(f: &mut Func) {
@@ -161,6 +350,38 @@ pub fn order_loads(f: &mut Func) {
             if once(&x) && defs[dst.0 as usize] == 1 && !matches!(addr.base, Base::Abs(_)) {
                 *to = dst;
                 b.insts.remove(k);
+            }
+        }
+    }
+    // A load whose operation has its other operand made in between comes after
+    // that, to be read in place.
+    for b in &mut f.blocks {
+        for k in 2..b.insts.len() {
+            let Inst::Bin { op, a: Operand::Reg(x), b: Operand::Reg(y), .. } = &b.insts[k] else { continue };
+            let (op, x, y) = (*op, *x, *y);
+            let Some(made) = b.insts[k - 1].def().filter(|d| x != y && [x, y].contains(d)) else { continue };
+            let early = if made == y { x } else { y };
+            let word = |r: VReg| f.vregs[r.0 as usize].size() <= 2;
+            if !once(&early) || !word(early) || !word(made) || !(op.commutative() || op == BinOp::Sub && early == y) {
+                continue;
+            }
+            let Some(j) = b.insts[..k - 1].iter().rposition(|i| i.def() == Some(early)) else { continue };
+            let Inst::Load { addr, volatile: false, .. } = &b.insts[j] else { continue };
+            let regs = addr.regs();
+            let still = |i: &Inst| !i.has_side_effects() && !i.def().is_some_and(|d| regs.contains(&d));
+            let there = regs.iter().all(|r| b.insts[k..].iter().any(|i| i.uses().contains(r)));
+            if j + 2 > k || !there || !b.insts[j + 1..k].iter().all(still) || !b.insts[j + 1..k].iter().all(|i| i.def().is_none_or(word)) {
+                continue;
+            }
+            if matches!(b.insts[k - 1], Inst::Load { .. }) {
+                if j + 2 < k {
+                    b.insts[j..k - 1].rotate_left(1);
+                }
+            } else {
+                b.insts[j..k].rotate_left(1);
+                if let Inst::Bin { a, b, .. } = &mut b.insts[k] {
+                    (*a, *b) = (Operand::Reg(made), Operand::Reg(early));
+                }
             }
         }
     }

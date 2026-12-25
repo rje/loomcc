@@ -4405,12 +4405,12 @@ impl<'a> Gen<'a> {
                 }
                 None => {
                     if self.fwd(&a) {
-                        self.i("sta", Mode::Dp(SCRATCH_WORD));
-                        self.acc = None;
-                        self.lda(&b, 0);
+                        // a - b - 1 is not negative if a > b.
+                        self.lda(&a, 0);
                         self.begin8();
-                        self.i("sec", Mode::Implied);
-                        self.i("sbc", Mode::Dp(SCRATCH_WORD));
+                        self.i("clc", Mode::Implied);
+                        let s = self.src(&b, 0);
+                        self.op_src("sbc", &s);
                         let skip = self.fresh();
                         self.i("bvc", Mode::Label(skip.clone()));
                         self.i8("eor", Mode::Imm(Expr::Num(0x80)));
@@ -4418,7 +4418,7 @@ impl<'a> Gen<'a> {
                         self.end8();
                         self.acc = None;
                         self.flags_a = false;
-                        self.emit_cc_branch(if cc == Cond::GtS { Cond::LtS } else { Cond::GeS }, &lt, &lf);
+                        self.emit_cc_branch(if cc == Cond::GtS { Cond::GeS } else { Cond::LtS }, &lt, &lf);
                         return;
                     }
                     return self.cond_branch(cc.swap(), ty, &b, &a, &lt, &lf);
@@ -4502,14 +4502,12 @@ impl<'a> Gen<'a> {
             // `a` is not already in A.
             let (x, y, c2) = if matches!(cc, Cond::GtS | Cond::LeS) && !self.fwd(&a) { (b.clone(), a.clone(), cc.swap()) } else { (a.clone(), b.clone(), cc) };
             if matches!(c2, Cond::GtS | Cond::LeS) {
-                // a in A, compare against memory: stash and swap.
+                // x - y - 1, by a carry that is clear, is not negative if x > y.
                 self.lda(&x, 0);
-                self.i("sta", Mode::Dp(SCRATCH_WORD));
-                self.acc = None;
-                self.lda(&y, 0);
-                self.i("sec", Mode::Implied);
-                self.i("sbc", Mode::Dp(SCRATCH_WORD));
-                self.signed_fix_and_branch(c2.swap(), &lt, &lf);
+                self.i("clc", Mode::Implied);
+                let s = self.src(&y, 0);
+                self.op_src("sbc", &s);
+                self.signed_fix_and_branch(if c2 == Cond::GtS { Cond::GeS } else { Cond::LtS }, &lt, &lf);
                 return;
             }
             self.lda(&x, 0);
@@ -4537,6 +4535,29 @@ impl<'a> Gen<'a> {
                 }
                 self.op_src(m, &bs);
                 self.emit_cc_branch(cc, &lt, &lf);
+                return;
+            }
+        }
+        // The other one is in an index register.
+        let index = |s: &Src| match s {
+            Src::X => Some("cpx"),
+            Src::Y => Some("cpy"),
+            _ => None,
+        };
+        if let (Some(m), None) = (index(&self.src(&b, 0)), index(&self.src(&a, 0))) {
+            let s = self.src(&a, 0);
+            if !self.fwd(&a) && matches!(s, Src::Dp(_) | Src::Abs(_)) {
+                self.op_src(m, &s);
+                self.flags_a = false;
+                self.emit_cc_branch(cc.swap(), &lt, &lf);
+                return;
+            }
+            if matches!(cc, Cond::GtU | Cond::LeU) {
+                self.lda(&a, 0);
+                self.i("sta", Mode::Dp(SCRATCH_WORD));
+                self.i(m, Mode::Dp(SCRATCH_WORD));
+                self.flags_a = false;
+                self.emit_cc_branch(cc.swap(), &lt, &lf);
                 return;
             }
         }

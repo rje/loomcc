@@ -12,6 +12,7 @@ pub mod count;
 mod dce;
 pub mod fold;
 pub mod inline;
+mod known;
 pub mod late;
 pub mod licm;
 pub mod memory;
@@ -179,6 +180,7 @@ pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool, 
             if level >= 2 {
                 pass!(bits::simplify);
                 pass!(bits::narrow_words);
+                pass!(known::use_branches);
                 pass!(bits::fields);
                 pass!(bits::registers);
             }
