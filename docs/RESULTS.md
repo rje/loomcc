@@ -29,25 +29,25 @@ for a tick, waiting not counted; a frame has 357. Late: ticks that took more tha
 
 | play | ticks | 816-tcc: mean | worst 1% | late | loomcc: mean | worst 1% | late | mean, loomcc/tcc |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| dustlap race | 3038 | 2428 | 3480 | 3030 | 578 | 779 | 2805 | 0.24 |
-| dustlap crash | 1518 | 2082 | 2624 | 1512 | 516 | 667 | 1322 | 0.25 |
-| emberline win | 4827 | 364 | 904 | 2261 | 182 | 363 | 55 | 0.50 |
-| emberline fight | 1258 | 368 | 829 | 496 | 185 | 363 | 13 | 0.50 |
-| gemfall duel | 2635 | 564 | 2377 | 2237 | 213 | 1055 | 424 | 0.38 |
-| gemfall lose | 1371 | 420 | 2635 | 480 | 144 | 1153 | 99 | 0.34 |
-| lanternhold quest | 4908 | 70 | 1122 | 95 | 34 | 431 | 54 | 0.49 |
-| lanternhold defeat | 1754 | 82 | 1104 | 34 | 37 | 334 | 17 | 0.45 |
-| lanternhold king | 1586 | 89 | 1208 | 34 | 38 | 423 | 18 | 0.43 |
-| lanternhold woods | 2894 | 85 | 340 | 57 | 41 | 172 | 17 | 0.48 |
-| lanternhold menus | 1478 | 118 | 2204 | 45 | 50 | 655 | 39 | 0.42 |
-| mossrun clear | 2608 | 385 | 1532 | 752 | 142 | 329 | 7 | 0.37 |
-| mossrun run | 1563 | 239 | 1532 | 180 | 94 | 315 | 4 | 0.39 |
-| mossrun wander | 1213 | 284 | 903 | 99 | 119 | 263 | 1 | 0.42 |
-| siegegrid siege | 3166 | 315 | 5102 | 301 | 154 | 2285 | 50 | 0.49 |
-| siegegrid hold | 3038 | 391 | 11258 | 157 | 188 | 5124 | 64 | 0.48 |
+| dustlap race | 3038 | 2428 | 3480 | 3030 | 562 | 761 | 2805 | 0.23 |
+| dustlap crash | 1518 | 2082 | 2624 | 1512 | 499 | 652 | 1322 | 0.24 |
+| emberline win | 4827 | 364 | 904 | 2261 | 165 | 341 | 29 | 0.45 |
+| emberline fight | 1258 | 368 | 829 | 496 | 173 | 347 | 9 | 0.47 |
+| gemfall duel | 2635 | 564 | 2377 | 2237 | 191 | 954 | 406 | 0.34 |
+| gemfall lose | 1371 | 420 | 2635 | 480 | 126 | 1013 | 97 | 0.30 |
+| lanternhold quest | 4908 | 70 | 1122 | 95 | 34 | 427 | 54 | 0.49 |
+| lanternhold defeat | 1754 | 82 | 1104 | 34 | 36 | 322 | 16 | 0.44 |
+| lanternhold king | 1586 | 89 | 1208 | 34 | 38 | 420 | 18 | 0.43 |
+| lanternhold woods | 2894 | 85 | 340 | 57 | 40 | 167 | 17 | 0.47 |
+| lanternhold menus | 1478 | 118 | 2204 | 45 | 48 | 634 | 39 | 0.41 |
+| mossrun clear | 2608 | 385 | 1532 | 752 | 126 | 302 | 4 | 0.33 |
+| mossrun run | 1563 | 239 | 1532 | 180 | 83 | 288 | 4 | 0.35 |
+| mossrun wander | 1213 | 284 | 903 | 99 | 104 | 241 | 1 | 0.37 |
+| siegegrid siege | 3166 | 315 | 5102 | 301 | 144 | 2263 | 49 | 0.46 |
+| siegegrid hold | 3038 | 391 | 11258 | 157 | 175 | 4812 | 64 | 0.45 |
 
-Geometric mean of the last column: 0.41. 38,855 ticks, of which
-11,770 are late with 816-tcc and 4,989 with loomcc (the racing game, too
+Geometric mean of the last column: 0.38. 38,855 ticks, of which
+11,770 are late with 816-tcc and 4,934 with loomcc (the racing game, too
 much for 60 ticks a second with either, has most of these).
 
 ## Progress by phase
@@ -82,6 +82,7 @@ be compared with those above (asm/tcc clocks: 0.48):
 |---|---:|---:|---:|---:|
 | Before | 0.58 | 1.20 | 0.71 | 32/32 |
 | Values and loads reused, register state across branches, known and needed bits, shifts by whole bytes, structures in registers, steps in memory | 0.55 | 1.12 | 0.65 | 32/32 |
+| Pointers of 16 bits, loops that step and test one register, results made where they are wanted, short blocks copied over jumps | 0.54 | 1.11 | 0.65 | 32/32 |
 
 
 ## Side by side: where the remaining gap comes from

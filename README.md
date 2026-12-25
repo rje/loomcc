@@ -47,15 +47,18 @@ first target; a toolchain of its own is the longer-term aim.
 
 ## Results
 
-From [docs/RESULTS.md](docs/RESULTS.md), measured in an emulator
-(loom-emulator, MesenCore) over 32 benchmarks taken from Loom: each one runs
-the same C under 816-tcc (with 816-opt), under loomcc, and, for 24 of them,
-as the hand-written assembly that replaced that C in Loom.
+From [docs/RESULTS.md](docs/RESULTS.md). Six whole games
+([testbed/games](testbed/games/README.md)), played by a script with both compilers' builds,
+need 0.38x the time for a tick that they need with the 816-tcc of PVSnesLib 4.8.0
+(0.23x to 0.49x), and do the same in every tick.
+
+32 benchmarks taken from Loom run the same C under both compilers and, for 24 of
+them, the hand-written assembly that replaced that C in Loom:
 
 | loomcc relative to | clocks | instructions | code + rodata bytes |
 |---|---:|---:|---:|
-| 816-tcc (32 benchmarks) | 0.37x | 0.33x | 0.49x |
-| hand assembly (24 pairs) | 1.22x | 1.23x | 1.35x |
+| 816-tcc of PVSnesLib 4.8.0 (32 benchmarks) | 0.54x | 0.53x | 0.65x |
+| hand assembly (24 pairs) | 1.11x | 1.17x | 1.20x |
 
 All 32 produce identical results in every variant.
 

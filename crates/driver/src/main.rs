@@ -180,6 +180,7 @@ fn whole_program(args: &Args) -> Result<ExitCode, String> {
                 callbacks: callbacks.clone(),
                 stack_budget: args.stack_budget,
                 entry: args.entry.clone(),
+                copies: args.opt >= 2,
             };
             let mut o = loomcc_w65816::compile_module(&m, &opts);
             // A function larger than a ROM bank cannot link (F28): compile

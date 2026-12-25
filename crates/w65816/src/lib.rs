@@ -7,6 +7,7 @@ pub mod alloc;
 pub mod analysis;
 mod arith;
 pub mod asm;
+mod copies;
 pub mod dynframe;
 pub mod isel;
 mod tidy;
@@ -231,6 +232,8 @@ pub struct Options {
     /// than one object's `.bss`, so this function's 816-tcc entry clears
     /// this module's before anything else (F46).
     pub entry: String,
+    /// Copy short blocks to where a jump to them is.
+    pub copies: bool,
 }
 
 /// Which functions code outside the module (hand assembly, PVSnesLib) may
@@ -279,7 +282,7 @@ impl Callbacks {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { rom_base: 0x80, tag: "unit".into(), callbacks: Callbacks::Unknown, stack_budget: 7632, entry: "main".into() }
+        Options { rom_base: 0x80, tag: "unit".into(), callbacks: Callbacks::Unknown, stack_budget: 7632, entry: "main".into(), copies: true }
     }
 }
 
@@ -1018,6 +1021,12 @@ pub fn compile_module(m: &Module, opts: &Options) -> Output {
         let unsplit = lines.clone();
         tail_calls(&mut lines);
         relax_branches(&mut lines, &mut fresh);
+        for _ in 0..if opts.copies { 2 } else { 0 } {
+            if !copies::copy_blocks(&mut lines, &mut fresh) {
+                break;
+            }
+            relax_branches(&mut lines, &mut fresh);
+        }
         let bytes = code_bytes(&lines);
         // A function larger than a ROM bank goes into several sections
         // (F28); the driver first retries without inlining into it.

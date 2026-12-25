@@ -1,7 +1,7 @@
 {
  "actor_body_step": {
-  "bytes": 1703,
-  "instructions": 2428
+  "bytes": 1682,
+  "instructions": 2413
  },
  "animation_pass": {
   "bytes": 166,
@@ -25,75 +25,75 @@
  },
  "body_probe_x": {
   "bytes": 409,
-  "instructions": 2753
+  "instructions": 2801
  },
  "body_scan_ceiling": {
   "bytes": 207,
   "instructions": 2274
  },
  "body_scan_floor": {
-  "bytes": 459,
-  "instructions": 3564
+  "bytes": 457,
+  "instructions": 3554
  },
  "camera_follow": {
-  "bytes": 1988,
-  "instructions": 2950
+  "bytes": 1945,
+  "instructions": 2923
  },
  "contact_scan": {
-  "bytes": 282,
-  "instructions": 1997
+  "bytes": 288,
+  "instructions": 1973
  },
  "display_block": {
-  "bytes": 309,
-  "instructions": 1392
+  "bytes": 296,
+  "instructions": 1325
  },
  "layer_scroll": {
-  "bytes": 753,
-  "instructions": 2351
- },
- "micro_calls": {
-  "bytes": 485,
-  "instructions": 939
- },
- "micro_index": {
-  "bytes": 310,
-  "instructions": 2063
- },
- "micro_loops": {
-  "bytes": 264,
+  "bytes": 748,
   "instructions": 2320
  },
+ "micro_calls": {
+  "bytes": 477,
+  "instructions": 912
+ },
+ "micro_index": {
+  "bytes": 295,
+  "instructions": 2031
+ },
+ "micro_loops": {
+  "bytes": 262,
+  "instructions": 2319
+ },
  "micro_math": {
-  "bytes": 672,
-  "instructions": 2388
+  "bytes": 659,
+  "instructions": 2374
  },
  "micro_muldiv": {
   "bytes": 598,
   "instructions": 1993
  },
  "micro_recursion": {
-  "bytes": 1027,
-  "instructions": 4905
+  "bytes": 1008,
+  "instructions": 4824
  },
  "micro_struct": {
-  "bytes": 635,
-  "instructions": 1352
+  "bytes": 651,
+  "instructions": 1346
  },
  "micro_switch": {
-  "bytes": 449,
-  "instructions": 1663
+  "bytes": 447,
+  "instructions": 1626
  },
  "movement_box_blocked": {
-  "bytes": 279,
-  "instructions": 3107
+  "bytes": 281,
+  "instructions": 3127
  },
  "oam_batch": {
-  "bytes": 884,
-  "instructions": 2657
+  "bytes": 814,
+  "instructions": 2429
  },
  "oam_finish": {
-  "bytes": 207,
-  "instructions": 1340
+  "bytes": 192,
+  "instructions": 1334
  },
  "oam_stage": {
   "bytes": 397,
@@ -105,18 +105,18 @@
  },
  "player_sprite": {
   "bytes": 200,
-  "instructions": 801
+  "instructions": 808
  },
  "player_tick": {
-  "bytes": 4536,
-  "instructions": 3492
+  "bytes": 4529,
+  "instructions": 3497
  },
  "scene_trigger_scan": {
   "bytes": 167,
   "instructions": 2334
  },
  "solid_actor_query": {
-  "bytes": 641,
+  "bytes": 647,
   "instructions": 2441
  },
  "surface_flush": {
