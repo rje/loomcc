@@ -242,8 +242,12 @@ fn simple(f: &Func, addr: &Addr) -> bool {
     }
 }
 
-/// In different variables.
+/// 32 bits at one and at the other have no byte in common, as far as that
+/// shows: in different variables, or in one some way from each other.
 fn apart(a: &Addr, b: &Addr) -> bool {
+    if a.base == b.base && a.index == b.index {
+        return (4..0x4000).contains(&(a.offset - b.offset).abs());
+    }
     match (&a.base, &b.base) {
         (Base::Global(a), Base::Global(b)) => a != b,
         (Base::Global(_), Base::Slot(_)) | (Base::Slot(_), Base::Global(_)) => true,
@@ -279,9 +283,7 @@ fn long_in_place<'a>(f: &Func, load: &'a Inst, next: &[Inst], term: &Term) -> Op
         Some(Inst::Cmp { ty: IrTy::I32, a, b, .. }) => one(a, b),
         // (To another variable, which the words cannot lie across; and with
         // one index at most.)
-        Some(Inst::Store { addr: to, src, volatile: false, .. }) if is(src) => {
-            apart(addr, to) && (addr.index.is_none() || to.index.is_none())
-        }
+        Some(Inst::Store { addr: to, src, volatile: false, .. }) if is(src) => apart(addr, to) && (addr.index.is_none() || to.index.is_none()),
         None => matches!(term, Term::BrCmp { ty: IrTy::I32, a, b, .. } if one(a, b)),
         _ => false,
     };

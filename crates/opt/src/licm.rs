@@ -290,6 +290,9 @@ fn reduce_one(f: &mut Func, l: &Loop, least: usize) -> bool {
                     Inst::Bin { op: BinOp::Mul, dst, a, b: m } if (*a == Operand::Reg(iv) && *m == k) || (*m == Operand::Reg(iv) && *a == k) => {
                         *i = Inst::Mov { dst: *dst, src: Operand::Reg(j) };
                     }
+                    Inst::Bin { op: BinOp::Shl, dst, a, b: Operand::Imm(n @ 0..=15) } if *a == Operand::Reg(iv) && k == Operand::Imm(1 << *n) => {
+                        *i = Inst::Mov { dst: *dst, src: Operand::Reg(j) };
+                    }
                     Inst::Load { addr, .. } | Inst::Store { addr, .. } | Inst::Lea { addr, .. } => {
                         if let (Some((r, s)), Operand::Imm(kv)) = (addr.index, &k) {
                             if r == iv && s as i64 == *kv {
