@@ -343,6 +343,98 @@ fn narrow_before(lines: &mut Vec<Line>, live: &[Set], volatile: &HashSet<String>
     did
 }
 
+/// Numbers for a register that has them, or that another one has, or that are
+/// a step from what it has: `lda #1 / sta m / lda #2` is `lda #1 / sta m / inc a`.
+fn numbers_again(lines: &mut Vec<Line>, narrow: &[bool], live: &[Set], outside: Outside) -> bool {
+    // The halves of A, X and Y, where known.
+    #[derive(Default, Clone, Copy)]
+    struct Now {
+        low: Option<u8>,
+        high: Option<u8>,
+        x: Option<u16>,
+        y: Option<u16>,
+    }
+    let mut now = Now::default();
+    let mut gone = vec![false; lines.len()];
+    let mut did = false;
+    for k in 0..lines.len() {
+        let Line::Inst { mnem, mode, at, .. } = &lines[k] else {
+            now = Now::default();
+            continue;
+        };
+        let (at, quiet) = (*at, live[k] & NZ == 0);
+        let a = now.low.zip(now.high).map(|(l, h)| u16::from_le_bytes([l, h]));
+        let new = match (*mnem, mode) {
+            ("lda", Mode::Imm(Expr::Num(n))) => {
+                let mask = if narrow[k] { 0xff } else { 0xffff };
+                let n = *n as u16 & mask;
+                let has = if narrow[k] { now.low.map(u16::from) } else { a };
+                now.low = Some(n as u8);
+                now.high = if narrow[k] { now.high } else { Some((n >> 8) as u8) };
+                match has {
+                    Some(v) if v == n && quiet => None,
+                    Some(v) if v < mask && v + 1 == n => Some(("inc", Mode::Acc)),
+                    Some(v) if v.wrapping_sub(1) == n && v != 0 => Some(("dec", Mode::Acc)),
+                    Some(v) if v != 0 && v << 1 & mask == n && live[k] & C == 0 => Some(("asl", Mode::Acc)),
+                    _ if !narrow[k] && now.x == Some(n) => Some(("txa", Mode::Implied)),
+                    _ if !narrow[k] && now.y == Some(n) => Some(("tya", Mode::Implied)),
+                    _ => continue,
+                }
+            }
+            ("ldx" | "ldy", Mode::Imm(Expr::Num(n))) => {
+                let n = *n as u16;
+                let to_x = *mnem == "ldx";
+                let (has, other) = if to_x { (now.x, now.y) } else { (now.y, now.x) };
+                *if to_x { &mut now.x } else { &mut now.y } = Some(n);
+                let pick = |x, y| Some((if to_x { x } else { y }, Mode::Implied));
+                match has {
+                    Some(v) if v == n && quiet => None,
+                    Some(v) if v.checked_add(1) == Some(n) => pick("inx", "iny"),
+                    Some(v) if v.checked_sub(1) == Some(n) => pick("dex", "dey"),
+                    _ if a == Some(n) => pick("tax", "tay"),
+                    _ if other == Some(n) => pick("tyx", "txy"),
+                    _ => continue,
+                }
+            }
+            ("tax", _) => {
+                now.x = a;
+                continue;
+            }
+            ("tay", _) => {
+                now.y = a;
+                continue;
+            }
+            ("inc" | "dec", Mode::Acc) if !narrow[k] && a.is_some() => {
+                let step = if *mnem == "inc" { 1 } else { 0xffff };
+                [now.low, now.high] = a.unwrap().wrapping_add(step).to_le_bytes().map(Some);
+                continue;
+            }
+            _ => {
+                let (reads, writes) = effect(mnem, mode, narrow[k], outside);
+                if reads == ALL || *mnem == "jsl" {
+                    now = Now::default();
+                }
+                now.low = now.low.filter(|_| writes & LOW == 0);
+                now.high = now.high.filter(|_| writes & HIGH == 0);
+                now.x = now.x.filter(|_| writes & X == 0);
+                now.y = now.y.filter(|_| writes & Y == 0);
+                continue;
+            }
+        };
+        did = true;
+        match new {
+            Some((mnem, mode)) => lines[k] = Line::Inst { mnem, mode, wide_imm: false, at },
+            None => gone[k] = true,
+        }
+    }
+    let mut k = 0;
+    lines.retain(|_| {
+        k += 1;
+        !gone[k - 1]
+    });
+    did
+}
+
 /// `cmp #1 / beq a / cmp #2 / beq b`, with nobody after A, counts down:
 /// `dec a / beq a / dec a / beq b`.
 fn count_down(lines: &mut [Line], narrow: &[bool], live: &[Set]) {
@@ -508,6 +600,9 @@ pub fn tidy(lines: &mut Vec<Line>, volatile: &HashSet<String>, outside: Outside)
             if round < 15 && narrow_before(lines, &live, volatile) {
                 continue;
             }
+            if round < 15 && numbers_again(lines, &narrow, &live, outside) {
+                continue;
+            }
             count_down(lines, &narrow, &live);
             branch_once(lines);
             return;
@@ -574,5 +669,33 @@ mod tests {
         let whole = "sep #32 stz a+0 rep #32 lda 8 clc adc #4660 sep #32 sta b+0 rep #32 rtl";
         assert_eq!(between(sum(), A), whole);
         assert_eq!(between(sum(), C), whole);
+    }
+
+    #[test]
+    fn a_number_that_is_there_is_not_loaded() {
+        let run = |numbers: &[(&'static str, i64)], result| {
+            let mut lines = vec![];
+            for (k, (mnem, n)) in numbers.iter().enumerate() {
+                lines.push(i(mnem, num(*n)));
+                lines.push(i(if *mnem == "lda" { "sta" } else { "stx" }, var(&format!("v{k}"))));
+            }
+            lines.push(i("rtl", Mode::Implied));
+            tidy(&mut lines, &HashSet::new(), Outside { results: result, taken: &HashMap::new() });
+            let text = |l: &Line| match l {
+                Line::Inst { mnem, mode: Mode::Imm(Expr::Num(n)), .. } => Some(format!("{mnem} {n}")),
+                Line::Inst { mnem: "sta" | "stx" | "rtl", .. } => None,
+                Line::Inst { mnem, .. } => Some(mnem.to_string()),
+                _ => unreachable!(),
+            };
+            lines.iter().filter_map(text).collect::<Vec<_>>().join(", ")
+        };
+        assert_eq!(run(&[("lda", 7), ("lda", 7), ("lda", 8), ("lda", 7), ("lda", 14), ("lda", 30)], 0), "lda 7, inc, dec, asl, lda 30");
+        assert_eq!(run(&[("lda", 7), ("ldx", 7), ("ldx", 8), ("lda", 8), ("lda", 0x108)], 0), "lda 7, tax, inx, inc, lda 264");
+        // From 0xffff on it would be 0, which is not one more.
+        assert_eq!(run(&[("lda", 0xffff), ("lda", 0), ("lda", 0)], 0), "lda 65535, lda 0");
+        // Doubling sets the carry.
+        assert_eq!(run(&[("lda", 7), ("lda", 14)], C), "lda 7, lda 14");
+        // Somebody asks N and Z about the second one.
+        assert_eq!(run(&[("lda", 7), ("lda", 7)], NZ), "lda 7, lda 7");
     }
 }
