@@ -1,0 +1,16 @@
+{
+  "header": "dustlap.h",
+  "state": ["cars", "order", "view", "race", "marks", "seed", "oamMemory"],
+  "tapes": {
+    "race": {
+      "start": ["30", "2 start", "4"],
+      "ticks": 2900, "look": 90, "keep": 30,
+      "goal": "(long long)cars[0].progress * 4000 - race.off * 40LL + cars[0].speed * 2LL + (race.stage == 3) * 100000LL",
+      "moves": "b*8 b+left*4 b+right*4 left*1 right*1 b+l+left*1 b+r+right*1 none*1"
+    }
+  },
+  "plays": {
+    "race": ["tape race", "100", "2 start", "20"],
+    "crash": ["10", "2 right", "4", "2 start", "monkey 1500 21 b*9 b+left*3 b+right*3 a*1 left*1 y*1 b+l*1 b+r*1"]
+  }
+}

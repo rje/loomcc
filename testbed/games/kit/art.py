@@ -8,6 +8,7 @@ art.asm and art.h, which name them for the C code. art.txt has
     colours bg|sprite N  RRGGBB ...      up to 16 colours of palette N
     tile|sprite NAME                     then the picture: 8 or 16 rows of 8 or
                                          16 hex digits, `.` for colour 0
+    mode7 NAME N                         8x8, for mode 7, with palette N
 A 16x16 tile takes four numbers in a row (T_NAME, +1 right, +2 below); a sprite
 of 16x16 is laid out as the PPU wants it. A game can have 32 KB of each at most.
 """
@@ -46,7 +47,7 @@ def colours(table, n):
 def main():
     source, out = Path(sys.argv[1]), Path(sys.argv[2])
     tables = {"bg": {}, "sprite": {}}
-    pictures = []
+    pictures, names, mode7 = [], [], []
     rows = None
     for n, line in enumerate(source.read_text().splitlines(), 1):
         w = line.split("#")[0].split()
@@ -58,9 +59,13 @@ def main():
         elif w[0] in ("tile", "sprite"):
             rows = []
             pictures.append((w[0], w[1], rows, n))
+        elif w[0] == "mode7":
+            rows = []
+            names.append(f"#define M_{w[1]} {len(mode7)}")
+            mode7.append((int(w[2]) * 16, rows))
         else:
             rows.append([0 if c == "." else int(c, 16) for c in w[0]])
-    names, tiles, sheet = [], [], {}
+    tiles, sheet = [], {}
     x = y = 0
     small = []
     for kind, name, rows, n in pictures:
@@ -92,12 +97,14 @@ def main():
     font = b"".join(
         tile([[int(g[c * 2:c * 2 + 2], 16) >> r & 1 for c in range(5)] + [0] * 3 for r in range(8)], 2) for g in FONT)
     files = {
-        "tiles": ("tiles.pic", b"".join(tiles)),
+        "tiles": ("tiles.pic", b"".join(tiles) or blank),
         "colours": ("tiles.pal", colours(tables["bg"], 8)),
         "font": ("font.pic", font),
         "sprites": ("sprites.pic", b"".join(sheet.get(i, blank) for i in range(max(sheet, default=0) + 1))),
         "sprite_colours": ("sprites.pal", colours(tables["sprite"], 8)),
     }
+    if mode7:
+        files["mode7"] = ("mode7.pic", bytes(c and p + c for p, rows in mode7 for r in rows for c in r))
     asm = ['.include "hdr.asm"', ""]
     head = ["/* written by art.py */", "#ifndef ART_H", "#define ART_H"]
     for name, (file, data) in files.items():
