@@ -370,6 +370,20 @@ impl Inst {
         }
     }
 
+    /// Its operands, without the registers in addresses.
+    pub fn operands(&self) -> Vec<&Operand> {
+        match self {
+            Inst::Mov { src, .. } | Inst::Conv { src, .. } | Inst::Store { src, .. } => vec![src],
+            Inst::Bin { a, b, .. } | Inst::Cmp { a, b, .. } => vec![a, b],
+            Inst::Un { a, .. } => vec![a],
+            Inst::Call { callee, args, .. } => match callee {
+                Callee::Indirect(o) => args.iter().chain([o]).collect(),
+                Callee::Direct(_) => args.iter().collect(),
+            },
+            Inst::Load { .. } | Inst::Lea { .. } | Inst::Memcpy { .. } | Inst::Memset { .. } => vec![],
+        }
+    }
+
     pub fn uses(&self) -> Vec<VReg> {
         let mut v = Vec::new();
         let op = |o: &Operand, v: &mut Vec<VReg>| {
@@ -542,6 +556,14 @@ impl Term {
                 v
             }
             Term::Ret(_) | Term::Unreachable => vec![],
+        }
+    }
+
+    pub fn operands(&self) -> Vec<&Operand> {
+        match self {
+            Term::Br { cond: o, .. } | Term::Switch { val: o, .. } | Term::Ret(Some(o)) => vec![o],
+            Term::BrCmp { a, b, .. } => vec![a, b],
+            _ => vec![],
         }
     }
 

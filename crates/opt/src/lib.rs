@@ -15,6 +15,7 @@ pub mod licm;
 pub mod memory;
 pub mod range;
 pub mod reuse;
+pub mod split;
 pub mod tailrec;
 pub mod widen;
 
@@ -133,6 +134,9 @@ pub fn optimize_func_ext(f: &mut Func, level: u8, recursive: bool, check: bool, 
             checks.after(f, concat!(stringify!($name), "::", stringify!($pass)));
             r
         }};
+    }
+    if level >= 2 {
+        pass!(split::split_slots);
     }
     for round in 0..4 {
         // Values are reused when the loops have their final form: the passes

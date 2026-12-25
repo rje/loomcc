@@ -2286,9 +2286,7 @@ impl<'a> Gen<'a> {
             return None;
         }
         match &a.base {
-            Base::Slot(s) if self.dynf.is_none() => {
-                Some(Block::Near(Expr::Sym(self.frame.clone(), self.al.slot_offsets[s.0 as usize] as i64 + a.offset)))
-            }
+            Base::Slot(s) if self.dynf.is_none() => Some(Block::Near(Expr::Sym(self.frame.clone(), self.al.slot_offsets[s.0 as usize] as i64 + a.offset))),
             Base::Global(g) if self.global_is_near(g) => Some(Block::Near(Expr::Sym(g.clone(), a.offset))),
             Base::Global(g) => Some(Block::Far(Expr::Sym(g.clone(), a.offset))),
             Base::Reg(p) if (0..0x4000).contains(&a.offset) => match self.home(*p) {
